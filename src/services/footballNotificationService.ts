@@ -282,11 +282,12 @@ export function startFootballNotificationWatcher(
     }
   };
 
-  // Immediate check with cache if available
+  // Immediate check with cache if available, then immediately fetch fresh scores
   const cached = getCachedFootballScores();
   if (cached?.matches) {
     checkFootballFavoriteNotifications(cached.matches, onNotification);
   }
+  void poll();
 
   const intervalId = window.setInterval(poll, 25_000);
   return () => {

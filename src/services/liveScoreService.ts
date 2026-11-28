@@ -251,6 +251,8 @@ export interface LiveScoreResponse {
 }
 
 const LIVE_SCORE_CACHE_KEY = 'izi_ai_live_scores_cache_v1';
+const PRODUCTION_LIVE_SCORES_BACKEND = 'https://kevin-ai-pro.onrender.com';
+let inFlightScoresPromise: Promise<LiveScoreResponse> | null = null;
 
 export function getCachedFootballScores(): LiveScoreResponse | null {
   try {
@@ -283,18 +285,43 @@ function getEndpoint(path: string): string {
   return path;
 }
 
+function formatKigaliDateParts(date: Date): { year: string; month: string; day: string } {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Kigali',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+    const year = parts.find((p) => p.type === 'year')?.value;
+    const month = parts.find((p) => p.type === 'month')?.value;
+    const day = parts.find((p) => p.type === 'day')?.value;
+    if (year && month && day) return { year, month, day };
+  } catch {}
+  // Fallback: Africa/Kigali is always UTC+2 (CAT) with no DST
+  const kigali = new Date(date.getTime() + 2 * 3600_000);
+  return {
+    year: String(kigali.getUTCFullYear()),
+    month: String(kigali.getUTCMonth() + 1).padStart(2, '0'),
+    day: String(kigali.getUTCDate()).padStart(2, '0'),
+  };
+}
+
 function formatDateYYYYMMDD(offsetDays: number): string {
-  const d = new Date(Date.now() + offsetDays * 86_400_000);
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Africa/Kigali',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(d);
-  const y = parts.find((p) => p.type === 'year')?.value || String(d.getUTCFullYear());
-  const m = parts.find((p) => p.type === 'month')?.value || String(d.getUTCMonth() + 1).padStart(2, '0');
-  const day = parts.find((p) => p.type === 'day')?.value || String(d.getUTCDate()).padStart(2, '0');
-  return `${y}${m}${day}`;
+  const { year, month, day } = formatKigaliDateParts(new Date(Date.now() + offsetDays * 86_400_000));
+  return `${year}${month}${day}`;
+}
+
+function getKigaliDayKeyOffset(offsetDays: number): string {
+  const { year, month, day } = formatKigaliDateParts(new Date(Date.now() + offsetDays * 86_400_000));
+  return `${year}-${month}-${day}`;
+}
+
+function getKigaliDayKeyFromIso(dateIso: string): string {
+  const ms = Date.parse(dateIso);
+  if (!Number.isFinite(ms)) return '';
+  const { year, month, day } = formatKigaliDateParts(new Date(ms));
+  return `${year}-${month}-${day}`;
 }
 
 async function runWithConcurrency<T>(
@@ -504,7 +531,8 @@ async function fetchDirectFromEspnClient(): Promise<LiveScoreResponse> {
   const today = formatDateYYYYMMDD(0);
   const tomorrow = formatDateYYYYMMDD(1);
 
-  const factories: Array<() => Promise<LiveMatchItem[]>> = [];
+  const primaryFactories: Array<() => Promise<LiveMatchItem[]>> = [];
+  const secondaryFactories: Array<() => Promise<LiveMatchItem[]>> = [];
 
   for (const league of LIVE_SCORE_LEAGUES) {
     const dateParams = league.continentalCup
@@ -516,15 +544,21 @@ async function fetchDirectFromEspnClient(): Promise<LiveScoreResponse> {
         ? `https://site.api.espn.com/apis/site/v2/sports/soccer/${league.slug}/scoreboard?dates=${dateStr}`
         : `https://site.api.espn.com/apis/site/v2/sports/soccer/${league.slug}/scoreboard`;
 
-      factories.push(async () => {
-        const json = await fetchJsonSafe(url, 10_000);
+      const factory = async () => {
+        const json = await fetchJsonSafe(url, 8_000);
         if (!json) return [];
         return parseEspnScoreboardEvents(json, league);
-      });
+      };
+
+      if (dateStr === '' || dateStr === today) {
+        primaryFactories.push(factory);
+      } else {
+        secondaryFactories.push(factory);
+      }
     }
   }
 
-  const settled = await runWithConcurrency(factories, 6);
+  const settled = await runWithConcurrency([...primaryFactories, ...secondaryFactories], 12);
   const deduped = new Map<string, LiveMatchItem>();
   for (const list of settled) {
     if (!Array.isArray(list)) continue;
@@ -543,31 +577,75 @@ async function fetchDirectFromEspnClient(): Promise<LiveScoreResponse> {
 }
 
 export async function fetchRealFootballScores(forceRefresh = false): Promise<LiveScoreResponse> {
-  const isApk = isCapacitorApkRuntime();
+  if (!forceRefresh && inFlightScoresPromise) {
+    return inFlightScoresPromise;
+  }
 
-  if (!isApk) {
-    const data = await fetchJsonSafe(
-      getEndpoint(`/api/live-scores${forceRefresh ? '?refresh=1' : ''}`),
-      15_000
-    );
-    if (data && Array.isArray(data.matches) && data.matches.length > 0) {
-      saveCachedFootballScores(data);
-      return data;
+  const runFetch = async (): Promise<LiveScoreResponse> => {
+    const isApk = isCapacitorApkRuntime();
+
+    if (!isApk) {
+      const data = await fetchJsonSafe(
+        getEndpoint(`/api/live-scores${forceRefresh ? '?refresh=1' : ''}`),
+        15_000
+      );
+      if (data && Array.isArray(data.matches) && data.matches.length > 0) {
+        saveCachedFootballScores(data);
+        return data;
+      }
+
+      const direct = await fetchDirectFromEspnClient();
+      if (direct.matches.length > 0) {
+        saveCachedFootballScores(direct);
+        return direct;
+      }
+
+      const cached = getCachedFootballScores();
+      if (cached && cached.matches.length > 0) {
+        return cached;
+      }
+      return direct;
     }
-  }
 
-  const direct = await fetchDirectFromEspnClient();
-  if (direct.matches.length > 0) {
-    saveCachedFootballScores(direct);
-    return direct;
-  }
+    // APK runtime: race production backend /api/live-scores (exact same source as Web) AND direct ESPN client
+    const fetchApkBackend = async (): Promise<LiveScoreResponse> => {
+      const data = await fetchJsonSafe(
+        `${PRODUCTION_LIVE_SCORES_BACKEND}/api/live-scores${forceRefresh ? '?refresh=1' : ''}`,
+        5_000
+      );
+      if (data && Array.isArray(data.matches) && data.matches.length > 0) {
+        return data as LiveScoreResponse;
+      }
+      throw new Error('apk_backend_scores_empty');
+    };
 
-  const cached = getCachedFootballScores();
-  if (cached && cached.matches.length > 0) {
-    return cached;
-  }
+    const directPromise = fetchDirectFromEspnClient().then((direct) => {
+      if (direct.matches.length > 0) {
+        saveCachedFootballScores(direct);
+        return direct;
+      }
+      throw new Error('apk_direct_scores_empty');
+    });
 
-  return direct;
+    try {
+      const winner = await Promise.any([fetchApkBackend(), directPromise]);
+      saveCachedFootballScores(winner);
+      // Keep direct ESPN background update running so local cache stays ultra-fresh
+      directPromise.catch(() => {});
+      return winner;
+    } catch {
+      const cached = getCachedFootballScores();
+      if (cached && cached.matches.length > 0) {
+        return cached;
+      }
+      return { matches: [], updatedAt: Date.now() };
+    }
+  };
+
+  inFlightScoresPromise = runFetch().finally(() => {
+    inFlightScoresPromise = null;
+  });
+  return inFlightScoresPromise;
 }
 
 export async function fetchRealMatchDetail(
@@ -773,59 +851,146 @@ export async function fetchRealLeagueStandings(
   };
 }
 
+function formatRwandaKickoffDisplay(dateIso: string, todayKey: string, tomorrowKey: string): string {
+  const ms = Date.parse(dateIso);
+  if (!Number.isFinite(ms)) return dateIso;
+  const d = new Date(ms);
+  const matchKey = getKigaliDayKeyFromIso(dateIso);
+
+  let timeStr = '';
+  let dayMonthStr = '';
+  try {
+    timeStr = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Kigali',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(d);
+    dayMonthStr = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Kigali',
+      day: 'numeric',
+      month: 'short',
+    }).format(d);
+  } catch {
+    const kigali = new Date(ms + 2 * 3600_000);
+    timeStr = `${String(kigali.getUTCHours()).padStart(2, '0')}:${String(kigali.getUTCMinutes()).padStart(2, '0')}`;
+    dayMonthStr = matchKey;
+  }
+
+  const dayLabel = matchKey === todayKey
+    ? `TODAY, ${dayMonthStr}`
+    : matchKey === tomorrowKey
+      ? `TOMORROW, ${dayMonthStr}`
+      : dayMonthStr;
+
+  return `${timeStr} Rwanda Time (CAT) [${dayLabel}]`;
+}
+
+function matchesFootballQueryFilter(m: LiveMatchItem, qLower: string): boolean {
+  if (!qLower) return false;
+  const home = m.homeTeam.name.toLowerCase();
+  const away = m.awayTeam.name.toLowerCase();
+  const league = m.leagueName.toLowerCase();
+  const country = m.countryLabel.toLowerCase();
+  if (qLower.includes(home) || qLower.includes(away) || qLower.includes(league)) return true;
+  if (/\b(?:epl|premier|bwongereza|wongereza|england)\b/.test(qLower) && m.leagueSlug === 'eng.1') return true;
+  if (/\b(?:laliga|la\s*liga|spain|espanya)\b/.test(qLower) && m.leagueSlug === 'esp.1') return true;
+  if (/\b(?:serie\s*a|italy|utaliyani)\b/.test(qLower) && m.leagueSlug === 'ita.1') return true;
+  if (/\b(?:bundesliga|germany|ubudage)\b/.test(qLower) && m.leagueSlug === 'ger.1') return true;
+  if (/\b(?:ligue\s*1|france|ubufaransa)\b/.test(qLower) && m.leagueSlug === 'fra.1') return true;
+  if (/\b(?:champions\s*league|ucl)\b/.test(qLower) && m.leagueSlug.includes('champions')) return true;
+  if (/\b(?:europa)\b/.test(qLower) && m.leagueSlug.includes('europa')) return true;
+  if (/\b(?:caf|afcon|africa|afurika)\b/.test(qLower) && m.region === 'africa') return true;
+  if (/\b(?:europe|urayi|burayi)\b/.test(qLower) && m.region === 'europe') return true;
+  if (country && qLower.includes(country)) return true;
+  return false;
+}
+
 export function buildLiveFootballPromptContext(query = ''): string {
   const cached = getCachedFootballScores();
   if (!cached || !cached.matches || cached.matches.length === 0) return '';
+
+  const qLower = query.toLowerCase();
+  const todayKey = getKigaliDayKeyOffset(0);
+  const tomorrowKey = getKigaliDayKeyOffset(1);
+
   const liveMatches = cached.matches.filter((m) => m.statusState === 'in');
-  const postMatches = cached.matches.filter((m) => m.statusState === 'post').slice(0, 15);
+  const allPost = cached.matches.filter((m) => m.statusState === 'post');
+  const postMatched = qLower ? allPost.filter((m) => matchesFootballQueryFilter(m, qLower)) : [];
+  const postOthers = allPost.filter((m) => !postMatched.includes(m));
+  const postMatches = [...postMatched, ...postOthers].slice(0, 18);
+
   const allPre = cached.matches.filter((m) => m.statusState === 'pre');
-  const premierPre = allPre.filter((m) => m.leagueSlug === 'eng.1');
-  const otherPre = allPre.filter((m) => m.leagueSlug !== 'eng.1');
-  const preMatches = [...premierPre, ...otherPre].slice(0, 25);
+  const todayPre = allPre.filter((m) => getKigaliDayKeyFromIso(m.dateIso) === todayKey);
+  const tomorrowPre = allPre.filter((m) => getKigaliDayKeyFromIso(m.dateIso) === tomorrowKey);
+  const laterPre = allPre.filter((m) => {
+    const k = getKigaliDayKeyFromIso(m.dateIso);
+    return k !== todayKey && k !== tomorrowKey;
+  });
+
+  const prioritizeForQuery = (list: LiveMatchItem[]) => {
+    if (!qLower) return list;
+    const matched = list.filter((m) => matchesFootballQueryFilter(m, qLower));
+    const rest = list.filter((m) => !matched.includes(m));
+    return [...matched, ...rest];
+  };
+
+  const orderedPre = [
+    ...prioritizeForQuery(todayPre),
+    ...prioritizeForQuery(tomorrowPre),
+    ...prioritizeForQuery(laterPre),
+  ];
+  const preMatches = orderedPre.slice(0, 48);
 
   const lines: string[] = ['[REAL-TIME FOOTBALL LIVE SCORE & RESULTS DATABASE (DIRECT ACCESS)]:'];
-  lines.push('You have complete, direct access to the live score database for European & African football (including Premier League, LaLiga, Serie A, Bundesliga, Champions League, CAF, AFCON, etc.):');
+  lines.push(`You have complete, direct access to the real-time live score & fixture database for European & African football (Premier League, LaLiga, Serie A, Bundesliga, Ligue 1, Champions League, Europa League, CAF Champions League, AFCON, South Africa, Nigeria, Kenya, Ghana, Uganda).`);
+  lines.push(`CURRENT RWANDA DATE (Africa/Kigali, CAT): Today=${todayKey}, Tomorrow=${tomorrowKey}.`);
+
   if (liveMatches.length > 0) {
-    lines.push('LIVE MATCHES HAPPENING RIGHT NOW:');
+    lines.push('\nLIVE MATCHES HAPPENING RIGHT NOW:');
     for (const m of liveMatches) {
       const goals = m.events.filter((e) => e.type === 'goal' || e.type === 'penalty').map((e) => `${e.playerName} ${e.minute}`).join(', ');
-      lines.push(`• [LIVE ${m.clock || m.statusDetail}] ${m.homeTeam.name} ${m.homeTeam.score} - ${m.awayTeam.score} ${m.awayTeam.name} (${m.leagueName})${goals ? ` [Goals: ${goals}]` : ''}`);
+      lines.push(`• [LIVE ${m.clock || m.statusDetail}] ${m.homeTeam.name} ${m.homeTeam.score} - ${m.awayTeam.score} ${m.awayTeam.name} (${m.leagueName} / ${m.countryLabel})${goals ? ` [Goals: ${goals}]` : ''}`);
     }
   } else {
-    lines.push('CURRENT LIVE MATCHES: Nta mukino uri kuba LIVE muri aka kanya.');
+    lines.push('\nCURRENT LIVE MATCHES: No match is currently live at this exact minute.');
   }
 
   if (postMatches.length > 0) {
     lines.push('\nRECENT FINISHED MATCH RESULTS (UKO BYAGENZE):');
-    for (const m of postMatches.slice(0, 10)) {
+    for (const m of postMatches) {
       const goals = m.events.filter((e) => e.type === 'goal' || e.type === 'penalty').map((e) => `${e.playerName} ${e.minute}`).join(', ');
-      lines.push(`• [FT] ${m.homeTeam.name} ${m.homeTeam.score} - ${m.awayTeam.score} ${m.awayTeam.name} (${m.leagueName})${goals ? ` [Goals: ${goals}]` : ''}`);
+      const dayTag = getKigaliDayKeyFromIso(m.dateIso);
+      lines.push(`• [FT${dayTag ? ` ${dayTag}` : ''}] ${m.homeTeam.name} ${m.homeTeam.score} - ${m.awayTeam.score} ${m.awayTeam.name} (${m.leagueName} / ${m.countryLabel})${goals ? ` [Goals: ${goals}]` : ''}`);
     }
   }
 
   if (preMatches.length > 0) {
-    lines.push('\nUPCOMING SCHEDULED MATCHES & FIXTURES (TODAY & TOMORROW - RWANDA TIME CAT):');
+    lines.push('\nUPCOMING SCHEDULED MATCHES & FIXTURES (RWANDA TIME - CAT):');
     for (const m of preMatches) {
-      let kickoffRwanda = m.dateIso;
-      try {
-        const d = new Date(m.dateIso);
-        if (!isNaN(d.getTime())) {
-          kickoffRwanda = new Intl.DateTimeFormat('en-GB', {
-            timeZone: 'Africa/Kigali',
-            hour: '2-digit',
-            minute: '2-digit',
-            hour12: false,
-            day: 'numeric',
-            month: 'short',
-          }).format(d) + ' Rwanda Time (CAT)';
-        }
-      } catch {}
-      lines.push(`• ${m.homeTeam.name} vs ${m.awayTeam.name} (${m.leagueName}) - Kickoff: ${kickoffRwanda}`);
+      const kickoffRwanda = formatRwandaKickoffDisplay(m.dateIso, todayKey, tomorrowKey);
+      lines.push(`• ${m.homeTeam.name} vs ${m.awayTeam.name} (${m.leagueName} / ${m.countryLabel}) - Kickoff: ${kickoffRwanda}`);
     }
   }
 
-  lines.push('\nWhen the user asks in Kinyarwanda or English about football scores, match results, how a game went ("uko byagenze"), who scored, or upcoming games, use these exact real facts and numbers directly!');
+  lines.push('\n[CRITICAL FOOTBALL DATA RULE]: NEVER fabricate, guess, or invent football fixtures, match times, or scores. Use ONLY the verified real-time match data listed above, keeping all kickoff times in Rwanda Time (CAT). If matches for the requested league/date ARE listed above, present them clearly and accurately (do NOT say there are no matches). If NO match for a requested team/league/date is in the verified list above, state clearly and honestly that no such match is scheduled in that range.');
   return lines.join('\n');
+}
+
+export async function ensureFreshFootballContextForChat(query = ''): Promise<string> {
+  const existing = getCachedFootballScores();
+  const isFreshEnough = existing && existing.matches.length > 0 && Date.now() - (existing.updatedAt || 0) < 90_000;
+  if (!isFreshEnough) {
+    try {
+      await Promise.race([
+        fetchRealFootballScores(false),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 6_500)),
+      ]);
+    } catch {
+      // ignore timeout/errors and build from whatever cache exists
+    }
+  }
+  return buildLiveFootballPromptContext(query);
 }
 
 export async function fetchRealTeamProfile(

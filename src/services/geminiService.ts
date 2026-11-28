@@ -1,7 +1,7 @@
 import kevin2Url from '../assets/kevin_2.jpg';
 import popSoundUrl from '../assets/pop_sound.wav';
 import newsWhistleUrl from '../assets/kevin_news_whistle.mp3';
-import { buildLiveFootballPromptContext } from './liveScoreService';
+import { buildLiveFootballPromptContext, ensureFreshFootballContextForChat } from './liveScoreService';
 
 export interface AttachmentItem {
   data?: string;
@@ -2549,7 +2549,7 @@ function parseRssXmlForApk(xml: string, cleanQuery: string): {
   const lines = items.map((it, idx) =>
     `${idx + 1}. "${it.title}"${it.sourceName ? ` (${it.sourceName})` : ''}${it.pubDate ? ` [${it.pubDate}]` : ''} — ${it.url}`
   );
-  const contextText = `[LIVE INTERNET NEWS & WEB SEARCH RESULTS FOR "${cleanQuery}"]:\nCRITICAL: Today is ${new Date().toISOString().slice(0, 10)}. Use ONLY these verified, up-to-date real-time articles below to answer the user's question accurately in their language. NEVER use outdated 2023/2024/2025 information:\n${lines.join('\n')}`;
+  const contextText = `[LIVE INTERNET NEWS & WEB SEARCH RESULTS FOR "${cleanQuery}"]:\nCRITICAL: Today is ${new Date().toISOString().slice(0, 10)}. Use these verified, up-to-date real-time articles below to answer the user's question accurately in their language (and if [REAL-TIME FOOTBALL LIVE SCORE & RESULTS DATABASE] is also provided in your instructions, always prioritize its exact live scores, fixtures, and Rwanda Time CAT schedules). NEVER use outdated 2023/2024/2025 information:\n${lines.join('\n')}`;
   const sources: GroundingSource[] = items.map((it) => ({
     title: it.sourceName ? `${it.sourceName}: ${it.title}` : it.title,
     url: it.url,
@@ -2656,12 +2656,21 @@ async function fetchLiveWebSearchForApk(rawQuery: string): Promise<{
   return { contextText: '', sources: [] };
 }
 
+function needsFootballDbFetch(text: string): boolean {
+  return /(?:football|soccer|umupira|match|matches|fixture|fixtures|schedule|score|scores|live\s*score|imikino|umukino|shampiyona|champiyona|standings|lineup|epl|premier|bwongereza|wongereza|england|europe|urayi|burayi|africa|afurika|laliga|la\s*liga|serie\s*a|bundesliga|ligue\s*1|eredivisie|champions|europa|conference|caf|afcon|arsenal|chelsea|man\s*(?:city|utd|united)|manchester|real\s*madrid|barcelona|barca|liverpool|bayern|psg|juventus|inter|milan|tottenham|spurs|newcastle|aston\s*villa|brighton|everton|west\s*ham|crystal\s*palace|fulham|brentford|wolves|bournemouth|nottingham|atletico|napoli|roma|lazio|dortmund|leverkusen|rayon|apr|kiyovu|mukura|amavubi|watsinze|yatsinze|batsinze|gutsinda|igitego|ibitego|table|amanota)/i.test(text);
+}
+
+function hasExternalFootballNewsOrCoachIntent(text: string): boolean {
+  return /\b(coach|manager|umutoza|abatoza|transfer|transfers|kugura|kugurisha|gusohoka|news|amakuru|agezweho|bigezweho|injury|injured|imvune|sack|sacked|fired|signed|contract|rumor|rumours)\b/i.test(text);
+}
+
 function buildApkSystemInstruction(
   userName: string,
   hasAudioAttachment: boolean,
   savedContacts: SavedContact[],
   perms: AgentPermissions,
-  latestUserText = ''
+  latestUserText = '',
+  preloadedFootballContext?: string
 ): string {
   const now = new Date();
   const realTimeContext = `[REAL-TIME CONTEXT: Today is ${now.toLocaleDateString('en-US', {
@@ -2724,10 +2733,10 @@ function buildApkSystemInstruction(
   const perTurnLanguageDirective = buildPerTurnLanguageDirective(detectedTurnLang, hasAudioAttachment);
   const effectiveUserName = userName === 'Incuti yanjye' && detectedTurnLang === 'en' ? 'Friend' : userName;
 
-  let footballContext = '';
-  if (/(?:football|soccer|umupira|match|matches|fixture|fixtures|schedule|score|scores|live\s*score|imikino|shampiyona|standings|lineup|epl|premier|bwongereza|wongereza|england|arsenal|chelsea|man\s*(?:city|utd)|real\s*madrid|barcelona|liverpool|bayern|psg|juventus|inter|milan|rayon|apr|premier\s*league|champions\s*league|la\s*liga|serie\s*a|bundesliga|ligue\s*1|eredivisie|afcon|caf|watsinze|yatsinze|batsinze|gutsinda|igitego|ibitego|table|amanota|today|tomorrow|yesterday|ejo|uyu\s*munsi)/i.test(latestUserText)) {
+  let footballContext = preloadedFootballContext || '';
+  if (!footballContext && (needsFootballDbFetch(latestUserText) || /(?:today|tomorrow|yesterday|ejo|uyu\s*munsi)/i.test(latestUserText))) {
     try {
-      footballContext = buildLiveFootballPromptContext();
+      footballContext = buildLiveFootballPromptContext(latestUserText);
     } catch {}
   }
 
@@ -3569,15 +3578,41 @@ export async function sendMessageToGemini(
           .join(' ')
           .trim()
       : '';
-    const apkSystemInstruction = buildApkSystemInstruction(userName, includeAudioFlag, savedContacts, perms, latestUserText);
-    const isExplicitDeviceCommand = /(?:hamagar|terefon|oherez|curang|subiriz|budasubij|indirimbo|muzika|umuzik|miziki|ijwi|komeza|subiramo|ongeraho|fungur|fungir|shakish|nshakir|mpamagar|umvir|urutonde|auto[\s_-]*reply)|\b(call|dial|sms|send|whatsapp|youtube|play|song|music|audio\s*mack|audiomack|lark\s*player|larkplayer|lark|playlist|shuffle|repeat|loop|equalizer|eq|bass\s*boost|virtualizer|surround|reverb|loudness|preamp|treble|sleep\s*timer|lyrics|queue|next|previous|prev|volume|mute|unmute|favorite|repost|follow|download|offline|trending|library|ringtone|artists|albums|folders|now\s*playing|kamera|camera|funga|hagarika|pause|stop|resume|subukura|open|instagram|tiktok|spotify|maps|facebook|chrome|settings|subiza|unread)\b/i.test(latestUserText) || /(?:60\s*hz|230\s*hz|910\s*hz|3\.6\s*khz|14\s*khz)/i.test(latestUserText) || (/\bbass\b/i.test(latestUserText) && /(?:ongera|gabanya|shyira|hindur|fungur|funga|zimya|\bboost\b|\bset\b|\d+\s*%)/i.test(latestUserText));
+    const recentHistoryText = Array.isArray(requestContents)
+      ? requestContents
+          .slice(-4, -1)
+          .map((turn: any) => ((turn?.parts || []).map((p: any) => (typeof p?.text === 'string' ? p.text : '')).join(' ')))
+          .join(' ')
+      : '';
+    const isFootballIntent = needsFootballDbFetch(latestUserText)
+      || (needsFootballDbFetch(recentHistoryText) && /(?:today|tomorrow|yesterday|ejo|uyu\s*munsi|next|more|other|here|send|izihe|ibiki)/i.test(latestUserText));
+
+    let preloadedFootballContext = '';
+    if (isFootballIntent && !includeAudioFlag) {
+      preloadedFootballContext = await ensureFreshFootballContextForChat(`${latestUserText} ${recentHistoryText}`);
+    }
+
+    const apkSystemInstruction = buildApkSystemInstruction(
+      userName,
+      includeAudioFlag,
+      savedContacts,
+      perms,
+      latestUserText,
+      preloadedFootballContext
+    );
+    const rawDeviceMatch = /(?:hamagar|terefon|oherez|curang|subiriz|budasubij|indirimbo|muzika|umuzik|miziki|ijwi|komeza|subiramo|ongeraho|fungur|fungir|shakish|nshakir|mpamagar|umvir|urutonde|auto[\s_-]*reply)|\b(call|dial|sms|send|whatsapp|youtube|play|song|music|audio\s*mack|audiomack|lark\s*player|larkplayer|lark|playlist|shuffle|repeat|loop|equalizer|eq|bass\s*boost|virtualizer|surround|reverb|loudness|preamp|treble|sleep\s*timer|lyrics|queue|next|previous|prev|volume|mute|unmute|favorite|repost|follow|download|offline|trending|library|ringtone|artists|albums|folders|now\s*playing|kamera|camera|funga|hagarika|pause|stop|resume|subukura|open|instagram|tiktok|spotify|maps|facebook|chrome|settings|subiza|unread)\b/i.test(latestUserText) || /(?:60\s*hz|230\s*hz|910\s*hz|3\.6\s*khz|14\s*khz)/i.test(latestUserText) || (/\bbass\b/i.test(latestUserText) && /(?:ongera|gabanya|shyira|hindur|fungur|funga|zimya|\bboost\b|\bset\b|\d+\s*%)/i.test(latestUserText));
+    const isSendHereInChat = /\b(?:send\s+(?:it\s+)?(?:to\s+)?here|ohereza\s+hano)\b/i.test(latestUserText) && !/\b(?:whatsapp|sms|email)\b/i.test(latestUserText);
+    const isExplicitDeviceCommand = rawDeviceMatch && !isSendHereInChat;
     const isAmakuruGreeting = /^(?:amakuru\s*(?:ki|yawe|yanyu|meza|ni\s*meza|gute)?|bite\s*(?:se)?|muraho|mwaramutse|mwiriwe)[\s?!.,]*$/i.test(latestUserText);
+    const needsNewsOrCoachSearch = hasExternalFootballNewsOrCoachIntent(latestUserText);
+    const hasAuthoritativeFootballFixtures = Boolean(preloadedFootballContext && !needsNewsOrCoachSearch);
     const shouldTryWebSearch = Boolean(
       latestUserText
       && !includeAudioFlag
       && !isExplicitDeviceCommand
       && !isAmakuruGreeting
-      && /\b(news|amakuru|agezweho|bigezweho|ibigezweho|mashya|masha|weather|iteganyagihe|forecast|meteo|météo|score|scores|match|matches|umukino|imikino|results|standings|table|ranking|amanota|shampiyona|champiyona|premier league|champions league|la liga|afcon|world cup|price|igiciro|ibiciro|dollar|idorari|exchange rate|bitcoin|crypto|latest|recent|recently|update|updates|breaking|headlines|trending|tonight|last night|internet|google|search|shaka|online|live|president|perezida|minister|minisiteri|minisitiri|winner|who won|watsinze|yatsinze|batsinze|mancity|man city|manutd|man utd|arsenal|chelsea|liverpool|real madrid|barcelona|rayon|apr|kiyovu|mukura|amavubi|actualites|actualités|nouvelles|igihe|kigalitoday|rba|bbc|coach|manager|umutoza|abatoza|player|umukinnyi|abakinnyi|transfer|transfers|gusohoka|kugura|kugurisha|ikipe|amakipe)\b/i.test(latestUserText)
+      && !hasAuthoritativeFootballFixtures
+      && /\b(news|amakuru|agezweho|bigezweho|ibigezweho|mashya|masha|weather|iteganyagihe|forecast|meteo|météo|score|scores|match|matches|fixture|fixtures|schedule|lineup|epl|premier|bwongereza|wongereza|england|europe|urayi|africa|afurika|laliga|serie|bundesliga|ligue|europa|conference|eredivisie|umukino|imikino|results|standings|table|ranking|amanota|shampiyona|champiyona|premier league|champions league|la liga|afcon|world cup|price|igiciro|ibiciro|dollar|idorari|exchange rate|bitcoin|crypto|latest|recent|recently|update|updates|breaking|headlines|trending|tonight|last night|internet|google|search|shaka|online|live|president|perezida|minister|minisiteri|minisitiri|winner|who won|watsinze|yatsinze|batsinze|mancity|man city|manutd|man utd|arsenal|chelsea|liverpool|real madrid|barcelona|rayon|apr|kiyovu|mukura|amavubi|actualites|actualités|nouvelles|igihe|kigalitoday|rba|bbc|coach|manager|umutoza|abatoza|player|umukinnyi|abakinnyi|transfer|transfers|gusohoka|kugura|kugurisha|ikipe|amakipe)\b/i.test(latestUserText)
     );
 
     // Kick off fast RSS/wiki lookup in parallel ONLY if search intent is detected (zero delay before starting Gemini!)
@@ -3587,9 +3622,11 @@ export async function sendMessageToGemini(
     let rssCache: { contextText: string; sources: GroundingSource[] } | null = null;
     let ungroundedSearchFallbackText = '';
 
-    const phases: Array<'search' | 'rss_text' | 'device'> = shouldTryWebSearch
+    const phases: Array<'search' | 'rss_text' | 'device' | 'chat'> = shouldTryWebSearch
       ? ['search', 'rss_text']
-      : ['device'];
+      : (hasAuthoritativeFootballFixtures && !isExplicitDeviceCommand)
+        ? ['chat']
+        : ['device'];
     const orderedKeys = prioritizeApkKeys(customApiKeys);
     let lastDirectErr: unknown = null;
 
