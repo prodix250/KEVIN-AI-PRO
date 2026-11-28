@@ -29,8 +29,10 @@ import {
 import {
   FootballRegion,
   LiveMatchDetail,
+  LiveMatchEvent,
   LiveMatchItem,
   LiveMatchTeam,
+  MatchLineupPlayer,
   MatchStatusState,
   StandingRow,
   TeamFullProfile,
@@ -39,6 +41,7 @@ import {
   fetchRealMatchDetail,
   fetchRealTeamProfile,
   getCachedFootballScores,
+  resolvePlayerHeadshots,
 } from '../services/liveScoreService';
 import {
   FavoritesState,
@@ -535,6 +538,612 @@ function getGuaranteedLineup(
   };
 }
 
+function formatPitchShortName(name: string): string {
+  const clean = String(name || '').trim();
+  if (!clean) return 'Player';
+  const parts = clean.split(/\s+/);
+  if (parts.length === 1) return clean;
+  const firstInitial = parts[0][0] ? `${parts[0][0]}.` : '';
+  const rest = parts.slice(1).join(' ');
+  return `${firstInitial} ${rest}`.trim();
+}
+
+function getPlayerAvatarUrl(player: MatchLineupPlayer, resolvedMap?: Record<string, string>): string | undefined {
+  if (player.headshot) return player.headshot;
+  const resolved = resolvedMap?.[player.name];
+  if (resolved) return resolved;
+  return undefined;
+}
+
+function normalizePersonToken(value: string): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function playerMatchesEvent(ev: LiveMatchEvent, player: MatchLineupPlayer, teamId: string): boolean {
+  if (ev.teamId && teamId && ev.teamId !== teamId) return false;
+  const evNorm = normalizePersonToken(ev.playerName);
+  const pNorm = normalizePersonToken(player.name);
+  if (!evNorm || !pNorm) return false;
+  if (evNorm === pNorm) return true;
+  const evParts = evNorm.split(' ');
+  const pParts = pNorm.split(' ');
+  const evLast = evParts[evParts.length - 1];
+  const pLast = pParts[pParts.length - 1];
+  if (evLast.length >= 3 && evLast === pLast) {
+    if (evParts.length === 1 || pParts.length === 1) return true;
+    if (evParts[0][0] && pParts[0][0] && evParts[0][0] === pParts[0][0]) return true;
+  }
+  return false;
+}
+
+function getLateralOrderScore(pos: string): number {
+  const u = String(pos || '').toUpperCase();
+  if (u.includes('LB') || u.includes('LWB') || u.includes('LM') || u.includes('LW') || u.includes('LF') || u.endsWith('-L') || u === 'L') {
+    return -1;
+  }
+  if (u.includes('RB') || u.includes('RWB') || u.includes('RM') || u.includes('RW') || u.includes('RF') || u.endsWith('-R') || u === 'R') {
+    return 1;
+  }
+  return 0;
+}
+
+function getLineBucket(pos: string): 'gk' | 'df' | 'dm' | 'am' | 'fw' {
+  const u = String(pos || '').toUpperCase();
+  if (u.includes('G')) return 'gk';
+  if (u.includes('RB') || u.includes('LB') || u.includes('CB') || u.includes('WB') || u.includes('FB') || u.includes('CD') || u === 'DF' || u === 'D') {
+    return 'df';
+  }
+  if (u.includes('DM') || u.includes('CM') || u === 'MF' || u === 'M' || u.includes('RM') || u.includes('LM')) {
+    return 'dm';
+  }
+  if (u.includes('AM') || u.includes('CAM')) {
+    return 'am';
+  }
+  if (u.includes('RW') || u.includes('LW') || u === 'W') {
+    return 'am';
+  }
+  if (u.includes('ST') || u.includes('CF') || u.includes('FW') || u === 'F' || u === 'S') {
+    return 'fw';
+  }
+  return 'dm';
+}
+
+function parseFormationDigits(formation?: string): number[] | null {
+  if (!formation) return null;
+  const match = formation.match(/\b(\d(?:-\d){1,4})\b/);
+  if (!match) return null;
+  const nums = match[1].split('-').map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0);
+  const sum = nums.reduce((acc, n) => acc + n, 0);
+  if (sum >= 8 && sum <= 10) return nums;
+  return null;
+}
+
+function buildFormationRows(
+  starters: MatchLineupPlayer[],
+  formation: string | undefined,
+  side: 'home' | 'away'
+): MatchLineupPlayer[][] {
+  if (!starters.length) return [];
+
+  const formationDigits = parseFormationDigits(formation);
+  const hasFormationPlaces = starters.filter((p) => typeof p.formationPlace === 'number' && p.formationPlace > 0).length >= 8;
+
+  let rows: MatchLineupPlayer[][] = [];
+
+  if (hasFormationPlaces) {
+    const ordered = [...starters].sort((a, b) => (a.formationPlace || 99) - (b.formationPlace || 99));
+    const gk = ordered[0];
+    const outfield = ordered.slice(1);
+    const counts = formationDigits || [4, 3, 3];
+    rows = [[gk]];
+    let cursor = 0;
+    for (const c of counts) {
+      if (cursor >= outfield.length) break;
+      rows.push(outfield.slice(cursor, cursor + c));
+      cursor += c;
+    }
+    if (cursor < outfield.length && rows.length > 1) {
+      rows[rows.length - 1] = [...rows[rows.length - 1], ...outfield.slice(cursor)];
+    }
+  } else {
+    const gkIdx = starters.findIndex((p) => getLineBucket(p.position) === 'gk');
+    const gk = gkIdx >= 0 ? starters[gkIdx] : starters[0];
+    const remaining = starters.filter((_, idx) => idx !== (gkIdx >= 0 ? gkIdx : 0));
+
+    const df = remaining.filter((p) => getLineBucket(p.position) === 'df');
+    const dm = remaining.filter((p) => getLineBucket(p.position) === 'dm');
+    const am = remaining.filter((p) => getLineBucket(p.position) === 'am');
+    const fw = remaining.filter((p) => getLineBucket(p.position) === 'fw');
+    const orderedOutfield = [...df, ...dm, ...am, ...fw];
+
+    if (formationDigits && orderedOutfield.length >= formationDigits.reduce((a, b) => a + b, 0)) {
+      rows = [[gk]];
+      let cursor = 0;
+      for (const c of formationDigits) {
+        rows.push(orderedOutfield.slice(cursor, cursor + c));
+        cursor += c;
+      }
+      if (cursor < orderedOutfield.length) {
+        rows[rows.length - 1] = [...rows[rows.length - 1], ...orderedOutfield.slice(cursor)];
+      }
+    } else {
+      rows = [[gk]];
+      if (df.length > 0) rows.push(df);
+      if (dm.length > 0) rows.push(dm);
+      if (am.length > 0 && fw.length > 0 && formationDigits && formationDigits.length >= 4) {
+        rows.push(am);
+        rows.push(fw);
+      } else if (am.length + fw.length > 0) {
+        if (am.length > 0 && fw.length > 0 && dm.length === 0) {
+          rows.push(am);
+          rows.push(fw);
+        } else {
+          rows.push([...am, ...fw]);
+        }
+      }
+      if (rows.length === 1 && remaining.length > 0) {
+        rows.push(remaining.slice(0, 4), remaining.slice(4, 7), remaining.slice(7));
+      }
+    }
+  }
+
+  // Sort players laterally inside each outfield row (LB -> CB -> RB)
+  rows = rows
+    .filter((r) => r.length > 0)
+    .map((row, rowIdx) => {
+      if (rowIdx === 0 || row.length <= 1) return row;
+      const sorted = [...row].sort((a, b) => getLateralOrderScore(a.position) - getLateralOrderScore(b.position));
+      return side === 'away' ? sorted.reverse() : sorted;
+    });
+
+  // Home team: GK at top -> Attack toward center. Away team: Attack near center -> GK at bottom.
+  return side === 'away' ? [...rows].reverse() : rows;
+}
+
+function PitchPlayerAvatar({
+  player,
+  size = 'pitch',
+  playerPhotos,
+}: {
+  player: MatchLineupPlayer;
+  size?: 'pitch' | 'bench';
+  playerPhotos?: Record<string, string>;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const avatarUrl = getPlayerAvatarUrl(player, playerPhotos);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [avatarUrl]);
+
+  const sizeClass =
+    size === 'pitch'
+      ? 'w-9 h-9 sm:w-11 sm:h-11'
+      : 'w-8 h-8';
+
+  const initials = player.name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || '')
+    .join('');
+
+  if (avatarUrl && !imgFailed) {
+    return (
+      <div
+        className={`${sizeClass} rounded-full overflow-hidden bg-slate-200 dark:bg-[#2a3138] border border-white/30 shadow-md shrink-0`}
+      >
+        <img
+          src={avatarUrl}
+          alt={player.name}
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          className="w-full h-full object-cover object-top scale-110 origin-top"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`${sizeClass} rounded-full bg-gradient-to-b from-[#323a44] to-[#1f252b] border border-white/25 shadow-md flex items-center justify-center shrink-0`}
+    >
+      <span className="text-[11px] font-bold text-white/95 tabular-nums tracking-tight">
+        {player.jersey || initials || '?'}
+      </span>
+    </div>
+  );
+}
+
+function PitchPlayerNode({
+  player,
+  teamId,
+  events,
+  isMotm,
+  playerPhotos,
+}: {
+  player: MatchLineupPlayer;
+  teamId: string;
+  events: LiveMatchEvent[];
+  isMotm: boolean;
+  playerPhotos?: Record<string, string>;
+}) {
+  const matchedEvents = useMemo(
+    () => events.filter((ev) => playerMatchesEvent(ev, player, teamId)),
+    [events, player, teamId]
+  );
+
+  const goalsCount =
+    typeof player.goals === 'number'
+      ? player.goals
+      : matchedEvents.filter((e) => e.type === 'goal' || e.type === 'penalty').length;
+
+  const hasYellow =
+    (typeof player.yellowCards === 'number' && player.yellowCards > 0) ||
+    matchedEvents.some((e) => e.type === 'yellow_card');
+  const hasRed =
+    (typeof player.redCards === 'number' && player.redCards > 0) ||
+    matchedEvents.some((e) => e.type === 'red_card');
+
+  const hasRating = typeof player.rating === 'number' && player.rating > 0;
+  const ratingVal = hasRating ? Number(player.rating) : 0;
+
+  const pillClass = hasRating
+    ? ratingVal >= 8.5
+      ? 'bg-blue-600 text-white'
+      : ratingVal >= 7.0
+        ? 'bg-emerald-500 text-white'
+        : ratingVal >= 6.0
+          ? 'bg-amber-600 text-white'
+          : 'bg-red-600 text-white'
+    : 'bg-[#2a3037] text-slate-100 border border-white/20';
+
+  const pillLabel = hasRating
+    ? ratingVal.toFixed(1)
+    : player.position
+      ? player.position.slice(0, 3).toUpperCase()
+      : player.jersey || 'XI';
+
+  return (
+    <div className="flex flex-col items-center min-w-0 max-w-[72px] sm:max-w-[84px] select-none">
+      <div className="relative flex flex-col items-center">
+        {/* Top-left card badge */}
+        {(hasRed || hasYellow) && (
+          <span
+            title={hasRed ? 'Red Card' : 'Yellow Card'}
+            className={`absolute -top-1 -left-1.5 z-20 w-2.5 h-3.5 rounded-[2px] border border-black/40 shadow-sm ${
+              hasRed ? 'bg-red-500' : 'bg-amber-400'
+            }`}
+          />
+        )}
+
+        {/* Top-left / side substitution arrow badge */}
+        {(player.subbedOut || player.subbedIn) && (
+          <span
+            title={player.subbedOut ? 'Subbed out' : 'Subbed in'}
+            className={`absolute ${hasRed || hasYellow ? 'top-2.5 -left-2' : '-top-0.5 -left-2'} z-20 w-4 h-4 rounded-full bg-white shadow flex items-center justify-center border border-black/20`}
+          >
+            <svg viewBox="0 0 16 16" className="w-2.5 h-2.5" fill="none">
+              <path d="M3 5h9M9 2l3 3-3 3" stroke="#16a34a" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M13 11H4M7 8l-3 3 3 3" stroke="#dc2626" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
+        )}
+
+        {/* Top-right goal badge */}
+        {goalsCount > 0 && (
+          <span
+            title={`${goalsCount} Goal${goalsCount > 1 ? 's' : ''}`}
+            className="absolute -top-1 -right-2 z-20 flex items-center gap-0.5"
+          >
+            <span className="w-4 h-4 rounded-full bg-white text-[#111827] shadow border border-black/20 flex items-center justify-center">
+              <svg viewBox="0 0 16 16" className="w-2.5 h-2.5" fill="currentColor">
+                <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                <polygon points="8,4.6 10.7,6.6 9.7,9.8 6.3,9.8 5.3,6.6" />
+              </svg>
+            </span>
+            {goalsCount > 1 && (
+              <span className="px-1 rounded-full bg-[#11161b] text-white border border-white/30 text-[9px] font-bold leading-tight tabular-nums">
+                {goalsCount}
+              </span>
+            )}
+          </span>
+        )}
+
+        {/* Bottom-left MOTM star badge */}
+        {isMotm && (
+          <span
+            title="Player of the Match"
+            className="absolute bottom-2.5 -left-2 z-20 w-4 h-4 rounded-full bg-blue-600 text-white border border-white/40 shadow flex items-center justify-center"
+          >
+            <Star size={9} className="fill-white text-white" />
+          </span>
+        )}
+
+        <PitchPlayerAvatar player={player} size="pitch" playerPhotos={playerPhotos} />
+
+        {/* Overlapping bottom rating/position pill */}
+        <span
+          className={`relative z-10 -mt-2 px-1.5 py-[1px] rounded-[5px] text-[10px] font-extrabold leading-tight tracking-tight shadow-sm tabular-nums ${pillClass}`}
+        >
+          {pillLabel}
+        </span>
+      </div>
+
+      {/* Jersey + short name */}
+      <p className="mt-0.5 text-center leading-[1.15] text-[10px] sm:text-[11px] font-semibold text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] line-clamp-2 break-words w-full">
+        {player.jersey ? (
+          <span className="text-slate-300/80 font-medium mr-0.5 tabular-nums">{player.jersey}</span>
+        ) : null}
+        {player.captain ? <span className="text-amber-300 font-bold mr-0.5">(c)</span> : null}
+        <span>{formatPitchShortName(player.name)}</span>
+      </p>
+    </div>
+  );
+}
+
+function TacticalPitchLineup({
+  match,
+  homeLineup,
+  awayLineup,
+  playerPhotos,
+  onOpenTeam,
+}: {
+  match: LiveMatchItem;
+  homeLineup: {
+    formation: string;
+    isOfficial: boolean;
+    coach?: string;
+    starters: MatchLineupPlayer[];
+    subs: MatchLineupPlayer[];
+  };
+  awayLineup: {
+    formation: string;
+    isOfficial: boolean;
+    coach?: string;
+    starters: MatchLineupPlayer[];
+    subs: MatchLineupPlayer[];
+  };
+  playerPhotos?: Record<string, string>;
+  onOpenTeam: (tm: LiveMatchTeam) => void;
+}) {
+  const homeRows = useMemo(
+    () => buildFormationRows(homeLineup.starters, homeLineup.formation, 'home'),
+    [homeLineup.starters, homeLineup.formation]
+  );
+  const awayRows = useMemo(
+    () => buildFormationRows(awayLineup.starters, awayLineup.formation, 'away'),
+    [awayLineup.starters, awayLineup.formation]
+  );
+
+  // Determine MOTM only if real ratings exist
+  const motmPlayerId = useMemo(() => {
+    const allWithRating = [...homeLineup.starters, ...awayLineup.starters].filter(
+      (p) => typeof p.rating === 'number' && p.rating >= 7.5
+    );
+    if (allWithRating.length === 0) return null;
+    allWithRating.sort((a, b) => (b.rating || 0) - (a.rating || 0));
+    return allWithRating[0]?.id || null;
+  }, [homeLineup.starters, awayLineup.starters]);
+
+  const cleanFormation = (f: string) =>
+    String(f || '4-3-3').replace(/\s*\(.*?\)\s*/g, '').trim() || '4-3-3';
+
+  return (
+    <div className="space-y-4">
+      {/* Main Tactical Pitch Container */}
+      <div className="rounded-2xl overflow-hidden border border-slate-700/70 bg-[#181b1f] shadow-lg">
+        {/* Top Home Team Bar */}
+        <div className="px-3.5 py-2.5 bg-[#121518] border-b border-white/10 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => onOpenTeam(match.homeTeam)}
+            className="flex items-center gap-2 min-w-0 text-left group cursor-pointer"
+          >
+            <TeamCrest
+              name={match.homeTeam.name}
+              shortName={match.homeTeam.shortName}
+              logo={match.homeTeam.logo}
+              size="sm"
+            />
+            <span className="text-xs sm:text-sm font-bold text-white truncate group-hover:text-[#00FF88] transition-colors">
+              {match.homeTeam.name}
+            </span>
+          </button>
+          <div className="flex items-center gap-2 shrink-0 text-[11px]">
+            <span className="text-slate-400">Home</span>
+            <span className="font-mono font-bold text-[#00FF88] tabular-nums">
+              {cleanFormation(homeLineup.formation)}
+            </span>
+          </div>
+        </div>
+
+        {/* Vertical Football Pitch */}
+        <div className="relative bg-[#1b1f23] px-2 sm:px-4 py-3 overflow-hidden">
+          {/* Pitch Line Markings Overlay */}
+          <div className="pointer-events-none absolute inset-0">
+            {/* Outer Touchline Inset */}
+            <div className="absolute inset-2 border border-white/15 rounded-sm" />
+
+            {/* Top Penalty Box + 6-yard Box + Penalty Arc */}
+            <div className="absolute top-2 left-1/2 -translate-x-1/2 w-[54%] h-[13%] border-x border-b border-white/15" />
+            <div className="absolute top-2 left-1/2 -translate-x-1/2 w-[26%] h-[5.5%] border-x border-b border-white/15" />
+            <div className="absolute top-[14.5%] left-1/2 -translate-x-1/2 w-16 h-6 border-b border-white/15 rounded-b-full" />
+
+            {/* Center Halfway Line + Center Circle + Spot */}
+            <div className="absolute top-1/2 left-2 right-2 border-t border-white/18" />
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-24 h-24 sm:w-28 sm:h-28 rounded-full border border-white/18" />
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-white/30" />
+
+            {/* Bottom Penalty Box + 6-yard Box + Penalty Arc */}
+            <div className="absolute bottom-2 left-1/2 -translate-x-1/2 w-[54%] h-[13%] border-x border-t border-white/15" />
+            <div className="absolute bottom-2 left-1/2 -translate-x-1/2 w-[26%] h-[5.5%] border-x border-t border-white/15" />
+            <div className="absolute bottom-[14.5%] left-1/2 -translate-x-1/2 w-16 h-6 border-t border-white/15 rounded-t-full" />
+          </div>
+
+          {/* Players Grid: Home Half (Top) + Away Half (Bottom) */}
+          <div className="relative z-10 flex flex-col justify-between gap-4">
+            {/* Home Team Half */}
+            <div className="flex flex-col justify-between gap-3.5 sm:gap-4 pt-1 pb-3">
+              {homeRows.map((row, rIdx) => (
+                <div
+                  key={`home-row-${rIdx}`}
+                  className="flex items-start justify-around gap-1 sm:gap-2 px-1"
+                >
+                  {row.map((player, pIdx) => (
+                    <PitchPlayerNode
+                      key={player.id || `home-${rIdx}-${pIdx}-${player.name}`}
+                      player={player}
+                      teamId={match.homeTeam.id}
+                      events={match.events}
+                      isMotm={Boolean(motmPlayerId && player.id === motmPlayerId)}
+                      playerPhotos={playerPhotos}
+                    />
+                  ))}
+                </div>
+              ))}
+            </div>
+
+            {/* Away Team Half */}
+            <div className="flex flex-col justify-between gap-3.5 sm:gap-4 pt-3 pb-1">
+              {awayRows.map((row, rIdx) => (
+                <div
+                  key={`away-row-${rIdx}`}
+                  className="flex items-start justify-around gap-1 sm:gap-2 px-1"
+                >
+                  {row.map((player, pIdx) => (
+                    <PitchPlayerNode
+                      key={player.id || `away-${rIdx}-${pIdx}-${player.name}`}
+                      player={player}
+                      teamId={match.awayTeam.id}
+                      events={match.events}
+                      isMotm={Boolean(motmPlayerId && player.id === motmPlayerId)}
+                      playerPhotos={playerPhotos}
+                    />
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Away Team Bar */}
+        <div className="px-3.5 py-2.5 bg-[#121518] border-t border-white/10 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => onOpenTeam(match.awayTeam)}
+            className="flex items-center gap-2 min-w-0 text-left group cursor-pointer"
+          >
+            <TeamCrest
+              name={match.awayTeam.name}
+              shortName={match.awayTeam.shortName}
+              logo={match.awayTeam.logo}
+              size="sm"
+            />
+            <span className="text-xs sm:text-sm font-bold text-white truncate group-hover:text-[#00FF88] transition-colors">
+              {match.awayTeam.name}
+            </span>
+          </button>
+          <div className="flex items-center gap-2 shrink-0 text-[11px]">
+            <span className="text-slate-400">Away</span>
+            <span className="font-mono font-bold text-[#00FF88] tabular-nums">
+              {cleanFormation(awayLineup.formation)}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Managers (Abatoza) */}
+      {(homeLineup.coach || awayLineup.coach) && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {[
+            { tm: match.homeTeam, coach: homeLineup.coach, side: 'Home' },
+            { tm: match.awayTeam, coach: awayLineup.coach, side: 'Away' },
+          ].map(({ tm, coach, side }) => (
+            <div
+              key={`coach-${tm.id}`}
+              className="p-3 rounded-xl bg-slate-50 dark:bg-[#182229] border border-slate-200 dark:border-[#2f3b43] flex items-center justify-between gap-2 text-xs"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <TeamCrest name={tm.name} shortName={tm.shortName} logo={tm.logo} size="sm" />
+                <span className="text-slate-500 dark:text-[#8696a0] truncate">
+                  Umutoza ({side})
+                </span>
+              </div>
+              <span className="font-bold text-slate-900 dark:text-white truncate">
+                {coach || '–'}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Substitutes Bench (Abasimbura) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {[
+          { tm: match.homeTeam, subs: homeLineup.subs },
+          { tm: match.awayTeam, subs: awayLineup.subs },
+        ].map(({ tm, subs }) => (
+          <div
+            key={`subs-${tm.id}`}
+            className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#182229] border border-slate-200 dark:border-[#2f3b43] space-y-2.5"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 min-w-0">
+                <TeamCrest name={tm.name} shortName={tm.shortName} logo={tm.logo} size="sm" />
+                <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wide truncate">
+                  Abasimbura · {tm.shortName || tm.name}
+                </p>
+              </div>
+              <span className="text-[10px] text-slate-400 font-mono tabular-nums shrink-0">
+                {subs.length}
+              </span>
+            </div>
+
+            <div className="bg-white dark:bg-[#111b21] border border-slate-200 dark:border-[#2f3b43] rounded-xl divide-y divide-slate-100 dark:divide-[#222c33] overflow-hidden">
+              {subs.slice(0, 9).map((p, sIdx) => (
+                <div
+                  key={p.id || `${p.name}-bench-${sIdx}`}
+                  className="flex items-center justify-between gap-2 text-xs px-3 py-2"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <PitchPlayerAvatar player={p} size="bench" playerPhotos={playerPhotos} />
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900 dark:text-white truncate">
+                        {p.jersey ? (
+                          <span className="text-slate-400 font-mono tabular-nums mr-1.5">
+                            {p.jersey}
+                          </span>
+                        ) : null}
+                        {p.name}
+                      </p>
+                      <p className="text-[10px] text-slate-400 font-mono">
+                        {p.position || 'Sub'}
+                        {p.subbedIn ? ' · Yinjiyemo' : ''}
+                      </p>
+                    </div>
+                  </div>
+                  {p.subbedIn && (
+                    <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                      ↗ In
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps) {
   const initialCache = useMemo(() => getCachedFootballScores(), []);
   const [matches, setMatches] = useState<LiveMatchItem[]>(() => initialCache?.matches || []);
@@ -561,8 +1170,10 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
 
   // Match Detail state
   const [matchTab, setMatchTab] = useState<MatchTab>('details');
+  const [lineupViewMode, setLineupViewMode] = useState<'pitch' | 'list'>('pitch');
   const [matchDetail, setMatchDetail] = useState<LiveMatchDetail | null>(null);
   const [matchDetailLoading, setMatchDetailLoading] = useState<boolean>(false);
+  const [playerPhotos, setPlayerPhotos] = useState<Record<string, string>>({});
 
   // Team Profile state
   const [teamTab, setTeamTab] = useState<TeamTab>('overview');
@@ -720,6 +1331,45 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
       cancelled = true;
     };
   }, [isOpen, selectedMatchId, selectedMatchLeague, selectedMatchEventId]);
+
+  // Resolve real player headshots for active match lineups
+  const activeMatchForPhotos = rightPanel?.kind === 'match' ? rightPanel.match : null;
+  useEffect(() => {
+    if (!isOpen || !activeMatchForPhotos) return;
+    let cancelled = false;
+    const homeL = getGuaranteedLineup(
+      activeMatchForPhotos.homeTeam,
+      'home',
+      matchDetail?.rosters?.find(
+        (r) => r.teamId === activeMatchForPhotos.homeTeam.id || r.homeAway === 'home'
+      ),
+      activeMatchForPhotos.statusState === 'pre'
+    );
+    const awayL = getGuaranteedLineup(
+      activeMatchForPhotos.awayTeam,
+      'away',
+      matchDetail?.rosters?.find(
+        (r) => r.teamId === activeMatchForPhotos.awayTeam.id || r.homeAway === 'away'
+      ),
+      activeMatchForPhotos.statusState === 'pre'
+    );
+    const names = [
+      ...homeL.starters.map((p: MatchLineupPlayer) => p.name),
+      ...awayL.starters.map((p: MatchLineupPlayer) => p.name),
+      ...homeL.subs.slice(0, 9).map((p: MatchLineupPlayer) => p.name),
+      ...awayL.subs.slice(0, 9).map((p: MatchLineupPlayer) => p.name),
+    ];
+    if (names.length === 0) return;
+
+    resolvePlayerHeadshots(names).then((resolved) => {
+      if (cancelled || Object.keys(resolved).length === 0) return;
+      setPlayerPhotos((prev) => ({ ...prev, ...resolved }));
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, activeMatchForPhotos, matchDetail]);
 
   // Load team profile
   const selectedTeamId = rightPanel?.kind === 'team' ? rightPanel.team.id : null;
@@ -2267,7 +2917,7 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
                                             : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
                                         }`}
                                       >
-                                        <div className="flex items-center gap-2">
+                                        <div className="flex items-center gap-2 min-w-0">
                                           {isBothOfficial ? (
                                             <UserCheck size={16} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
                                           ) : (
@@ -2279,13 +2929,45 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
                                               : '⚡ Possible Lineup (Abashobora kubanzamo mu kibuga)'}
                                           </span>
                                         </div>
-                                        <span className="text-[11px] font-mono opacity-85">
-                                          {isBothOfficial
-                                            ? 'Official 11 vs 11'
-                                            : 'Lineup yanyayo yikora auto-update iminota 60 mbere y’umukino'}
-                                        </span>
+                                        <div className="flex items-center gap-2 shrink-0">
+                                          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-200/80 dark:bg-[#111b21] border border-slate-300/60 dark:border-[#2f3b43]">
+                                            <button
+                                              type="button"
+                                              onClick={() => setLineupViewMode('pitch')}
+                                              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                                                lineupViewMode === 'pitch'
+                                                  ? 'bg-[#075E54] text-white dark:bg-[#00a884] dark:text-[#0b141a]'
+                                                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                                              }`}
+                                            >
+                                              Ikibuga (Pitch)
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setLineupViewMode('list')}
+                                              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                                                lineupViewMode === 'list'
+                                                  ? 'bg-[#075E54] text-white dark:bg-[#00a884] dark:text-[#0b141a]'
+                                                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                                              }`}
+                                            >
+                                              Urutonde (List)
+                                            </button>
+                                          </div>
+                                        </div>
                                       </div>
 
+                                      {lineupViewMode === 'pitch' ? (
+                                        <TacticalPitchLineup
+                                          match={match}
+                                          homeLineup={homeLineup}
+                                          awayLineup={awayLineup}
+                                          playerPhotos={playerPhotos}
+                                          onOpenTeam={(tm) =>
+                                            openTeamProfile(match.leagueSlug, tm, match.leagueName, match)
+                                          }
+                                        />
+                                      ) : (
                                       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                                         {[
                                           { tm: match.homeTeam, side: 'home' as const, lineup: homeLineup },
@@ -2377,7 +3059,8 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
                                                       className="flex items-center justify-between text-xs px-3 py-2 hover:bg-slate-50/70 dark:hover:bg-[#182229]"
                                                     >
                                                       <div className="flex items-center gap-2.5 min-w-0">
-                                                        <span className="w-5 h-5 rounded-full bg-slate-100 dark:bg-[#202c33] border border-slate-200 dark:border-[#2f3b43] font-mono tabular-nums text-[10px] font-bold text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
+                                                        <PitchPlayerAvatar player={p} size="bench" playerPhotos={playerPhotos} />
+                                                        <span className="w-5 font-mono tabular-nums text-[10px] font-bold text-slate-400 text-center shrink-0">
                                                           {p.jersey || pIdx + 1}
                                                         </span>
                                                         <span className="font-semibold text-slate-900 dark:text-white truncate">
@@ -2414,7 +3097,8 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
                                                     className="flex items-center justify-between text-xs px-3 py-1.5 hover:bg-slate-50/70 dark:hover:bg-[#182229]"
                                                   >
                                                     <div className="flex items-center gap-2 min-w-0">
-                                                      <span className="w-5 font-mono tabular-nums text-slate-400 font-semibold text-[11px]">
+                                                      <PitchPlayerAvatar player={p} size="bench" playerPhotos={playerPhotos} />
+                                                      <span className="w-5 font-mono tabular-nums text-slate-400 font-semibold text-[11px] text-center shrink-0">
                                                         {p.jersey || '·'}
                                                       </span>
                                                       <span className="text-slate-700 dark:text-slate-300 truncate">
@@ -2444,6 +3128,7 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
                                           </div>
                                         ))}
                                       </div>
+                                      )}
                                     </>
                                   );
                                 })()

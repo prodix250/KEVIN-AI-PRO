@@ -57,6 +57,14 @@ export interface MatchLineupPlayer {
   starter: boolean;
   subbedIn?: boolean;
   subbedOut?: boolean;
+  headshot?: string;
+  formationPlace?: number;
+  captain?: boolean;
+  rating?: number;
+  goals?: number;
+  assists?: number;
+  yellowCards?: number;
+  redCards?: number;
 }
 
 export interface MatchLineup {
@@ -687,15 +695,33 @@ export async function fetchRealMatchDetail(
     formation: r?.formation ? String(r.formation) : undefined,
     isPossibleLineup: false,
     coach: Array.isArray(r?.coach) && r.coach[0] ? [r.coach[0].firstName, r.coach[0].lastName].filter(Boolean).join(' ') : undefined,
-    players: (Array.isArray(r?.roster) ? r.roster : []).map((p: any) => ({
-      id: String(p?.athlete?.id || ''),
-      name: String(p?.athlete?.displayName || p?.athlete?.shortName || 'Player'),
-      jersey: p?.jersey ? String(p.jersey) : p?.athlete?.jersey ? String(p.athlete.jersey) : '',
-      position: String(p?.position?.abbreviation || p?.position?.displayName || ''),
-      starter: Boolean(p?.starter),
-      subbedIn: Boolean(p?.subbedIn),
-      subbedOut: Boolean(p?.subbedOut),
-    })),
+    players: (Array.isArray(r?.roster) ? r.roster : []).map((p: any) => {
+      const pStats: any[] = Array.isArray(p?.stats) ? p.stats : [];
+      const readStatNum = (names: string[]) => {
+        const hit = pStats.find((s: any) => names.includes(String(s?.name || '').toLowerCase()));
+        if (!hit) return undefined;
+        const n = Number(hit.value ?? hit.displayValue);
+        return Number.isFinite(n) ? n : undefined;
+      };
+      const formPlace = Number(p?.formationPlace);
+      return {
+        id: String(p?.athlete?.id || ''),
+        name: String(p?.athlete?.displayName || p?.athlete?.shortName || 'Player'),
+        jersey: p?.jersey ? String(p.jersey) : p?.athlete?.jersey ? String(p.athlete.jersey) : '',
+        position: String(p?.position?.abbreviation || p?.position?.displayName || ''),
+        starter: Boolean(p?.starter),
+        subbedIn: Boolean(p?.subbedIn),
+        subbedOut: Boolean(p?.subbedOut),
+        headshot: p?.athlete?.headshot?.href ? String(p.athlete.headshot.href) : undefined,
+        formationPlace: Number.isFinite(formPlace) && formPlace > 0 ? formPlace : undefined,
+        captain: Boolean(p?.captain),
+        rating: readStatNum(['rating', 'matchrating']),
+        goals: readStatNum(['totalgoals', 'goals']),
+        assists: readStatNum(['goalassists', 'assists']),
+        yellowCards: readStatNum(['yellowcards']),
+        redCards: readStatNum(['redcards']),
+      };
+    }),
   }));
 
   const hasStarters = rosters.some((r: any) => r.players.some((p: any) => p.starter));
@@ -750,6 +776,7 @@ export async function fetchRealMatchDetail(
             starter: true,
             subbedIn: false,
             subbedOut: false,
+            headshot: a?.headshot?.href ? String(a.headshot.href) : undefined,
           })),
           ...bench.map((a: any) => ({
             id: String(a?.id || ''),
@@ -759,6 +786,7 @@ export async function fetchRealMatchDetail(
             starter: false,
             subbedIn: false,
             subbedOut: false,
+            headshot: a?.headshot?.href ? String(a.headshot.href) : undefined,
           })),
         ],
       };
@@ -851,14 +879,32 @@ export async function fetchRealLeagueStandings(
   };
 }
 
+const RWANDA_WEEKDAYS_EN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const RWANDA_WEEKDAYS_RW = ['ku Cyumweru', 'ku wa Mbere', 'ku wa Kabiri', 'ku wa Gatatu', 'ku wa Kane', 'ku wa Gatanu', 'ku wa Gatandatu'];
+const RWANDA_MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function getKigaliDayDescriptor(isoDayKey: string): { enWeekday: string; rwWeekday: string; dayMonth: string } {
+  const m = isoDayKey.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return { enWeekday: '', rwWeekday: '', dayMonth: isoDayKey };
+  const year = Number(m[1]);
+  const monthIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const dow = new Date(Date.UTC(year, monthIdx, day)).getUTCDay();
+  return {
+    enWeekday: RWANDA_WEEKDAYS_EN[dow] || '',
+    rwWeekday: RWANDA_WEEKDAYS_RW[dow] || '',
+    dayMonth: `${day} ${RWANDA_MONTHS_SHORT[monthIdx] || m[2]}`,
+  };
+}
+
 function formatRwandaKickoffDisplay(dateIso: string, todayKey: string, tomorrowKey: string): string {
   const ms = Date.parse(dateIso);
   if (!Number.isFinite(ms)) return dateIso;
   const d = new Date(ms);
   const matchKey = getKigaliDayKeyFromIso(dateIso);
+  const desc = getKigaliDayDescriptor(matchKey);
 
   let timeStr = '';
-  let dayMonthStr = '';
   try {
     timeStr = new Intl.DateTimeFormat('en-GB', {
       timeZone: 'Africa/Kigali',
@@ -866,22 +912,17 @@ function formatRwandaKickoffDisplay(dateIso: string, todayKey: string, tomorrowK
       minute: '2-digit',
       hour12: false,
     }).format(d);
-    dayMonthStr = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Africa/Kigali',
-      day: 'numeric',
-      month: 'short',
-    }).format(d);
   } catch {
     const kigali = new Date(ms + 2 * 3600_000);
     timeStr = `${String(kigali.getUTCHours()).padStart(2, '0')}:${String(kigali.getUTCMinutes()).padStart(2, '0')}`;
-    dayMonthStr = matchKey;
   }
 
+  const weekdayTag = desc.enWeekday ? `${desc.enWeekday} / ${desc.rwWeekday}, ${desc.dayMonth}` : desc.dayMonth;
   const dayLabel = matchKey === todayKey
-    ? `TODAY, ${dayMonthStr}`
+    ? `TODAY - ${weekdayTag}`
     : matchKey === tomorrowKey
-      ? `TOMORROW, ${dayMonthStr}`
-      : dayMonthStr;
+      ? `TOMORROW - ${weekdayTag}`
+      : weekdayTag;
 
   return `${timeStr} Rwanda Time (CAT) [${dayLabel}]`;
 }
@@ -911,8 +952,12 @@ export function buildLiveFootballPromptContext(query = ''): string {
   if (!cached || !cached.matches || cached.matches.length === 0) return '';
 
   const qLower = query.toLowerCase();
+  const yesterdayKey = getKigaliDayKeyOffset(-1);
   const todayKey = getKigaliDayKeyOffset(0);
   const tomorrowKey = getKigaliDayKeyOffset(1);
+  const yesterdayDesc = getKigaliDayDescriptor(yesterdayKey);
+  const todayDesc = getKigaliDayDescriptor(todayKey);
+  const tomorrowDesc = getKigaliDayDescriptor(tomorrowKey);
 
   const liveMatches = cached.matches.filter((m) => m.statusState === 'in');
   const allPost = cached.matches.filter((m) => m.statusState === 'post');
@@ -921,9 +966,9 @@ export function buildLiveFootballPromptContext(query = ''): string {
   const postMatches = [...postMatched, ...postOthers].slice(0, 18);
 
   const allPre = cached.matches.filter((m) => m.statusState === 'pre');
-  const todayPre = allPre.filter((m) => getKigaliDayKeyFromIso(m.dateIso) === todayKey);
-  const tomorrowPre = allPre.filter((m) => getKigaliDayKeyFromIso(m.dateIso) === tomorrowKey);
-  const laterPre = allPre.filter((m) => {
+  const todayPreRaw = allPre.filter((m) => getKigaliDayKeyFromIso(m.dateIso) === todayKey);
+  const tomorrowPreRaw = allPre.filter((m) => getKigaliDayKeyFromIso(m.dateIso) === tomorrowKey);
+  const laterPreRaw = allPre.filter((m) => {
     const k = getKigaliDayKeyFromIso(m.dateIso);
     return k !== todayKey && k !== tomorrowKey;
   });
@@ -935,16 +980,18 @@ export function buildLiveFootballPromptContext(query = ''): string {
     return [...matched, ...rest];
   };
 
-  const orderedPre = [
-    ...prioritizeForQuery(todayPre),
-    ...prioritizeForQuery(tomorrowPre),
-    ...prioritizeForQuery(laterPre),
-  ];
-  const preMatches = orderedPre.slice(0, 48);
+  const todayPre = prioritizeForQuery(todayPreRaw).slice(0, 20);
+  const tomorrowPre = prioritizeForQuery(tomorrowPreRaw).slice(0, 20);
+  const laterPre = prioritizeForQuery(laterPreRaw).slice(0, 12);
 
   const lines: string[] = ['[REAL-TIME FOOTBALL LIVE SCORE & RESULTS DATABASE (DIRECT ACCESS)]:'];
   lines.push(`You have complete, direct access to the real-time live score & fixture database for European & African football (Premier League, LaLiga, Serie A, Bundesliga, Ligue 1, Champions League, Europa League, CAF Champions League, AFCON, South Africa, Nigeria, Kenya, Ghana, Uganda).`);
-  lines.push(`CURRENT RWANDA DATE (Africa/Kigali, CAT): Today=${todayKey}, Tomorrow=${tomorrowKey}.`);
+  lines.push(
+    `VERIFIED RWANDA CALENDAR (Africa/Kigali, CAT): ` +
+    `Yesterday=${yesterdayKey} (${yesterdayDesc.enWeekday} / ${yesterdayDesc.rwWeekday}) | ` +
+    `TODAY=${todayKey} (${todayDesc.enWeekday} / ${todayDesc.rwWeekday}) | ` +
+    `TOMORROW=${tomorrowKey} (${tomorrowDesc.enWeekday} / ${tomorrowDesc.rwWeekday}).`
+  );
 
   if (liveMatches.length > 0) {
     lines.push('\nLIVE MATCHES HAPPENING RIGHT NOW:');
@@ -960,20 +1007,37 @@ export function buildLiveFootballPromptContext(query = ''): string {
     lines.push('\nRECENT FINISHED MATCH RESULTS (UKO BYAGENZE):');
     for (const m of postMatches) {
       const goals = m.events.filter((e) => e.type === 'goal' || e.type === 'penalty').map((e) => `${e.playerName} ${e.minute}`).join(', ');
-      const dayTag = getKigaliDayKeyFromIso(m.dateIso);
-      lines.push(`• [FT${dayTag ? ` ${dayTag}` : ''}] ${m.homeTeam.name} ${m.homeTeam.score} - ${m.awayTeam.score} ${m.awayTeam.name} (${m.leagueName} / ${m.countryLabel})${goals ? ` [Goals: ${goals}]` : ''}`);
+      const dayKey = getKigaliDayKeyFromIso(m.dateIso);
+      const dayDesc = getKigaliDayDescriptor(dayKey);
+      const dayTag = dayDesc.enWeekday ? `${dayDesc.enWeekday} / ${dayDesc.rwWeekday}, ${dayDesc.dayMonth}` : dayKey;
+      lines.push(`• [FT${dayTag ? ` - ${dayTag}` : ''}] ${m.homeTeam.name} ${m.homeTeam.score} - ${m.awayTeam.score} ${m.awayTeam.name} (${m.leagueName} / ${m.countryLabel})${goals ? ` [Goals: ${goals}]` : ''}`);
     }
   }
 
-  if (preMatches.length > 0) {
-    lines.push('\nUPCOMING SCHEDULED MATCHES & FIXTURES (RWANDA TIME - CAT):');
-    for (const m of preMatches) {
-      const kickoffRwanda = formatRwandaKickoffDisplay(m.dateIso, todayKey, tomorrowKey);
-      lines.push(`• ${m.homeTeam.name} vs ${m.awayTeam.name} (${m.leagueName} / ${m.countryLabel}) - Kickoff: ${kickoffRwanda}`);
+  if (todayPre.length > 0) {
+    lines.push(`\nTODAY'S SCHEDULED MATCHES (${todayDesc.enWeekday} / ${todayDesc.rwWeekday}, ${todayDesc.dayMonth} [${todayKey}] - RWANDA TIME CAT):`);
+    for (const m of todayPre) {
+      lines.push(`• ${m.homeTeam.name} vs ${m.awayTeam.name} (${m.leagueName} / ${m.countryLabel}) - Kickoff: ${formatRwandaKickoffDisplay(m.dateIso, todayKey, tomorrowKey)}`);
+    }
+  } else {
+    lines.push(`\nTODAY'S SCHEDULED MATCHES (${todayDesc.enWeekday} / ${todayDesc.rwWeekday}, ${todayDesc.dayMonth}): No upcoming matches left today in LiveScore.`);
+  }
+
+  if (tomorrowPre.length > 0) {
+    lines.push(`\nTOMORROW'S SCHEDULED MATCHES (${tomorrowDesc.enWeekday} / ${tomorrowDesc.rwWeekday}, ${tomorrowDesc.dayMonth} [${tomorrowKey}] - RWANDA TIME CAT):`);
+    for (const m of tomorrowPre) {
+      lines.push(`• ${m.homeTeam.name} vs ${m.awayTeam.name} (${m.leagueName} / ${m.countryLabel}) - Kickoff: ${formatRwandaKickoffDisplay(m.dateIso, todayKey, tomorrowKey)}`);
     }
   }
 
-  lines.push('\n[CRITICAL FOOTBALL DATA RULE]: NEVER fabricate, guess, or invent football fixtures, match times, or scores. Use ONLY the verified real-time match data listed above, keeping all kickoff times in Rwanda Time (CAT). If matches for the requested league/date ARE listed above, present them clearly and accurately (do NOT say there are no matches). If NO match for a requested team/league/date is in the verified list above, state clearly and honestly that no such match is scheduled in that range.');
+  if (laterPre.length > 0) {
+    lines.push('\nOTHER UPCOMING SCHEDULED MATCHES (RWANDA TIME - CAT):');
+    for (const m of laterPre) {
+      lines.push(`• ${m.homeTeam.name} vs ${m.awayTeam.name} (${m.leagueName} / ${m.countryLabel}) - Kickoff: ${formatRwandaKickoffDisplay(m.dateIso, todayKey, tomorrowKey)}`);
+    }
+  }
+
+  lines.push('\n[CRITICAL FOOTBALL DATA RULE]: NEVER fabricate, guess, or invent football fixtures, match times, dates, or scores. Use ONLY the verified LiveScore match data listed above, keeping EVERY match strictly on its exact date and weekday shown above (NEVER move tomorrow\'s match onto today\'s date, and NEVER mismatch weekday names with dates). All kickoff times are Rwanda Time (CAT).');
   return lines.join('\n');
 }
 
@@ -1143,3 +1207,185 @@ export async function fetchRealTeamProfile(
     updatedAt: Date.now(),
   };
 }
+
+const PLAYER_PHOTOS_STORAGE_KEY = 'kevin_player_photos_v1';
+const PLAYER_PHOTO_HIT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const PLAYER_PHOTO_MISS_TTL_MS = 6 * 60 * 60 * 1000;
+const memoryPlayerPhotoCache = new Map<string, { url: string; ts: number }>();
+let playerPhotoStorageLoaded = false;
+
+function loadPlayerPhotoCacheFromStorage() {
+  if (playerPhotoStorageLoaded) return;
+  playerPhotoStorageLoaded = true;
+  try {
+    const raw = localStorage.getItem(PLAYER_PHOTOS_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, { url: string; ts: number }>;
+    const now = Date.now();
+    for (const [k, v] of Object.entries(parsed || {})) {
+      if (!v || typeof v.ts !== 'number') continue;
+      const ttl = v.url ? PLAYER_PHOTO_HIT_TTL_MS : PLAYER_PHOTO_MISS_TTL_MS;
+      if (now - v.ts < ttl) {
+        memoryPlayerPhotoCache.set(k, v);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function savePlayerPhotoCacheToStorage() {
+  try {
+    const out: Record<string, { url: string; ts: number }> = {};
+    const now = Date.now();
+    let count = 0;
+    for (const [k, v] of memoryPlayerPhotoCache.entries()) {
+      const ttl = v.url ? PLAYER_PHOTO_HIT_TTL_MS : PLAYER_PHOTO_MISS_TTL_MS;
+      if (now - v.ts < ttl) {
+        out[k] = v;
+        count += 1;
+        if (count >= 800) break;
+      }
+    }
+    localStorage.setItem(PLAYER_PHOTOS_STORAGE_KEY, JSON.stringify(out));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function isLikelyGenericPlaceholderName(name: string): boolean {
+  const clean = String(name || '').trim();
+  if (!clean || clean === 'Player') return true;
+  return /\b(Starter|Sub)\s+\d+$/i.test(clean);
+}
+
+function isFootballPersonDescription(desc?: string): boolean {
+  if (!desc) return true;
+  const d = desc.toLowerCase();
+  if (d.includes('disambiguation') || d.includes('topics referred')) return false;
+  return /(football|soccer|goalkeeper|midfielder|defender|forward|striker|winger|athlete|sports|manager|coach)/i.test(d);
+}
+
+async function fetchWikipediaPlayerFallback(name: string): Promise<string> {
+  const candidates = [name];
+  const ascii = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  if (ascii && ascii !== name) {
+    candidates.push(ascii);
+  }
+
+  for (const candidate of candidates) {
+    const url = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+      `${candidate} footballer`
+    )}&gsrlimit=3&prop=pageimages|description&format=json&pithumbsize=240&origin=*`;
+    const data = await fetchJsonSafe(url, 6000);
+    const pages: any[] = Object.values(data?.query?.pages || {});
+    if (pages.length === 0) continue;
+
+    pages.sort((a, b) => (a?.index ?? 99) - (b?.index ?? 99));
+    const best =
+      pages.find((p) => p?.thumbnail?.source && isFootballPersonDescription(p?.description)) ||
+      pages.find((p) => p?.thumbnail?.source && !String(p?.description || '').toLowerCase().includes('disambiguation'));
+    if (best?.thumbnail?.source) {
+      return String(best.thumbnail.source);
+    }
+  }
+  return '';
+}
+
+export async function resolvePlayerHeadshots(playerNames: string[]): Promise<Record<string, string>> {
+  loadPlayerPhotoCacheFromStorage();
+  const result: Record<string, string> = {};
+  const now = Date.now();
+  const pendingNames: string[] = [];
+  const seenPending = new Set<string>();
+
+  for (const rawName of playerNames) {
+    const name = String(rawName || '').trim();
+    if (!name || isLikelyGenericPlaceholderName(name)) continue;
+    const cacheKey = name.toLowerCase();
+    const cached = memoryPlayerPhotoCache.get(cacheKey);
+    if (cached) {
+      const ttl = cached.url ? PLAYER_PHOTO_HIT_TTL_MS : PLAYER_PHOTO_MISS_TTL_MS;
+      if (now - cached.ts < ttl) {
+        if (cached.url) result[name] = cached.url;
+        continue;
+      }
+    }
+    if (!seenPending.has(cacheKey)) {
+      seenPending.add(cacheKey);
+      pendingNames.push(name);
+    }
+  }
+
+  if (pendingNames.length === 0) {
+    return result;
+  }
+
+  const missingForSearch: string[] = [];
+
+  // Phase 1: Batch Wikipedia lookup (up to 25 players per single request)
+  for (let i = 0; i < pendingNames.length; i += 25) {
+    const chunk = pendingNames.slice(i, i + 25);
+    const url = `https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(
+      chunk.join('|')
+    )}&prop=pageimages|description&format=json&pithumbsize=240&redirects=1&origin=*`;
+    const data = await fetchJsonSafe(url, 6500);
+    if (!data?.query) {
+      missingForSearch.push(...chunk);
+      continue;
+    }
+
+    const normMap = new Map<string, string>();
+    for (const item of Array.isArray(data.query.normalized) ? data.query.normalized : []) {
+      if (item?.from && item?.to) normMap.set(String(item.from), String(item.to));
+    }
+    const redirectMap = new Map<string, string>();
+    for (const item of Array.isArray(data.query.redirects) ? data.query.redirects : []) {
+      if (item?.from && item?.to) redirectMap.set(String(item.from), String(item.to));
+    }
+    const pageByTitle = new Map<string, any>();
+    for (const page of Object.values<any>(data.query.pages || {})) {
+      if (page?.title) pageByTitle.set(String(page.title), page);
+    }
+
+    for (const inputName of chunk) {
+      let cur = normMap.get(inputName) || inputName;
+      for (let hop = 0; hop < 3; hop += 1) {
+        const next = redirectMap.get(cur);
+        if (!next || next === cur) break;
+        cur = next;
+      }
+      const page = pageByTitle.get(cur);
+      const thumb = page?.thumbnail?.source ? String(page.thumbnail.source) : '';
+      if (thumb && isFootballPersonDescription(page?.description)) {
+        result[inputName] = thumb;
+        memoryPlayerPhotoCache.set(inputName.toLowerCase(), { url: thumb, ts: Date.now() });
+      } else {
+        missingForSearch.push(inputName);
+      }
+    }
+  }
+
+  // Phase 2: Targeted footballer search ONLY for missing/disambiguated names (cap at 18)
+  const searchQueue = missingForSearch.slice(0, 18);
+  const CONCURRENCY = 6;
+  for (let i = 0; i < searchQueue.length; i += CONCURRENCY) {
+    const batch = searchQueue.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      batch.map(async (name) => {
+        const thumb = await fetchWikipediaPlayerFallback(name);
+        if (thumb) {
+          result[name] = thumb;
+        }
+        memoryPlayerPhotoCache.set(name.toLowerCase(), { url: thumb, ts: Date.now() });
+      })
+    );
+  }
+
+  savePlayerPhotoCacheToStorage();
+  return result;
+}
+

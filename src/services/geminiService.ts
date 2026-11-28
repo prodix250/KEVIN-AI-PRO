@@ -2471,15 +2471,24 @@ function buildApkCleanWebSearchQuery(rawQuery: string): string {
     .replace(/\bmanutd\b/gi, 'Manchester United')
     .replace(/\bman\s*utd\b/gi, 'Manchester United')
     .replace(/\bbarca\b/gi, 'Barcelona')
-    .replace(/\bumutoza\b/gi, 'manager coach')
-    .replace(/\bumukinnyi\b/gi, 'player')
-    .replace(/\bikipe\b/gi, 'team');
+    .replace(/\bumutoza\b|\babatoza\b/gi, 'manager head coach')
+    .replace(/\bumukinnyi\b|\babakinnyi\b/gi, 'player')
+    .replace(/\bumuyobozi\b|\buyobora\b/gi, 'president CEO leader')
+    .replace(/\bperezida\b/gi, 'president')
+    .replace(/\bminisitiri\b/gi, 'minister')
+    .replace(/\bkapiteni\b/gi, 'captain')
+    .replace(/\bwatsinze\b|\byatsinze\b|\bbatsinze\b|\byatwaye\b/gi, 'winner result')
+    .replace(/\biteganyagihe\b/gi, 'weather forecast')
+    .replace(/\bigiciro\b|\bibiciro\b/gi, 'price')
+    .replace(/\bidorari\b/gi, 'USD to RWF exchange rate')
+    .replace(/\bshampiyona\b|\bchampiyona\b/gi, 'league standings')
+    .replace(/\bikipe\b|\bamakipe\b/gi, 'team');
   const stopWords = new Set([
     'wampaye', 'ampaye', 'mbonera', 'mbwira', 'wambwira', 'nyibarize', 'shaka', 'kuri', 'internet', 'google',
     'amakuru', 'agezweho', 'bigezweho', 'ibigezweho', 'mashya', 'masha', 'mwikipe', 'ya', 'yo', 'za', 'mu', 'muri',
     'ubu', 'ubungubu', 'uyu', 'uyumunsi', 'munsi', 'ejo', 'niba', 'hari', 'icyo', 'uko', 'bimeze', 'ese', 'iki', 'gute',
-    'byagenze', 'byabaye', 'nde', 'ninde', 'ni', 'wa', 'ziri', 'kandi', 'cyane', 'yuyu', 'ryuyu', 'please', 'tell',
-    'me', 'about', 'what', 'is', 'are', 'the', 'in', 'on', 'for', 'of', 'latest', 'news',
+    'byagenze', 'byabaye', 'nde', 'ninde', 'inde', 'ni', 'wa', 'ziri', 'kandi', 'cyane', 'yuyu', 'ryuyu', 'please', 'tell',
+    'me', 'about', 'what', 'is', 'are', 'the', 'in', 'on', 'for', 'of', 'who', 'when', 'where', 'latest', 'news',
     'current', 'today', 'now', 'give', 'search', 'online', 'live', 'recent', 'recently', 'update', 'updates',
     'breaking', 'headlines', 'trending',
   ]);
@@ -2500,6 +2509,56 @@ function decodeApkXmlEntities(text: string): string {
     .replace(/&#39;/g, "'")
     .replace(/&apos;/g, "'")
     .trim();
+}
+
+const APK_RWANDA_WEEKDAYS_EN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const APK_RWANDA_WEEKDAYS_RW = ['ku Cyumweru', 'ku wa Mbere', 'ku wa Kabiri', 'ku wa Gatatu', 'ku wa Kane', 'ku wa Gatanu', 'ku wa Gatandatu'];
+const APK_RWANDA_MONTHS_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const APK_RWANDA_MONTHS_RW = ['Mutarama', 'Gashyantare', 'Werurwe', 'Mata', 'Gicurasi', 'Kamena', 'Nyakanga', 'Kanama', 'Nzeri', 'Ukwakira', 'Ugushyingo', 'Ukuboza'];
+
+function getApkKigaliCalendarDay(offsetDays = 0) {
+  const d = new Date(Date.now() + offsetDays * 86_400_000);
+  let year = d.getUTCFullYear();
+  let month = d.getUTCMonth() + 1;
+  let day = d.getUTCDate();
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Kigali',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(d);
+    const yStr = parts.find((p) => p.type === 'year')?.value;
+    const mStr = parts.find((p) => p.type === 'month')?.value;
+    const dStr = parts.find((p) => p.type === 'day')?.value;
+    if (yStr && mStr && dStr) {
+      year = Number(yStr);
+      month = Number(mStr);
+      day = Number(dStr);
+    }
+  } catch {
+    const k = new Date(d.getTime() + 2 * 3600_000);
+    year = k.getUTCFullYear();
+    month = k.getUTCMonth() + 1;
+    day = k.getUTCDate();
+  }
+  const dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  const mm = String(month).padStart(2, '0');
+  const dd = String(day).padStart(2, '0');
+  return {
+    isoDate: `${year}-${mm}-${dd}`,
+    enWeekday: APK_RWANDA_WEEKDAYS_EN[dow] || '',
+    rwWeekday: APK_RWANDA_WEEKDAYS_RW[dow] || '',
+    enMonth: APK_RWANDA_MONTHS_EN[month - 1] || mm,
+    rwMonth: APK_RWANDA_MONTHS_RW[month - 1] || mm,
+    dayNum: day,
+    year,
+  };
+}
+
+function getApkKigaliTodayLabel(): string {
+  const t = getApkKigaliCalendarDay(0);
+  return `${t.enWeekday} (${t.rwWeekday}), ${t.dayNum} ${t.enMonth} ${t.year} (${t.dayNum} ${t.rwMonth} ${t.year}) [${t.isoDate}]`;
 }
 
 function parseRssXmlForApk(xml: string, cleanQuery: string): {
@@ -2549,7 +2608,7 @@ function parseRssXmlForApk(xml: string, cleanQuery: string): {
   const lines = items.map((it, idx) =>
     `${idx + 1}. "${it.title}"${it.sourceName ? ` (${it.sourceName})` : ''}${it.pubDate ? ` [${it.pubDate}]` : ''} — ${it.url}`
   );
-  const contextText = `[LIVE INTERNET NEWS & WEB SEARCH RESULTS FOR "${cleanQuery}"]:\nCRITICAL: Today is ${new Date().toISOString().slice(0, 10)}. Use these verified, up-to-date real-time articles below to answer the user's question accurately in their language (and if [REAL-TIME FOOTBALL LIVE SCORE & RESULTS DATABASE] is also provided in your instructions, always prioritize its exact live scores, fixtures, and Rwanda Time CAT schedules). NEVER use outdated 2023/2024/2025 information:\n${lines.join('\n')}`;
+  const contextText = `[LIVE INTERNET NEWS & WEB SEARCH RESULTS FOR "${cleanQuery}"]:\nCRITICAL: Today in Rwanda (CAT) is ${getApkKigaliTodayLabel()}. Use these verified, up-to-date real-time articles below to answer the user's question accurately in their language (and if [REAL-TIME FOOTBALL LIVE SCORE & RESULTS DATABASE] is also provided in your instructions, always prioritize its exact live scores, fixtures, and Rwanda Time CAT schedules). NEVER use outdated 2023/2024/2025 information and NEVER mismatch weekday names and dates:\n${lines.join('\n')}`;
   const sources: GroundingSource[] = items.map((it) => ({
     title: it.sourceName ? `${it.sourceName}: ${it.title}` : it.title,
     url: it.url,
@@ -2622,26 +2681,56 @@ async function fetchLiveWebSearchForApk(rawQuery: string): Promise<{
 
   const fetchWikiSearch = async (): Promise<{ contextText: string; sources: GroundingSource[] }> => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2200);
+    const timer = setTimeout(() => controller.abort(), 2400);
     try {
       const wikiRes = await fetch(
-        `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanQuery)}&srlimit=5&format=json&origin=*`,
+        `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+          cleanQuery
+        )}&gsrlimit=2&prop=revisions|extracts|info&inprop=url&rvprop=content&rvsection=0&exintro=1&explaintext=1&exchars=500&format=json&origin=*`,
         { signal: controller.signal }
       );
       if (!wikiRes.ok) throw new Error('wiki_failed');
       const wikiJson = await wikiRes.json().catch(() => null);
-      const searchHits: any[] = wikiJson?.query?.search || [];
-      if (searchHits.length === 0) throw new Error('empty_wiki');
-      const sources: GroundingSource[] = searchHits.map((hit) => ({
-        title: `Wikipedia: ${String(hit.title || cleanQuery)}`,
-        url: `https://en.wikipedia.org/wiki/${encodeURIComponent(String(hit.title || '').replace(/\s+/g, '_'))}`,
-      }));
-      const lines = searchHits.map((hit, idx) => {
-        const snippet = String(hit.snippet || '').replace(/<[^>]+>/g, '').trim();
-        return `${idx + 1}. "${hit.title}": ${snippet} — ${sources[idx].url}`;
-      });
+      const pages: any[] = Object.values(wikiJson?.query?.pages || {});
+      if (pages.length === 0) throw new Error('empty_wiki');
+      pages.sort((a, b) => (a?.index ?? 99) - (b?.index ?? 99));
+
+      const cleanInfobox = (rawVal: string) =>
+        rawVal
+          .replace(/<!--[\s\S]*?-->/g, '')
+          .replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, '')
+          .replace(/<ref[^/]*\/>/gi, '')
+          .replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, '$1')
+          .replace(/\{\{(?:nowrap|small|abbr|flagicon|ubl|plainlist|hlist)\|?([^}]*)\}\}/gi, '$1')
+          .replace(/\{\{[^}]*\}\}/g, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+      const keyRe = /^\s*\|\s*(manager|head_coach|coach|mgrtitle|captain|chairman|owner|president|prime_minister|incumbent|leader_name\d*|leader_title\d*|ceo|currentclub|club|team|league|position|capital|population_estimate)\s*=\s*(.+)$/i;
+
+      const sources: GroundingSource[] = [];
+      const lines: string[] = [];
+      for (const p of pages) {
+        const title = String(p?.title || cleanQuery).trim();
+        const url = String(p?.fullurl || `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/\s+/g, '_'))}`);
+        const extract = String(p?.extract || '').trim();
+        const wikitext = String(p?.revisions?.[0]?.['*'] || '');
+        const infoPairs: string[] = [];
+        for (const line of wikitext.split('\n')) {
+          const m = line.match(keyRe);
+          if (!m) continue;
+          const val = cleanInfobox(m[2]);
+          if (val && val.length <= 120) infoPairs.push(`${m[1]}: ${val}`);
+          if (infoPairs.length >= 10) break;
+        }
+        sources.push({ title: `Wikipedia: ${title}`, url });
+        const parts: string[] = [];
+        if (infoPairs.length > 0) parts.push(`Key facts: ${infoPairs.join(' | ')}`);
+        if (extract) parts.push(`Summary: ${extract}`);
+        lines.push(`[Wikipedia: ${title}] ${parts.join(' — ')} (${url})`);
+      }
       return {
-        contextText: `[WEB REFERENCE RESULTS FOR "${cleanQuery}"]:\n${lines.join('\n')}`,
+        contextText: `[LIVE REFERENCE FACTS FOR "${cleanQuery}"]:\nCRITICAL: Today in Rwanda (CAT) is ${getApkKigaliTodayLabel()}. Use these verified live facts below to answer accurately, NEVER use outdated pre-2026 memory, and NEVER mismatch weekday names and dates:\n${lines.join('\n')}`,
         sources,
       };
     } finally {
@@ -2650,7 +2739,21 @@ async function fetchLiveWebSearchForApk(rawQuery: string): Promise<{
   };
 
   try {
-    return await Promise.any([fetchBackendSearch(), fetchWikiSearch()]);
+    const [backendOutcome, wikiOutcome] = await Promise.allSettled([fetchBackendSearch(), fetchWikiSearch()]);
+    const backendData = backendOutcome.status === 'fulfilled' ? backendOutcome.value : null;
+    const wikiData = wikiOutcome.status === 'fulfilled' ? wikiOutcome.value : null;
+    if (backendData && wikiData) {
+      const mergedSources: GroundingSource[] = [...backendData.sources];
+      for (const ws of wikiData.sources) {
+        if (!mergedSources.some((s) => s.url === ws.url)) mergedSources.push(ws);
+      }
+      return {
+        contextText: `${wikiData.contextText}\n\n${backendData.contextText}`,
+        sources: mergedSources,
+      };
+    }
+    if (backendData) return backendData;
+    if (wikiData) return wikiData;
   } catch {}
 
   return { contextText: '', sources: [] };
@@ -2673,17 +2776,26 @@ function buildApkSystemInstruction(
   preloadedFootballContext?: string
 ): string {
   const now = new Date();
-  const realTimeContext = `[REAL-TIME CONTEXT: Today is ${now.toLocaleDateString('en-US', {
-    weekday: 'long',
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
+  const calYesterday = getApkKigaliCalendarDay(-1);
+  const calToday = getApkKigaliCalendarDay(0);
+  const calTomorrow = getApkKigaliCalendarDay(1);
+  const timeRwanda24 = now.toLocaleTimeString('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
     timeZone: 'Africa/Kigali',
-  })}, and the current time in Rwanda is ${now.toLocaleTimeString('en-US', {
+  });
+  const timeRwanda12 = now.toLocaleTimeString('en-US', {
     hour: '2-digit',
     minute: '2-digit',
     timeZone: 'Africa/Kigali',
-  })}.]`;
+  });
+  const realTimeContext = `[REAL-TIME RWANDA CALENDAR (Africa/Kigali, CAT)]:
+- Current time in Rwanda: ${timeRwanda24} (${timeRwanda12}) CAT
+- TODAY (Uyu munsi / Aujourd'hui): ${calToday.enWeekday} (${calToday.rwWeekday}), ${calToday.dayNum} ${calToday.enMonth} ${calToday.year} (${calToday.dayNum} ${calToday.rwMonth} ${calToday.year}) [${calToday.isoDate}]
+- YESTERDAY (Ejo hashize / Hier): ${calYesterday.enWeekday} (${calYesterday.rwWeekday}), ${calYesterday.dayNum} ${calYesterday.enMonth} ${calYesterday.year} (${calYesterday.dayNum} ${calYesterday.rwMonth} ${calYesterday.year}) [${calYesterday.isoDate}]
+- TOMORROW (Ejo hazaza / Demain): ${calTomorrow.enWeekday} (${calTomorrow.rwWeekday}), ${calTomorrow.dayNum} ${calTomorrow.enMonth} ${calTomorrow.year} (${calTomorrow.dayNum} ${calTomorrow.rwMonth} ${calTomorrow.year}) [${calTomorrow.isoDate}]
+CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly verify the weekday name matches the calendar table above (e.g., Sunday = ku Cyumweru, Monday = ku wa Mbere, Saturday = ku wa Gatandatu).`;
 
   // Only inspect/attach contacts when the user is actually making a call/SMS/WhatsApp/contact request (saves ~8,000 tokens & UI thread bridge time!)
   const needsContacts = hasAudioAttachment || /(?:hamagar|terefon|oherez)|\b(call|dial|sms|message|ubutumwa|send|whatsapp|wa|contact|nimero|number)\b/i.test(latestUserText);
@@ -2734,7 +2846,7 @@ function buildApkSystemInstruction(
   const effectiveUserName = userName === 'Incuti yanjye' && detectedTurnLang === 'en' ? 'Friend' : userName;
 
   let footballContext = preloadedFootballContext || '';
-  if (!footballContext && (needsFootballDbFetch(latestUserText) || /(?:today|tomorrow|yesterday|ejo|uyu\s*munsi)/i.test(latestUserText))) {
+  if (!footballContext && (needsFootballDbFetch(latestUserText) || /\b(?:today|tomorrow|yesterday|ejo|uyumunsi|uyu\s*munsi|sunday|saturday|cyumweru|gatandatu)\b/i.test(latestUserText))) {
     try {
       footballContext = buildLiveFootballPromptContext(latestUserText);
     } catch {}
@@ -3585,7 +3697,7 @@ export async function sendMessageToGemini(
           .join(' ')
       : '';
     const isFootballIntent = needsFootballDbFetch(latestUserText)
-      || (needsFootballDbFetch(recentHistoryText) && /(?:today|tomorrow|yesterday|ejo|uyu\s*munsi|next|more|other|here|send|izihe|ibiki)/i.test(latestUserText));
+      || (needsFootballDbFetch(recentHistoryText) && /\b(?:today|tomorrow|yesterday|ejo|uyumunsi|uyu\s*munsi|sunday|saturday|cyumweru|gatandatu|next|more|other|here|send|izihe|ibiki|angahe|ryari)\b/i.test(latestUserText));
 
     let preloadedFootballContext = '';
     if (isFootballIntent && !includeAudioFlag) {
@@ -3612,7 +3724,7 @@ export async function sendMessageToGemini(
       && !isExplicitDeviceCommand
       && !isAmakuruGreeting
       && !hasAuthoritativeFootballFixtures
-      && /\b(news|amakuru|agezweho|bigezweho|ibigezweho|mashya|masha|weather|iteganyagihe|forecast|meteo|météo|score|scores|match|matches|fixture|fixtures|schedule|lineup|epl|premier|bwongereza|wongereza|england|europe|urayi|africa|afurika|laliga|serie|bundesliga|ligue|europa|conference|eredivisie|umukino|imikino|results|standings|table|ranking|amanota|shampiyona|champiyona|premier league|champions league|la liga|afcon|world cup|price|igiciro|ibiciro|dollar|idorari|exchange rate|bitcoin|crypto|latest|recent|recently|update|updates|breaking|headlines|trending|tonight|last night|internet|google|search|shaka|online|live|president|perezida|minister|minisiteri|minisitiri|winner|who won|watsinze|yatsinze|batsinze|mancity|man city|manutd|man utd|arsenal|chelsea|liverpool|real madrid|barcelona|rayon|apr|kiyovu|mukura|amavubi|actualites|actualités|nouvelles|igihe|kigalitoday|rba|bbc|coach|manager|umutoza|abatoza|player|umukinnyi|abakinnyi|transfer|transfers|gusohoka|kugura|kugurisha|ikipe|amakipe)\b/i.test(latestUserText)
+      && /\b(news|amakuru|agezweho|bigezweho|ibigezweho|mashya|masha|weather|iteganyagihe|forecast|meteo|météo|score|scores|match|matches|fixture|fixtures|schedule|lineup|epl|premier|bwongereza|wongereza|england|europe|urayi|africa|afurika|laliga|serie|bundesliga|ligue|europa|conference|eredivisie|umukino|imikino|results|standings|table|ranking|amanota|shampiyona|champiyona|premier league|champions league|la liga|afcon|world cup|price|igiciro|ibiciro|dollar|idorari|rwf|exchange|rate|bitcoin|crypto|latest|recent|recently|update|updates|breaking|headlines|trending|tonight|last night|internet|google|search|shaka|online|live|president|perezida|minister|minisiteri|minisitiri|ceo|umuyobozi|uyobora|papa|pope|king|queen|winner|who is|who won|yatwaye|watsinze|yatsinze|batsinze|ninde|inde|mancity|man city|manutd|man utd|arsenal|chelsea|liverpool|real madrid|barcelona|bayern|psg|tottenham|spurs|newcastle|juventus|inter|milan|rayon|apr|kiyovu|mukura|amavubi|actualites|actualités|nouvelles|igihe|kigalitoday|rba|bbc|coach|manager|umutoza|abatoza|player|umukinnyi|abakinnyi|captain|kapiteni|transfer|transfers|gusohoka|kugura|kugurisha|ikipe|amakipe|current|today|uyumunsi|uyu\s*munsi|ubu|ubungubu|uyu mwaka|2025|2026|2027|how much|angahe|when is|ryari)\b/i.test(latestUserText)
     );
 
     // Kick off fast RSS/wiki lookup in parallel ONLY if search intent is detected (zero delay before starting Gemini!)
@@ -3663,7 +3775,7 @@ export async function sendMessageToGemini(
       const apkModels = includeAudioFlag
         ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']
         : phase === 'search'
-          ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']
+          ? ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-3.5-flash-lite']
           : selectedModel === 'Kevin 1.3 Lite'
             ? ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash']
             : selectedModel === 'Prodix pro'
@@ -3684,8 +3796,11 @@ export async function sendMessageToGemini(
               useThinkingConfig: boolean,
               useStreaming: boolean
             ): Promise<{ res: Response; controller: AbortController; clearHeaderTimer: () => void }> => {
+              const effectiveApkSystemInstruction = phase === 'search'
+                ? `${apkSystemInstruction}\n\n[MANDATORY LIVE GOOGLE SEARCH]: Today in Rwanda (CAT) is ${getApkKigaliTodayLabel()}. You MUST execute Google Search (google_search) right now to retrieve the CURRENT, LIVE real-time facts from the internet before answering. NEVER rely on outdated pre-2026 training memory (such as former managers, former leaders, or old rosters) and NEVER mismatch weekday names with dates.`
+                : apkSystemInstruction;
               const payloadBody: Record<string, any> = {
-                systemInstruction: { parts: [{ text: apkSystemInstruction }] },
+                systemInstruction: { parts: [{ text: effectiveApkSystemInstruction }] },
                 contents: phaseContents,
               };
               const genConfig = useThinkingConfig ? getApkGenerationConfig(modelName, selectedModel) : undefined;
@@ -3700,7 +3815,7 @@ export async function sendMessageToGemini(
                 }
               }
               const controller = new AbortController();
-              const headerTimeoutMs = includeAudioFlag ? 10500 : (isLastApkModel ? 12000 : 7500);
+              const headerTimeoutMs = includeAudioFlag ? 10500 : (phase === 'search' ? 10500 : (isLastApkModel ? 12000 : 7500));
               const timer = setTimeout(() => controller.abort(), headerTimeoutMs);
               const endpointUrl = useStreaming
                 ? `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse&key=${encodeURIComponent(currentKey)}`
@@ -3743,8 +3858,10 @@ export async function sendMessageToGemini(
                 if (directRes.status === 400 && useTools) {
                   clearTimer();
                   if (phase === 'search') {
-                    // Skip straight to rss_text instead of running ungrounded search phase
-                    jumpToNextPhase = true;
+                    // Try next search model first; jump to rss_text only if all search models failed
+                    if (isLastApkModel) {
+                      jumpToNextPhase = true;
+                    }
                     abortModelLoop = true;
                     break;
                   }
@@ -3799,6 +3916,7 @@ export async function sendMessageToGemini(
               let bufferedSearchText = '';
               const pendingFunctionCalls: Array<{ name: string; args: Record<string, any> }> = [];
               const directSources: GroundingSource[] = [...phaseSources];
+              let googleSearchGroundingCount = 0;
 
               let midStreamErrorMsg = '';
               const processCandidatePayload = (payload: any) => {
@@ -3811,15 +3929,18 @@ export async function sendMessageToGemini(
                 for (const gc of gChunks) {
                   const uri = gc?.web?.uri || gc?.maps?.uri;
                   const title = gc?.web?.title || gc?.maps?.title || uri;
-                  if (uri && !directSources.some((s) => s.url === uri)) {
-                    directSources.push({ title, url: uri });
+                  if (uri) {
+                    googleSearchGroundingCount += 1;
+                    if (!directSources.some((s) => s.url === uri)) {
+                      directSources.push({ title, url: uri });
+                    }
                   }
                 }
                 const responseParts: any[] = candidate?.content?.parts || [];
                 for (const part of responseParts) {
                   if (part?.text) {
                     streamedText += part.text;
-                    if (phase === 'search' && directSources.length === 0) {
+                    if (phase === 'search' && googleSearchGroundingCount === 0) {
                       bufferedSearchText += part.text;
                     } else {
                       if (bufferedSearchText) {
@@ -3924,7 +4045,7 @@ export async function sendMessageToGemini(
                       const cleanCont = overlapIdx >= 0 ? contText.slice(overlapIdx + tail.length) : contText;
                       if (cleanCont) {
                         streamedText += cleanCont;
-                        if (phase === 'search' && directSources.length === 0) {
+                        if (phase === 'search' && googleSearchGroundingCount === 0) {
                           bufferedSearchText += cleanCont;
                         } else {
                           onChunk?.(cleanCont);
@@ -3975,13 +4096,15 @@ export async function sendMessageToGemini(
                 directSources.push(...mdSources);
               }
 
-              // If Search returned an ungrounded answer, immediately check RSS (don't waste 3 more models first)
-              if (phase === 'search' && directSources.length === 0) {
+              // Require real Google Search grounding chunks during search phase; try next search model before falling back to rss_text
+              if (phase === 'search' && googleSearchGroundingCount === 0) {
                 if (streamedText.trim()) {
                   ungroundedSearchFallbackText = streamedText;
                   apkLastWorkingKey = currentKey;
                 }
-                jumpToNextPhase = true;
+                if (isLastApkModel) {
+                  jumpToNextPhase = true;
+                }
                 abortModelLoop = true;
                 break;
               }

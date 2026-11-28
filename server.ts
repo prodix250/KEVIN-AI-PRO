@@ -819,15 +819,24 @@ function buildCleanWebSearchQuery(rawQuery: string): string {
     .replace(/\bmanutd\b/gi, 'Manchester United')
     .replace(/\bman\s*utd\b/gi, 'Manchester United')
     .replace(/\bbarca\b/gi, 'Barcelona')
-    .replace(/\bumutoza\b/gi, 'manager coach')
-    .replace(/\bumukinnyi\b/gi, 'player')
-    .replace(/\bikipe\b/gi, 'team');
+    .replace(/\bumutoza\b|\babatoza\b/gi, 'manager head coach')
+    .replace(/\bumukinnyi\b|\babakinnyi\b/gi, 'player')
+    .replace(/\bumuyobozi\b|\buyobora\b/gi, 'president CEO leader')
+    .replace(/\bperezida\b/gi, 'president')
+    .replace(/\bminisitiri\b/gi, 'minister')
+    .replace(/\bkapiteni\b/gi, 'captain')
+    .replace(/\bwatsinze\b|\byatsinze\b|\bbatsinze\b|\byatwaye\b/gi, 'winner result')
+    .replace(/\biteganyagihe\b/gi, 'weather forecast')
+    .replace(/\bigiciro\b|\bibiciro\b/gi, 'price')
+    .replace(/\bidorari\b/gi, 'USD to RWF exchange rate')
+    .replace(/\bshampiyona\b|\bchampiyona\b/gi, 'league standings')
+    .replace(/\bikipe\b|\bamakipe\b/gi, 'team');
   const stopWords = new Set([
     'wampaye', 'ampaye', 'mbonera', 'mbwira', 'wambwira', 'nyibarize', 'shaka', 'kuri', 'internet', 'google',
     'amakuru', 'agezweho', 'bigezweho', 'ibigezweho', 'mashya', 'masha', 'mwikipe', 'ya', 'yo', 'za', 'mu', 'muri',
     'ubu', 'ubungubu', 'uyu', 'uyumunsi', 'munsi', 'ejo', 'niba', 'hari', 'icyo', 'uko', 'bimeze', 'ese', 'iki', 'gute',
-    'byagenze', 'byabaye', 'nde', 'ninde', 'ni', 'wa', 'ziri', 'kandi', 'cyane', 'yuyu', 'ryuyu', 'please', 'tell',
-    'me', 'about', 'what', 'is', 'are', 'the', 'in', 'on', 'for', 'of', 'latest', 'news',
+    'byagenze', 'byabaye', 'nde', 'ninde', 'inde', 'ni', 'wa', 'ziri', 'kandi', 'cyane', 'yuyu', 'ryuyu', 'please', 'tell',
+    'me', 'about', 'what', 'is', 'are', 'the', 'in', 'on', 'for', 'of', 'who', 'when', 'where', 'latest', 'news',
     'current', 'today', 'now', 'give', 'search', 'online', 'live', 'recent', 'recently', 'update', 'updates',
     'breaking', 'headlines', 'trending',
   ]);
@@ -836,6 +845,135 @@ function buildCleanWebSearchQuery(rawQuery: string): string {
     .split(/\s+/)
     .filter((w) => w.length > 1 && !stopWords.has(w.toLowerCase()));
   return tokens.length > 0 ? tokens.join(' ').slice(0, 120) : 'Rwanda world breaking news';
+}
+
+const RWANDA_WEEKDAYS_EN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const RWANDA_WEEKDAYS_RW = ['ku Cyumweru', 'ku wa Mbere', 'ku wa Kabiri', 'ku wa Gatatu', 'ku wa Kane', 'ku wa Gatanu', 'ku wa Gatandatu'];
+const RWANDA_MONTHS_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const RWANDA_MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const RWANDA_MONTHS_RW = ['Mutarama', 'Gashyantare', 'Werurwe', 'Mata', 'Gicurasi', 'Kamena', 'Nyakanga', 'Kanama', 'Nzeri', 'Ukwakira', 'Ugushyingo', 'Ukuboza'];
+
+function getKigaliCalendarFromDate(d: Date): {
+  isoDate: string;
+  yyyymmdd: string;
+  enWeekday: string;
+  rwWeekday: string;
+  enMonth: string;
+  rwMonth: string;
+  dayMonthShort: string;
+  dayNum: number;
+  year: number;
+} {
+  let year = d.getUTCFullYear();
+  let month = d.getUTCMonth() + 1;
+  let day = d.getUTCDate();
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Kigali',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(d);
+    const yStr = parts.find((p) => p.type === 'year')?.value;
+    const mStr = parts.find((p) => p.type === 'month')?.value;
+    const dStr = parts.find((p) => p.type === 'day')?.value;
+    if (yStr && mStr && dStr) {
+      year = Number(yStr);
+      month = Number(mStr);
+      day = Number(dStr);
+    }
+  } catch {
+    const kigali = new Date(d.getTime() + 2 * 3600_000);
+    year = kigali.getUTCFullYear();
+    month = kigali.getUTCMonth() + 1;
+    day = kigali.getUTCDate();
+  }
+  const dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  const mm = String(month).padStart(2, '0');
+  const dd = String(day).padStart(2, '0');
+  return {
+    isoDate: `${year}-${mm}-${dd}`,
+    yyyymmdd: `${year}${mm}${dd}`,
+    enWeekday: RWANDA_WEEKDAYS_EN[dow] || '',
+    rwWeekday: RWANDA_WEEKDAYS_RW[dow] || '',
+    enMonth: RWANDA_MONTHS_EN[month - 1] || mm,
+    rwMonth: RWANDA_MONTHS_RW[month - 1] || mm,
+    dayMonthShort: `${day} ${RWANDA_MONTHS_SHORT[month - 1] || mm}`,
+    dayNum: day,
+    year,
+  };
+}
+
+function getKigaliCalendarDay(offsetDays = 0) {
+  return getKigaliCalendarFromDate(new Date(Date.now() + offsetDays * 86_400_000));
+}
+
+function getKigaliTodayLabel(): string {
+  const t = getKigaliCalendarDay(0);
+  return `${t.enWeekday} (${t.rwWeekday}), ${t.dayNum} ${t.enMonth} ${t.year} (${t.dayNum} ${t.rwMonth} ${t.year}) [${t.isoDate}]`;
+}
+
+function cleanWikiInfoboxValue(rawVal: string): string {
+  return rawVal
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, '')
+    .replace(/<ref[^/]*\/>/gi, '')
+    .replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, '$1')
+    .replace(/\{\{(?:nowrap|small|abbr|flagicon|ubl|plainlist|hlist)\|?([^}]*)\}\}/gi, '$1')
+    .replace(/\{\{[^}]*\}\}/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function fetchWikipediaLiveFacts(cleanQuery: string, signal: AbortSignal): Promise<{
+  factLines: string[];
+  sources: Array<{ title: string; url: string }>;
+}> {
+  try {
+    const wikiUrl = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+      cleanQuery
+    )}&gsrlimit=2&prop=revisions|extracts|info&inprop=url&rvprop=content&rvsection=0&exintro=1&explaintext=1&exchars=500&format=json&origin=*`;
+    const res = await fetch(wikiUrl, { signal });
+    if (!res.ok) return { factLines: [], sources: [] };
+    const data: any = await res.json().catch(() => null);
+    const pages: any[] = Object.values(data?.query?.pages || {});
+    if (pages.length === 0) return { factLines: [], sources: [] };
+    pages.sort((a, b) => (a?.index ?? 99) - (b?.index ?? 99));
+
+    const factLines: string[] = [];
+    const sources: Array<{ title: string; url: string }> = [];
+    const infoboxKeyRegex = /^\s*\|\s*(manager|head_coach|coach|mgrtitle|captain|chairman|owner|president|prime_minister|incumbent|leader_name\d*|leader_title\d*|ceo|currentclub|club|team|league|position|capital|population_estimate)\s*=\s*(.+)$/i;
+
+    for (const p of pages) {
+      const title = String(p?.title || '').trim();
+      const url = String(p?.fullurl || (title ? `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/\s+/g, '_'))}` : ''));
+      const extract = String(p?.extract || '').trim();
+      const wikitext = String(p?.revisions?.[0]?.['*'] || '');
+
+      const infoPairs: string[] = [];
+      for (const line of wikitext.split('\n')) {
+        const m = line.match(infoboxKeyRegex);
+        if (!m) continue;
+        const val = cleanWikiInfoboxValue(m[2]);
+        if (val && val.length <= 120) {
+          infoPairs.push(`${m[1]}: ${val}`);
+        }
+        if (infoPairs.length >= 10) break;
+      }
+
+      if (title && (infoPairs.length > 0 || extract)) {
+        const parts: string[] = [];
+        if (infoPairs.length > 0) parts.push(`Key facts: ${infoPairs.join(' | ')}`);
+        if (extract) parts.push(`Summary: ${extract}`);
+        factLines.push(`[Wikipedia: ${title}] ${parts.join(' — ')} (${url})`);
+        if (url) sources.push({ title: `Wikipedia: ${title}`, url });
+      }
+    }
+    return { factLines, sources };
+  } catch {
+    return { factLines: [], sources: [] };
+  }
 }
 
 async function fetchLiveWebSearchContext(rawQuery: string): Promise<{
@@ -848,55 +986,79 @@ async function fetchLiveWebSearchContext(rawQuery: string): Promise<{
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4500);
-    const rssUrls = [
-      `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQuery)}&hl=en&gl=US&ceid=US:en`,
-      `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQuery)}&hl=en&gl=RW&ceid=RW:en`,
-    ];
-    let items: Array<{ title: string; url: string; pubDate: string; sourceName: string }> = [];
-    for (const rssUrl of rssUrls) {
-      const response = await fetch(rssUrl, {
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        },
-      });
-      if (!response.ok) continue;
-      const xml = await response.text();
-      const itemMatches = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 6);
-      for (const match of itemMatches) {
-        const block = match[1];
-        const rawTitle = block.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '';
-        const rawLink = block.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '';
-        const rawDate = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || '';
-        const rawSource = block.match(/<source[^>]*>([\s\S]*?)<\/source>/)?.[1] || '';
-        const sourceUrl = block.match(/<source[^>]*url="([^"]+)"/)?.[1] || '';
 
-        const title = decodeXmlEntities(rawTitle);
-        const url = decodeXmlEntities(rawLink) || decodeXmlEntities(sourceUrl);
-        const pubDate = decodeXmlEntities(rawDate);
-        const sourceName = decodeXmlEntities(rawSource);
+    const fetchRss = async () => {
+      const rssUrls = [
+        `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQuery)}&hl=en&gl=US&ceid=US:en`,
+        `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQuery)}&hl=en&gl=RW&ceid=RW:en`,
+      ];
+      const items: Array<{ title: string; description: string; url: string; pubDate: string; sourceName: string }> = [];
+      for (const rssUrl of rssUrls) {
+        const response = await fetch(rssUrl, {
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          },
+        }).catch(() => null);
+        if (!response || !response.ok) continue;
+        const xml = await response.text();
+        const itemMatches = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 6);
+        for (const match of itemMatches) {
+          const block = match[1];
+          const rawTitle = block.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '';
+          const rawDesc = block.match(/<description>([\s\S]*?)<\/description>/)?.[1] || '';
+          const rawLink = block.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '';
+          const rawDate = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || '';
+          const rawSource = block.match(/<source[^>]*>([\s\S]*?)<\/source>/)?.[1] || '';
+          const sourceUrl = block.match(/<source[^>]*url="([^"]+)"/)?.[1] || '';
 
-        if (title && url) {
-          items.push({ title, url, pubDate, sourceName });
+          const title = decodeXmlEntities(rawTitle);
+          const description = decodeXmlEntities(rawDesc).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+          const url = decodeXmlEntities(rawLink) || decodeXmlEntities(sourceUrl);
+          const pubDate = decodeXmlEntities(rawDate);
+          const sourceName = decodeXmlEntities(rawSource);
+
+          if (title && url) {
+            items.push({ title, description, url, pubDate, sourceName });
+          }
         }
+        if (items.length > 0) break;
       }
-      if (items.length > 0) break;
-    }
+      return items;
+    };
+
+    const [wikiRes, rssItems] = await Promise.all([
+      fetchWikipediaLiveFacts(cleanQuery, controller.signal),
+      fetchRss(),
+    ]);
     clearTimeout(timer);
 
-    if (items.length === 0) return { contextText: '', sources: [] };
+    if (wikiRes.factLines.length === 0 && rssItems.length === 0) {
+      return { contextText: '', sources: [] };
+    }
 
-    const lines = items.map((it, idx) =>
-      `${idx + 1}. "${it.title}"${it.sourceName ? ` (${it.sourceName})` : ''}${it.pubDate ? ` [${it.pubDate}]` : ''} — ${it.url}`
-    );
-    const contextText = `[LIVE INTERNET NEWS & WEB SEARCH RESULTS FOR "${cleanQuery}"]:\nCRITICAL: Today is ${new Date().toISOString().slice(0, 10)}. Use ONLY these verified, up-to-date real-time articles below to answer the user's question accurately in their language. Do NOT use outdated 2023/2024/2025 knowledge:\n${lines.join('\n')}`;
-    const sources = items.map((it) => ({
-      title: it.sourceName ? `${it.sourceName}: ${it.title}` : it.title,
-      url: it.url,
-    }));
+    const sections: string[] = [];
+    if (wikiRes.factLines.length > 0) {
+      sections.push(`VERIFIED LIVE REFERENCE FACTS:\n${wikiRes.factLines.join('\n')}`);
+    }
+    if (rssItems.length > 0) {
+      const lines = rssItems.map((it, idx) =>
+        `${idx + 1}. "${it.title}"${it.sourceName ? ` (${it.sourceName})` : ''}${it.pubDate ? ` [${it.pubDate}]` : ''}${it.description && !it.description.startsWith(it.title.slice(0, 20)) ? ` — ${it.description.slice(0, 200)}` : ''} — ${it.url}`
+      );
+      sections.push(`RECENT NEWS ARTICLES:\n${lines.join('\n')}`);
+    }
+
+    const contextText = `[LIVE INTERNET WEB SEARCH & FACT RESULTS FOR "${cleanQuery}"]:\nCRITICAL: Today in Rwanda (CAT) is ${getKigaliTodayLabel()}. Answer the user's question accurately in their language using ONLY these verified real-time live facts and recent reports below. NEVER rely on outdated 2023/2024/2025 training memory and NEVER mix up weekday names and dates:\n\n${sections.join('\n\n')}`;
+    const sources = [
+      ...wikiRes.sources,
+      ...rssItems.map((it) => ({
+        title: it.sourceName ? `${it.sourceName}: ${it.title}` : it.title,
+        url: it.url,
+      })),
+    ];
     return { contextText, sources };
   } catch (err) {
-    console.warn('Live web search RSS fetch failed:', err);
+    console.warn('Live web search fetch failed:', err);
     return { contextText: '', sources: [] };
   }
 }
@@ -1072,17 +1234,7 @@ async function startServer() {
   };
 
   const formatKigaliDateYYYYMMDD = (offsetDays: number): string => {
-    const d = new Date(Date.now() + offsetDays * 86_400_000);
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Africa/Kigali',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(d);
-    const y = parts.find((p) => p.type === 'year')?.value || String(d.getUTCFullYear());
-    const m = parts.find((p) => p.type === 'month')?.value || String(d.getUTCMonth() + 1).padStart(2, '0');
-    const day = parts.find((p) => p.type === 'day')?.value || String(d.getUTCDate()).padStart(2, '0');
-    return `${y}${m}${day}`;
+    return getKigaliCalendarDay(offsetDays).yyyymmdd;
   };
 
   const extractStandingsRowsServer = (standingsObj: any): any[] => {
@@ -1129,20 +1281,23 @@ async function startServer() {
     });
   };
 
-  app.get('/api/live-scores', async (req: Request, res: Response) => {
-    try {
-      const forceRefresh = req.query.refresh === '1';
-      if (!forceRefresh && liveScoresCache && Date.now() - liveScoresCache.updatedAt < 20_000) {
-        res.json(liveScoresCache);
-        return;
-      }
+  let inFlightLiveScoresFetch: Promise<{ matches: any[]; updatedAt: number } | null> | null = null;
 
-      const yesterday = formatKigaliDateYYYYMMDD(-1);
-      const today = formatKigaliDateYYYYMMDD(0);
-      const tomorrow = formatKigaliDateYYYYMMDD(1);
-      const now = Date.now();
-      const maxPastMs = 5 * 86_400_000;
-      const maxFutureMs = 7 * 86_400_000;
+  const fetchAndUpdateServerLiveScores = async (forceRefresh = false): Promise<{ matches: any[]; updatedAt: number } | null> => {
+    if (!forceRefresh && liveScoresCache && Date.now() - liveScoresCache.updatedAt < 20_000) {
+      return liveScoresCache;
+    }
+    if (inFlightLiveScoresFetch) {
+      return inFlightLiveScoresFetch;
+    }
+    inFlightLiveScoresFetch = (async () => {
+      try {
+        const yesterday = formatKigaliDateYYYYMMDD(-1);
+        const today = formatKigaliDateYYYYMMDD(0);
+        const tomorrow = formatKigaliDateYYYYMMDD(1);
+        const now = Date.now();
+        const maxPastMs = 5 * 86_400_000;
+        const maxFutureMs = 7 * 86_400_000;
 
       const taskFactories: Array<() => Promise<any[]>> = [];
       for (const league of LIVE_SCORE_SERVER_LEAGUES) {
@@ -1283,12 +1438,27 @@ async function startServer() {
 
       // Never wipe valid cached matches if an upstream transient failure returned 0
       if (matches.length === 0 && liveScoresCache && liveScoresCache.matches.length > 0) {
-        res.json(liveScoresCache);
-        return;
+        return liveScoresCache;
       }
 
       liveScoresCache = { matches, updatedAt: Date.now() };
-      res.json(liveScoresCache);
+      return liveScoresCache;
+      } finally {
+        inFlightLiveScoresFetch = null;
+      }
+    })();
+    return inFlightLiveScoresFetch;
+  };
+
+  app.get('/api/live-scores', async (req: Request, res: Response) => {
+    try {
+      const forceRefresh = req.query.refresh === '1';
+      const data = await fetchAndUpdateServerLiveScores(forceRefresh);
+      if (data) {
+        res.json(data);
+        return;
+      }
+      res.json({ matches: [], updatedAt: Date.now() });
     } catch (error: any) {
       if (liveScoresCache && liveScoresCache.matches.length > 0) {
         res.json(liveScoresCache);
@@ -1346,15 +1516,33 @@ async function startServer() {
         formation: r?.formation ? String(r.formation) : undefined,
         isPossibleLineup: false,
         coach: Array.isArray(r?.coach) && r.coach[0] ? [r.coach[0].firstName, r.coach[0].lastName].filter(Boolean).join(' ') : undefined,
-        players: (Array.isArray(r?.roster) ? r.roster : []).map((p: any) => ({
-          id: String(p?.athlete?.id || ''),
-          name: String(p?.athlete?.displayName || p?.athlete?.shortName || 'Player'),
-          jersey: p?.jersey ? String(p.jersey) : p?.athlete?.jersey ? String(p.athlete.jersey) : '',
-          position: String(p?.position?.abbreviation || p?.position?.displayName || ''),
-          starter: Boolean(p?.starter),
-          subbedIn: Boolean(p?.subbedIn),
-          subbedOut: Boolean(p?.subbedOut),
-        })),
+        players: (Array.isArray(r?.roster) ? r.roster : []).map((p: any) => {
+          const pStats: any[] = Array.isArray(p?.stats) ? p.stats : [];
+          const readStatNum = (names: string[]) => {
+            const hit = pStats.find((s: any) => names.includes(String(s?.name || '').toLowerCase()));
+            if (!hit) return undefined;
+            const n = Number(hit.value ?? hit.displayValue);
+            return Number.isFinite(n) ? n : undefined;
+          };
+          const formPlace = Number(p?.formationPlace);
+          return {
+            id: String(p?.athlete?.id || ''),
+            name: String(p?.athlete?.displayName || p?.athlete?.shortName || 'Player'),
+            jersey: p?.jersey ? String(p.jersey) : p?.athlete?.jersey ? String(p.athlete.jersey) : '',
+            position: String(p?.position?.abbreviation || p?.position?.displayName || ''),
+            starter: Boolean(p?.starter),
+            subbedIn: Boolean(p?.subbedIn),
+            subbedOut: Boolean(p?.subbedOut),
+            headshot: p?.athlete?.headshot?.href ? String(p.athlete.headshot.href) : undefined,
+            formationPlace: Number.isFinite(formPlace) && formPlace > 0 ? formPlace : undefined,
+            captain: Boolean(p?.captain),
+            rating: readStatNum(['rating', 'matchrating']),
+            goals: readStatNum(['totalgoals', 'goals']),
+            assists: readStatNum(['goalassists', 'assists']),
+            yellowCards: readStatNum(['yellowcards']),
+            redCards: readStatNum(['redcards']),
+          };
+        }),
       }));
 
       // If official roster has no players, build a realistic squad-based Possible Lineup
@@ -1410,6 +1598,7 @@ async function startServer() {
                 starter: true,
                 subbedIn: false,
                 subbedOut: false,
+                headshot: a?.headshot?.href ? String(a.headshot.href) : undefined,
               })),
               ...bench.map((a: any) => ({
                 id: String(a?.id || ''),
@@ -1419,6 +1608,7 @@ async function startServer() {
                 starter: false,
                 subbedIn: false,
                 subbedOut: false,
+                headshot: a?.headshot?.href ? String(a.headshot.href) : undefined,
               })),
             ],
           };
@@ -2365,17 +2555,26 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
       }
 
       const now = new Date();
-      const realTimeContext = `[REAL-TIME CONTEXT: Today is ${now.toLocaleDateString('en-US', {
-        weekday: 'long',
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
+      const calYesterday = getKigaliCalendarDay(-1);
+      const calToday = getKigaliCalendarDay(0);
+      const calTomorrow = getKigaliCalendarDay(1);
+      const currentTimeRwanda24 = now.toLocaleTimeString('en-GB', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
         timeZone: 'Africa/Kigali',
-      })}, and the current time in Rwanda is ${now.toLocaleTimeString('en-US', {
+      });
+      const currentTimeRwanda12 = now.toLocaleTimeString('en-US', {
         hour: '2-digit',
         minute: '2-digit',
         timeZone: 'Africa/Kigali',
-      })}.]`;
+      });
+      const realTimeContext = `[REAL-TIME RWANDA CALENDAR (Africa/Kigali, CAT)]:
+- Current time in Rwanda: ${currentTimeRwanda24} (${currentTimeRwanda12}) CAT
+- TODAY (Uyu munsi / Aujourd'hui): ${calToday.enWeekday} (${calToday.rwWeekday}), ${calToday.dayNum} ${calToday.enMonth} ${calToday.year} (${calToday.dayNum} ${calToday.rwMonth} ${calToday.year}) [${calToday.isoDate}]
+- YESTERDAY (Ejo hashize / Hier): ${calYesterday.enWeekday} (${calYesterday.rwWeekday}), ${calYesterday.dayNum} ${calYesterday.enMonth} ${calYesterday.year} (${calYesterday.dayNum} ${calYesterday.rwMonth} ${calYesterday.year}) [${calYesterday.isoDate}]
+- TOMORROW (Ejo hazaza / Demain): ${calTomorrow.enWeekday} (${calTomorrow.rwWeekday}), ${calTomorrow.dayNum} ${calTomorrow.enMonth} ${calTomorrow.year} (${calTomorrow.dayNum} ${calTomorrow.rwMonth} ${calTomorrow.year}) [${calTomorrow.isoDate}]
+CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly verify the weekday name matches the calendar table above (e.g., Sunday = ku Cyumweru, Monday = ku wa Mbere, Saturday = ku wa Gatandatu).`;
 
       const latestUserText = Array.isArray(contents) && contents.length > 0
         ? ((contents[contents.length - 1] as any)?.parts || [])
@@ -2433,22 +2632,109 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         && Number(agentPermissions?.whatsappAutoReplyPausedUntil || 0) > Date.now()
         ? Math.max(1, Math.ceil((Number(agentPermissions?.whatsappAutoReplyPausedUntil || 0) - Date.now()) / 60_000))
         : 0;
+      const hasExternalCoachOrNewsIntent = /\b(coach|manager|umutoza|abatoza|transfer|transfers|kugura|kugurisha|gusohoka|news|amakuru|agezweho|bigezweho|injury|injured|imvune|sack|sacked|fired|signed|contract|rumor|rumours)\b/i.test(latestUserText);
+      const isFootballTextMatch = (txt: string) => /(?:football|soccer|umupira|match|matches|fixture|fixtures|schedule|score|scores|live\s*score|imikino|umukino|shampiyona|champiyona|standings|lineup|epl|premier|bwongereza|wongereza|england|europe|urayi|burayi|africa|afurika|laliga|la\s*liga|serie\s*a|bundesliga|ligue\s*1|eredivisie|champions|europa|conference|caf|afcon|arsenal|chelsea|man\s*(?:city|utd|united)|manchester|real\s*madrid|barcelona|barca|liverpool|bayern|psg|juventus|inter|milan|tottenham|spurs|newcastle|aston\s*villa|brighton|everton|west\s*ham|crystal\s*palace|fulham|brentford|wolves|bournemouth|nottingham|rayon|apr|watsinze|yatsinze|batsinze|gutsinda|igitego|ibitego|table|amanota)/i.test(txt);
+      const recentHistoryFootballText = Array.isArray(contents)
+        ? (contents as any[])
+            .slice(-4, -1)
+            .map((t: any) => (Array.isArray(t?.parts) ? t.parts.map((p: any) => (typeof p?.text === 'string' ? p.text : '')).join(' ') : ''))
+            .join(' ')
+        : '';
+      const isFootballQuery = isFootballTextMatch(latestUserText)
+        || (isFootballTextMatch(recentHistoryFootballText) && /\b(?:today|tomorrow|yesterday|ejo|uyumunsi|uyu\s*munsi|sunday|saturday|cyumweru|gatandatu|next|more|other|izihe|ibiki|angahe|ryari)\b/i.test(latestUserText));
+
+      if (isFootballQuery && !hasExternalCoachOrNewsIntent && !hasAudioAttachment) {
+        const isFreshEnough = liveScoresCache && liveScoresCache.matches.length > 0 && Date.now() - liveScoresCache.updatedAt < 90_000;
+        if (!isFreshEnough) {
+          try {
+            await Promise.race([
+              fetchAndUpdateServerLiveScores(false),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 6_500)),
+            ]);
+          } catch {}
+        }
+      }
+
+      const matchesServerFootballFilter = (m: any, qLower: string): boolean => {
+        if (!qLower) return false;
+        const home = String(m.homeTeam?.name || '').toLowerCase();
+        const away = String(m.awayTeam?.name || '').toLowerCase();
+        const league = String(m.leagueName || '').toLowerCase();
+        const country = String(m.countryLabel || '').toLowerCase();
+        if ((home && qLower.includes(home)) || (away && qLower.includes(away)) || (league && qLower.includes(league))) return true;
+        if (/\b(?:epl|premier|bwongereza|wongereza|england)\b/.test(qLower) && m.leagueSlug === 'eng.1') return true;
+        if (/\b(?:laliga|la\s*liga|spain|espanya)\b/.test(qLower) && m.leagueSlug === 'esp.1') return true;
+        if (/\b(?:serie\s*a|italy|utaliyani)\b/.test(qLower) && m.leagueSlug === 'ita.1') return true;
+        if (/\b(?:bundesliga|germany|ubudage)\b/.test(qLower) && m.leagueSlug === 'ger.1') return true;
+        if (/\b(?:ligue\s*1|france|ubufaransa)\b/.test(qLower) && m.leagueSlug === 'fra.1') return true;
+        if (/\b(?:champions\s*league|ucl)\b/.test(qLower) && String(m.leagueSlug || '').includes('champions')) return true;
+        if (/\b(?:europa)\b/.test(qLower) && String(m.leagueSlug || '').includes('europa')) return true;
+        if (/\b(?:caf|afcon|africa|afurika)\b/.test(qLower) && m.region === 'africa') return true;
+        if (/\b(?:europe|urayi|burayi)\b/.test(qLower) && m.region === 'europe') return true;
+        if (country && qLower.includes(country)) return true;
+        return false;
+      };
+
       const buildServerFootballContext = (text = ''): string => {
-        const isFootballQuery = /(?:football|soccer|umupira|match|matches|fixture|fixtures|schedule|score|scores|live\s*score|imikino|shampiyona|standings|lineup|epl|premier|bwongereza|wongereza|england|europe|urayi|africa|afurika|laliga|serie\s*a|bundesliga|ligue\s*1|champions|europa|caf|afcon|arsenal|chelsea|man\s*(?:city|utd)|real\s*madrid|barcelona|liverpool|bayern|psg|juventus|inter|milan|rayon|apr|watsinze|yatsinze|batsinze|gutsinda|igitego|ibitego|table|amanota|today|tomorrow|yesterday|ejo|uyu\s*munsi)/i.test(text);
-        if (!isFootballQuery || !liveScoresCache || !Array.isArray(liveScoresCache.matches) || liveScoresCache.matches.length === 0) {
+        if (hasExternalCoachOrNewsIntent || !isFootballQuery) return '';
+        if (!liveScoresCache || !Array.isArray(liveScoresCache.matches) || liveScoresCache.matches.length === 0) {
           return '';
         }
+        const qLower = text.toLowerCase();
+        const prioritize = (list: any[]) => {
+          if (!qLower) return list;
+          const matched = list.filter((m) => matchesServerFootballFilter(m, qLower));
+          const rest = list.filter((m) => !matched.includes(m));
+          return [...matched, ...rest];
+        };
+        const getMatchKigaliMeta = (dateIso: string) => {
+          const ms = Date.parse(dateIso);
+          if (!Number.isFinite(ms)) return null;
+          const d = new Date(ms);
+          const cal = getKigaliCalendarFromDate(d);
+          let timeStr = '';
+          try {
+            timeStr = new Intl.DateTimeFormat('en-GB', {
+              timeZone: 'Africa/Kigali',
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+            }).format(d);
+          } catch {
+            const k = new Date(ms + 2 * 3600_000);
+            timeStr = `${String(k.getUTCHours()).padStart(2, '0')}:${String(k.getUTCMinutes()).padStart(2, '0')}`;
+          }
+          const dayRel = cal.isoDate === calToday.isoDate
+            ? `TODAY - ${cal.enWeekday} / ${cal.rwWeekday}, ${cal.dayMonthShort}`
+            : cal.isoDate === calTomorrow.isoDate
+              ? `TOMORROW - ${cal.enWeekday} / ${cal.rwWeekday}, ${cal.dayMonthShort}`
+              : cal.isoDate === calYesterday.isoDate
+                ? `YESTERDAY - ${cal.enWeekday} / ${cal.rwWeekday}, ${cal.dayMonthShort}`
+                : `${cal.enWeekday} / ${cal.rwWeekday}, ${cal.dayMonthShort}`;
+          return { cal, kickoff: `${timeStr} Rwanda Time (CAT) [${dayRel}]` };
+        };
+
         const liveMatches = liveScoresCache.matches.filter((m: any) => m.statusState === 'in');
-        const postMatches = liveScoresCache.matches.filter((m: any) => m.statusState === 'post').slice(0, 15);
+        const postMatches = prioritize(liveScoresCache.matches.filter((m: any) => m.statusState === 'post')).slice(0, 18);
         const allPre = liveScoresCache.matches.filter((m: any) => m.statusState === 'pre');
-        const premierPre = allPre.filter((m: any) => m.leagueSlug === 'eng.1');
-        const otherPre = allPre.filter((m: any) => m.leagueSlug !== 'eng.1');
-        const preMatches = [...premierPre, ...otherPre].slice(0, 25);
+        const todayPre = prioritize(allPre.filter((m: any) => getMatchKigaliMeta(m.dateIso)?.cal.isoDate === calToday.isoDate)).slice(0, 20);
+        const tomorrowPre = prioritize(allPre.filter((m: any) => getMatchKigaliMeta(m.dateIso)?.cal.isoDate === calTomorrow.isoDate)).slice(0, 20);
+        const laterPre = prioritize(allPre.filter((m: any) => {
+          const iso = getMatchKigaliMeta(m.dateIso)?.cal.isoDate;
+          return iso !== calToday.isoDate && iso !== calTomorrow.isoDate;
+        })).slice(0, 12);
 
         const lines: string[] = ['[REAL-TIME FOOTBALL LIVE SCORE & RESULTS DATABASE (DIRECT ACCESS)]:'];
-        lines.push('You have complete, direct access to the live score database for European & African football:');
+        lines.push('You have complete, direct access to the exact same LiveScore database shown in the app\'s LiveScore screen:');
+        lines.push(
+          `VERIFIED RWANDA CALENDAR (Africa/Kigali, CAT): ` +
+          `Yesterday=${calYesterday.isoDate} (${calYesterday.enWeekday} / ${calYesterday.rwWeekday}) | ` +
+          `TODAY=${calToday.isoDate} (${calToday.enWeekday} / ${calToday.rwWeekday}) | ` +
+          `TOMORROW=${calTomorrow.isoDate} (${calTomorrow.enWeekday} / ${calTomorrow.rwWeekday}).`
+        );
+
         if (liveMatches.length > 0) {
-          lines.push('LIVE MATCHES HAPPENING RIGHT NOW:');
+          lines.push('\nLIVE MATCHES HAPPENING RIGHT NOW:');
           for (const m of liveMatches) {
             const goals = Array.isArray(m.events)
               ? m.events.filter((e: any) => e.type === 'goal' || e.type === 'penalty').map((e: any) => `${e.playerName} ${e.minute}`).join(', ')
@@ -2456,45 +2742,52 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
             lines.push(`• [LIVE ${m.clock || m.statusDetail}] ${m.homeTeam.name} ${m.homeTeam.score} - ${m.awayTeam.score} ${m.awayTeam.name} (${m.leagueName})${goals ? ` [Goals: ${goals}]` : ''}`);
           }
         } else {
-          lines.push('CURRENT LIVE MATCHES: Nta mukino uri kuba LIVE muri aka kanya.');
+          lines.push('\nCURRENT LIVE MATCHES: No match is currently live at this exact minute.');
         }
 
         if (postMatches.length > 0) {
           lines.push('\nRECENT FINISHED MATCH RESULTS (UKO BYAGENZE):');
-          for (const m of postMatches.slice(0, 10)) {
+          for (const m of postMatches) {
             const goals = Array.isArray(m.events)
               ? m.events.filter((e: any) => e.type === 'goal' || e.type === 'penalty').map((e: any) => `${e.playerName} ${e.minute}`).join(', ')
               : '';
-            lines.push(`• [FT] ${m.homeTeam.name} ${m.homeTeam.score} - ${m.awayTeam.score} ${m.awayTeam.name} (${m.leagueName})${goals ? ` [Goals: ${goals}]` : ''}`);
+            const meta = getMatchKigaliMeta(m.dateIso);
+            const dayTag = meta ? `${meta.cal.enWeekday} / ${meta.cal.rwWeekday}, ${meta.cal.dayMonthShort}` : '';
+            lines.push(`• [FT${dayTag ? ` - ${dayTag}` : ''}] ${m.homeTeam.name} ${m.homeTeam.score} - ${m.awayTeam.score} ${m.awayTeam.name} (${m.leagueName})${goals ? ` [Goals: ${goals}]` : ''}`);
           }
         }
 
-        if (preMatches.length > 0) {
-          lines.push('\nUPCOMING SCHEDULED MATCHES & FIXTURES (RWANDA TIME - CAT):');
-          for (const m of preMatches) {
-            let kickoffRwanda = m.dateIso;
-            try {
-              const d = new Date(m.dateIso);
-              if (!isNaN(d.getTime())) {
-                kickoffRwanda = new Intl.DateTimeFormat('en-GB', {
-                  timeZone: 'Africa/Kigali',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  hour12: false,
-                  day: 'numeric',
-                  month: 'short',
-                }).format(d) + ' Rwanda Time (CAT)';
-              }
-            } catch {}
-            lines.push(`• ${m.homeTeam.name} vs ${m.awayTeam.name} (${m.leagueName}) - Kickoff: ${kickoffRwanda}`);
+        if (todayPre.length > 0) {
+          lines.push(`\nTODAY'S SCHEDULED MATCHES (${calToday.enWeekday} / ${calToday.rwWeekday}, ${calToday.dayMonthShort} [${calToday.isoDate}] - RWANDA TIME CAT):`);
+          for (const m of todayPre) {
+            const meta = getMatchKigaliMeta(m.dateIso);
+            lines.push(`• ${m.homeTeam.name} vs ${m.awayTeam.name} (${m.leagueName}) - Kickoff: ${meta ? meta.kickoff : m.dateIso}`);
+          }
+        } else {
+          lines.push(`\nTODAY'S SCHEDULED MATCHES (${calToday.enWeekday} / ${calToday.rwWeekday}, ${calToday.dayMonthShort}): No upcoming matches left today in LiveScore.`);
+        }
+
+        if (tomorrowPre.length > 0) {
+          lines.push(`\nTOMORROW'S SCHEDULED MATCHES (${calTomorrow.enWeekday} / ${calTomorrow.rwWeekday}, ${calTomorrow.dayMonthShort} [${calTomorrow.isoDate}] - RWANDA TIME CAT):`);
+          for (const m of tomorrowPre) {
+            const meta = getMatchKigaliMeta(m.dateIso);
+            lines.push(`• ${m.homeTeam.name} vs ${m.awayTeam.name} (${m.leagueName}) - Kickoff: ${meta ? meta.kickoff : m.dateIso}`);
           }
         }
 
-        lines.push('\n[CRITICAL FOOTBALL DATA RULE]: NEVER fabricate, guess, or invent football fixtures, match times, or scores. You MUST use ONLY the real-time match data provided in the live score database above. If no match is found in the database for a team/league/date requested by the user, state clearly and honestly that no such match is scheduled or available in the live score database for today.');
+        if (laterPre.length > 0) {
+          lines.push('\nOTHER UPCOMING SCHEDULED MATCHES (RWANDA TIME - CAT):');
+          for (const m of laterPre) {
+            const meta = getMatchKigaliMeta(m.dateIso);
+            lines.push(`• ${m.homeTeam.name} vs ${m.awayTeam.name} (${m.leagueName}) - Kickoff: ${meta ? meta.kickoff : m.dateIso}`);
+          }
+        }
+
+        lines.push('\n[CRITICAL FOOTBALL DATA RULE]: NEVER fabricate, guess, or invent football fixtures, match times, dates, or scores. Use ONLY the verified LiveScore match data above, keeping EVERY match strictly on its exact date and weekday shown above (NEVER move tomorrow\'s match onto today\'s date, and NEVER mismatch weekday names with dates). All kickoff times are Rwanda Time (CAT).');
         return lines.join('\n');
       };
 
-      const footballContext = buildServerFootballContext(latestUserText);
+      const footballContext = buildServerFootballContext(`${latestUserText} ${recentHistoryFootballText}`);
 
       const systemInstruction = [
         turnLanguageDirective,
@@ -2540,12 +2833,13 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         && !hasAudioAttachment
         && !isExplicitDeviceCommand
         && !isAmakuruGreeting
-        && /\b(news|amakuru|agezweho|bigezweho|ibigezweho|mashya|masha|weather|iteganyagihe|forecast|meteo|météo|score|scores|match|matches|umukino|imikino|results|standings|table|ranking|amanota|shampiyona|champiyona|premier league|champions league|la liga|afcon|world cup|price|igiciro|ibiciro|dollar|idorari|exchange rate|bitcoin|crypto|latest|recent|recently|update|updates|breaking|headlines|trending|tonight|last night|internet|google|search|shaka|online|live|president|perezida|minister|minisiteri|minisitiri|winner|who won|watsinze|yatsinze|batsinze|mancity|man city|manutd|man utd|arsenal|chelsea|liverpool|real madrid|barcelona|rayon|apr|kiyovu|mukura|amavubi|actualites|actualités|nouvelles|igihe|kigalitoday|rba|bbc|coach|manager|umutoza|abatoza|player|umukinnyi|abakinnyi|transfer|transfers|gusohoka|kugura|kugurisha|ikipe|amakipe)\b/i.test(latestUserText)
+        && (!footballContext || hasExternalCoachOrNewsIntent)
+        && /\b(news|amakuru|agezweho|bigezweho|ibigezweho|mashya|masha|weather|iteganyagihe|forecast|meteo|météo|score|scores|match|matches|fixture|fixtures|schedule|lineup|epl|premier|bwongereza|wongereza|umukino|imikino|results|standings|table|ranking|amanota|shampiyona|champiyona|premier league|champions league|la liga|afcon|world cup|price|igiciro|ibiciro|dollar|idorari|rwf|exchange|rate|bitcoin|crypto|latest|recent|recently|update|updates|breaking|headlines|trending|tonight|last night|internet|google|search|shaka|online|live|president|perezida|minister|minisiteri|minisitiri|ceo|umuyobozi|uyobora|papa|pope|king|queen|winner|who is|who won|yatwaye|watsinze|yatsinze|batsinze|ninde|inde|mancity|man city|manutd|man utd|arsenal|chelsea|liverpool|real madrid|barcelona|bayern|psg|tottenham|spurs|newcastle|juventus|inter|milan|rayon|apr|kiyovu|mukura|amavubi|actualites|actualités|nouvelles|igihe|kigalitoday|rba|bbc|coach|manager|umutoza|abatoza|player|umukinnyi|abakinnyi|captain|kapiteni|transfer|transfers|gusohoka|kugura|kugurisha|ikipe|amakipe|current|today|uyumunsi|uyu\s*munsi|ubu|ubungubu|uyu mwaka|2025|2026|2027|how much|angahe|when is|ryari)\b/i.test(latestUserText)
       );
       const modelsToTry = hasAudioAttachment
         ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']
         : shouldTryWebSearch
-          ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']
+          ? ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-3.5-flash-lite']
           : selectedModel === 'Prodix pro'
             ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']
             : selectedModel === 'Kevin 1.3 Lite'
@@ -2553,7 +2847,7 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
               : ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
 
       const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-      const firstModelTimeoutMs = shouldTryWebSearch ? 5000 : (hasAudioAttachment ? 10500 : 6500);
+      const firstModelTimeoutMs = shouldTryWebSearch ? 9500 : (hasAudioAttachment ? 10500 : 6500);
 
       const ensureStreamHeaders = () => {
         if (!streamStarted && !res.headersSent) {
@@ -2606,10 +2900,10 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         ? ['search', 'rss_text']
         : ['device'];
 
+      const rssPromise: Promise<{ contextText: string; sources: Array<{ title: string; url: string }> }> | null = shouldTryWebSearch
+        ? fetchLiveWebSearchContext(latestUserText).catch(() => ({ contextText: '', sources: [] }))
+        : null;
       let rssCache: { contextText: string; sources: Array<{ title: string; url: string }> } | null = null;
-      if (shouldTryWebSearch) {
-        rssCache = await fetchLiveWebSearchContext(latestUserText).catch(() => ({ contextText: '', sources: [] }));
-      }
 
       for (const phase of phases) {
         let phaseContents = effectiveContents;
@@ -2617,7 +2911,9 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
 
         if (phase === 'rss_text') {
           if (!rssCache) {
-            rssCache = await fetchLiveWebSearchContext(latestUserText);
+            rssCache = rssPromise
+              ? await rssPromise
+              : await fetchLiveWebSearchContext(latestUserText).catch(() => ({ contextText: '', sources: [] }));
           }
           if (rssCache.contextText) {
             phaseSources = rssCache.sources;
@@ -2632,18 +2928,6 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
               },
             ];
           }
-        } else if (phase === 'search' && rssCache?.contextText) {
-          phaseSources = rssCache.sources;
-          phaseContents = [
-            ...effectiveContents.slice(0, -1),
-            {
-              role: 'user',
-              parts: [
-                ...((effectiveContents[effectiveContents.length - 1] as any)?.parts || []),
-                { text: `\n\n${rssCache.contextText}` },
-              ],
-            },
-          ];
         }
 
         const phaseModels = phase === 'rss_text'
@@ -2693,15 +2977,19 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
               }
               let accumulatedText = '';
               let emittedFunctionCallCount = 0;
+              let googleSearchChunkCount = 0;
               try {
                 const bufferedSearchChunks: Array<{ functionCalls: any[]; textChunk?: string }> = [];
+                const effectiveSystemInstruction = phase === 'search'
+                  ? `${systemInstruction}\n\n[MANDATORY LIVE GOOGLE SEARCH]: Today in Rwanda (CAT) is ${getKigaliTodayLabel()}. You MUST execute Google Search right now to find the CURRENT, LIVE real-time facts on the internet before answering. NEVER guess from outdated 2023/2024/2025 training knowledge (e.g., former coaches, former leaders, or old rosters) and NEVER mismatch weekday names with dates.`
+                  : systemInstruction;
 
                 const consumeStream = async (toolMode: 'search' | 'device' | 'none') => {
                   const streamPromise = ai.models.generateContentStream({
                     model: modelName,
                     contents: phaseContents as any,
                     config: {
-                      systemInstruction,
+                      systemInstruction: effectiveSystemInstruction,
                       ...(toolMode === 'search'
                         ? { tools: [{ googleSearch: {} }] }
                         : toolMode === 'device'
@@ -2730,9 +3018,12 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
                     for (const gc of gChunks) {
                       const uri = gc?.web?.uri || gc?.maps?.uri;
                       const title = gc?.web?.title || gc?.maps?.title || uri;
-                      if (uri && !seenSourceUrls.has(uri)) {
-                        seenSourceUrls.add(uri);
-                        collectedSources.push({ title, url: uri });
+                      if (uri) {
+                        googleSearchChunkCount += 1;
+                        if (!seenSourceUrls.has(uri)) {
+                          seenSourceUrls.add(uri);
+                          collectedSources.push({ title, url: uri });
+                        }
                       }
                     }
                     if (chunk.text) {
@@ -2764,6 +3055,11 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
                   }
                 }
 
+                // Require real Google Search grounding chunks during search phase; never accept ungrounded memory answers
+                if (phase === 'search' && googleSearchChunkCount === 0) {
+                  throw new Error('UNGROUNDED_SEARCH_NO_CHUNKS');
+                }
+
                 if (collectedSources.length === 0 && accumulatedText) {
                   const linkRegex = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
                   let match;
@@ -2775,11 +3071,6 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
                       collectedSources.push({ title, url });
                     }
                   }
-                }
-
-                // If Google Search phase returned ungrounded stale text with zero sources, fall through to rss_text instead of flushing stale data
-                if (phase === 'search' && collectedSources.length === 0) {
-                  throw new Error('UNGROUNDED_SEARCH_FALLBACK_TO_RSS');
                 }
 
                 if (phase === 'search' && bufferedSearchChunks.length > 0) {
@@ -2878,13 +3169,17 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
                 }
 
                 if (phase === 'search') {
-                  console.warn(`[Search Phase] ${modelName} key #${keyIdx + 1} failed (${errorText}). Falling through...`);
+                  console.warn(`[Search Phase] ${modelName} key #${keyIdx + 1} failed (${errorText}).`);
                   if (isInvalidApiKeyError(error, combinedText)) {
                     invalidKeys.add(key);
                     break;
                   }
-                  // Jump straight to rss_text instead of burning 4 models x timeout on Google Search tool
-                  jumpToNextPhase = true;
+                  if (isRotateKeyError) {
+                    break;
+                  }
+                  if (!hasFallbackModel) {
+                    jumpToNextPhase = true;
+                  }
                   abortModelLoop = true;
                   break;
                 }
