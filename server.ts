@@ -818,12 +818,15 @@ function buildCleanWebSearchQuery(rawQuery: string): string {
     .replace(/\bman\s*city\b/gi, 'Manchester City')
     .replace(/\bmanutd\b/gi, 'Manchester United')
     .replace(/\bman\s*utd\b/gi, 'Manchester United')
-    .replace(/\bbarca\b/gi, 'Barcelona');
+    .replace(/\bbarca\b/gi, 'Barcelona')
+    .replace(/\bumutoza\b/gi, 'manager coach')
+    .replace(/\bumukinnyi\b/gi, 'player')
+    .replace(/\bikipe\b/gi, 'team');
   const stopWords = new Set([
     'wampaye', 'ampaye', 'mbonera', 'mbwira', 'wambwira', 'nyibarize', 'shaka', 'kuri', 'internet', 'google',
-    'amakuru', 'agezweho', 'bigezweho', 'ibigezweho', 'mashya', 'masha', 'mwikipe', 'ikipe', 'ya', 'yo', 'za', 'mu', 'muri',
+    'amakuru', 'agezweho', 'bigezweho', 'ibigezweho', 'mashya', 'masha', 'mwikipe', 'ya', 'yo', 'za', 'mu', 'muri',
     'ubu', 'ubungubu', 'uyu', 'uyumunsi', 'munsi', 'ejo', 'niba', 'hari', 'icyo', 'uko', 'bimeze', 'ese', 'iki', 'gute',
-    'byagenze', 'byabaye', 'nde', 'ziri', 'kandi', 'cyane', 'yuyu', 'ryuyu', 'please', 'tell',
+    'byagenze', 'byabaye', 'nde', 'ninde', 'ni', 'wa', 'ziri', 'kandi', 'cyane', 'yuyu', 'ryuyu', 'please', 'tell',
     'me', 'about', 'what', 'is', 'are', 'the', 'in', 'on', 'for', 'of', 'latest', 'news',
     'current', 'today', 'now', 'give', 'search', 'online', 'live', 'recent', 'recently', 'update', 'updates',
     'breaking', 'headlines', 'trending',
@@ -2431,13 +2434,16 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         ? Math.max(1, Math.ceil((Number(agentPermissions?.whatsappAutoReplyPausedUntil || 0) - Date.now()) / 60_000))
         : 0;
       const buildServerFootballContext = (text = ''): string => {
-        const isFootballQuery = /(?:football|soccer|umupira|match|matches|score|scores|live\s*score|imikino|shampiyona|standings|lineup|arsenal|chelsea|man\s*(?:city|utd)|real\s*madrid|barcelona|liverpool|bayern|psg|juventus|inter|milan|rayon|apr|premier\s*league|champions\s*league|la\s*liga|serie\s*a|bundesliga|ligue\s*1|eredivisie|afcon|caf|watsinze|yatsinze|batsinze|gutsinda|igitego|ibitego|table|amanota)/i.test(text);
+        const isFootballQuery = /(?:football|soccer|umupira|match|matches|fixture|fixtures|schedule|score|scores|live\s*score|imikino|shampiyona|standings|lineup|epl|premier|bwongereza|wongereza|england|europe|urayi|africa|afurika|laliga|serie\s*a|bundesliga|ligue\s*1|champions|europa|caf|afcon|arsenal|chelsea|man\s*(?:city|utd)|real\s*madrid|barcelona|liverpool|bayern|psg|juventus|inter|milan|rayon|apr|watsinze|yatsinze|batsinze|gutsinda|igitego|ibitego|table|amanota|today|tomorrow|yesterday|ejo|uyu\s*munsi)/i.test(text);
         if (!isFootballQuery || !liveScoresCache || !Array.isArray(liveScoresCache.matches) || liveScoresCache.matches.length === 0) {
           return '';
         }
         const liveMatches = liveScoresCache.matches.filter((m: any) => m.statusState === 'in');
         const postMatches = liveScoresCache.matches.filter((m: any) => m.statusState === 'post').slice(0, 15);
-        const preMatches = liveScoresCache.matches.filter((m: any) => m.statusState === 'pre').slice(0, 10);
+        const allPre = liveScoresCache.matches.filter((m: any) => m.statusState === 'pre');
+        const premierPre = allPre.filter((m: any) => m.leagueSlug === 'eng.1');
+        const otherPre = allPre.filter((m: any) => m.leagueSlug !== 'eng.1');
+        const preMatches = [...premierPre, ...otherPre].slice(0, 25);
 
         const lines: string[] = ['[REAL-TIME FOOTBALL LIVE SCORE & RESULTS DATABASE (DIRECT ACCESS)]:'];
         lines.push('You have complete, direct access to the live score database for European & African football:');
@@ -2464,13 +2470,27 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         }
 
         if (preMatches.length > 0) {
-          lines.push('\nUPCOMING SCHEDULED MATCHES:');
-          for (const m of preMatches.slice(0, 8)) {
-            lines.push(`• ${m.homeTeam.name} vs ${m.awayTeam.name} (${m.leagueName}) - ${m.dateIso}`);
+          lines.push('\nUPCOMING SCHEDULED MATCHES & FIXTURES (RWANDA TIME - CAT):');
+          for (const m of preMatches) {
+            let kickoffRwanda = m.dateIso;
+            try {
+              const d = new Date(m.dateIso);
+              if (!isNaN(d.getTime())) {
+                kickoffRwanda = new Intl.DateTimeFormat('en-GB', {
+                  timeZone: 'Africa/Kigali',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: false,
+                  day: 'numeric',
+                  month: 'short',
+                }).format(d) + ' Rwanda Time (CAT)';
+              }
+            } catch {}
+            lines.push(`• ${m.homeTeam.name} vs ${m.awayTeam.name} (${m.leagueName}) - Kickoff: ${kickoffRwanda}`);
           }
         }
 
-        lines.push('\nWhen the user asks in Kinyarwanda or English about football scores, match results, how a game went ("uko byagenze"), who scored, or upcoming games, use these exact real facts and numbers directly!');
+        lines.push('\n[CRITICAL FOOTBALL DATA RULE]: NEVER fabricate, guess, or invent football fixtures, match times, or scores. You MUST use ONLY the real-time match data provided in the live score database above. If no match is found in the database for a team/league/date requested by the user, state clearly and honestly that no such match is scheduled or available in the live score database for today.');
         return lines.join('\n');
       };
 
@@ -2520,7 +2540,7 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         && !hasAudioAttachment
         && !isExplicitDeviceCommand
         && !isAmakuruGreeting
-        && /\b(news|amakuru|agezweho|bigezweho|ibigezweho|mashya|masha|weather|iteganyagihe|forecast|meteo|météo|score|scores|match|matches|umukino|imikino|results|standings|table|ranking|amanota|shampiyona|champiyona|premier league|champions league|la liga|afcon|world cup|price|igiciro|ibiciro|dollar|idorari|exchange rate|bitcoin|crypto|latest|recent|recently|update|updates|breaking|headlines|trending|tonight|last night|internet|google|search|shaka|online|live|president|perezida|minister|minisiteri|minisitiri|winner|who won|watsinze|yatsinze|batsinze|mancity|man city|manutd|man utd|arsenal|chelsea|liverpool|real madrid|barcelona|rayon|apr|kiyovu|mukura|amavubi|actualites|actualités|nouvelles|igihe|kigalitoday|rba|bbc)\b/i.test(latestUserText)
+        && /\b(news|amakuru|agezweho|bigezweho|ibigezweho|mashya|masha|weather|iteganyagihe|forecast|meteo|météo|score|scores|match|matches|umukino|imikino|results|standings|table|ranking|amanota|shampiyona|champiyona|premier league|champions league|la liga|afcon|world cup|price|igiciro|ibiciro|dollar|idorari|exchange rate|bitcoin|crypto|latest|recent|recently|update|updates|breaking|headlines|trending|tonight|last night|internet|google|search|shaka|online|live|president|perezida|minister|minisiteri|minisitiri|winner|who won|watsinze|yatsinze|batsinze|mancity|man city|manutd|man utd|arsenal|chelsea|liverpool|real madrid|barcelona|rayon|apr|kiyovu|mukura|amavubi|actualites|actualités|nouvelles|igihe|kigalitoday|rba|bbc|coach|manager|umutoza|abatoza|player|umukinnyi|abakinnyi|transfer|transfers|gusohoka|kugura|kugurisha|ikipe|amakipe)\b/i.test(latestUserText)
       );
       const modelsToTry = hasAudioAttachment
         ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']

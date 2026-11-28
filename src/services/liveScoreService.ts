@@ -778,10 +778,13 @@ export function buildLiveFootballPromptContext(query = ''): string {
   if (!cached || !cached.matches || cached.matches.length === 0) return '';
   const liveMatches = cached.matches.filter((m) => m.statusState === 'in');
   const postMatches = cached.matches.filter((m) => m.statusState === 'post').slice(0, 15);
-  const preMatches = cached.matches.filter((m) => m.statusState === 'pre').slice(0, 10);
+  const allPre = cached.matches.filter((m) => m.statusState === 'pre');
+  const premierPre = allPre.filter((m) => m.leagueSlug === 'eng.1');
+  const otherPre = allPre.filter((m) => m.leagueSlug !== 'eng.1');
+  const preMatches = [...premierPre, ...otherPre].slice(0, 25);
 
   const lines: string[] = ['[REAL-TIME FOOTBALL LIVE SCORE & RESULTS DATABASE (DIRECT ACCESS)]:'];
-  lines.push('You have complete, direct access to the live score database for European & African football:');
+  lines.push('You have complete, direct access to the live score database for European & African football (including Premier League, LaLiga, Serie A, Bundesliga, Champions League, CAF, AFCON, etc.):');
   if (liveMatches.length > 0) {
     lines.push('LIVE MATCHES HAPPENING RIGHT NOW:');
     for (const m of liveMatches) {
@@ -801,9 +804,23 @@ export function buildLiveFootballPromptContext(query = ''): string {
   }
 
   if (preMatches.length > 0) {
-    lines.push('\nUPCOMING SCHEDULED MATCHES:');
-    for (const m of preMatches.slice(0, 8)) {
-      lines.push(`• ${m.homeTeam.name} vs ${m.awayTeam.name} (${m.leagueName}) - ${m.dateIso}`);
+    lines.push('\nUPCOMING SCHEDULED MATCHES & FIXTURES (TODAY & TOMORROW - RWANDA TIME CAT):');
+    for (const m of preMatches) {
+      let kickoffRwanda = m.dateIso;
+      try {
+        const d = new Date(m.dateIso);
+        if (!isNaN(d.getTime())) {
+          kickoffRwanda = new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'Africa/Kigali',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+            day: 'numeric',
+            month: 'short',
+          }).format(d) + ' Rwanda Time (CAT)';
+        }
+      } catch {}
+      lines.push(`• ${m.homeTeam.name} vs ${m.awayTeam.name} (${m.leagueName}) - Kickoff: ${kickoffRwanda}`);
     }
   }
 
