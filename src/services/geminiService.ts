@@ -1,6 +1,7 @@
 import kevin2Url from '../assets/kevin_2.jpg';
 import popSoundUrl from '../assets/pop_sound.wav';
 import newsWhistleUrl from '../assets/kevin_news_whistle.mp3';
+import { buildLiveFootballPromptContext } from './liveScoreService';
 
 export interface AttachmentItem {
   data?: string;
@@ -2726,40 +2727,7 @@ function buildApkSystemInstruction(
   let footballContext = '';
   if (/(?:football|soccer|umupira|match|matches|fixture|fixtures|schedule|score|scores|live\s*score|imikino|shampiyona|standings|lineup|epl|premier|bwongereza|wongereza|england|arsenal|chelsea|man\s*(?:city|utd)|real\s*madrid|barcelona|liverpool|bayern|psg|juventus|inter|milan|rayon|apr|premier\s*league|champions\s*league|la\s*liga|serie\s*a|bundesliga|ligue\s*1|eredivisie|afcon|caf|watsinze|yatsinze|batsinze|gutsinda|igitego|ibitego|table|amanota|today|tomorrow|yesterday|ejo|uyu\s*munsi)/i.test(latestUserText)) {
     try {
-      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('izi_ai_live_scores_cache_v1') : null;
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        const matches: any[] = Array.isArray(parsed?.matches) ? parsed.matches : [];
-        if (matches.length > 0) {
-          const live = matches.filter((m) => m.statusState === 'in');
-          const post = matches.filter((m) => m.statusState === 'post').slice(0, 15);
-          const pre = matches.filter((m) => m.statusState === 'pre').slice(0, 10);
-          const fLines: string[] = ['[REAL-TIME FOOTBALL LIVE SCORE & RESULTS DATABASE (DIRECT ACCESS)]:'];
-          fLines.push('You have complete, direct access to the live score database for European & African football:');
-          if (live.length > 0) {
-            fLines.push('LIVE MATCHES HAPPENING RIGHT NOW:');
-            for (const m of live) {
-              const goals = Array.isArray(m.events) ? m.events.filter((e: any) => e.type === 'goal' || e.type === 'penalty').map((e: any) => `${e.playerName} ${e.minute}`).join(', ') : '';
-              fLines.push(`• [LIVE ${m.clock || m.statusDetail}] ${m.homeTeam.name} ${m.homeTeam.score} - ${m.awayTeam.score} ${m.awayTeam.name} (${m.leagueName})${goals ? ` [Goals: ${goals}]` : ''}`);
-            }
-          }
-          if (post.length > 0) {
-            fLines.push('RECENT FINISHED RESULTS (UKO BYAGENZE):');
-            for (const m of post.slice(0, 10)) {
-              const goals = Array.isArray(m.events) ? m.events.filter((e: any) => e.type === 'goal' || e.type === 'penalty').map((e: any) => `${e.playerName} ${e.minute}`).join(', ') : '';
-              fLines.push(`• [FT] ${m.homeTeam.name} ${m.homeTeam.score} - ${m.awayTeam.score} ${m.awayTeam.name} (${m.leagueName})${goals ? ` [Goals: ${goals}]` : ''}`);
-            }
-          }
-          if (pre.length > 0) {
-            fLines.push('UPCOMING MATCHES:');
-            for (const m of pre.slice(0, 8)) {
-              fLines.push(`• ${m.homeTeam.name} vs ${m.awayTeam.name} (${m.leagueName}) - ${m.dateIso}`);
-            }
-          }
-          fLines.push('When the user asks in Kinyarwanda or English about football scores, match results, how a game went ("uko byagenze"), who scored, or upcoming games, use these exact real facts and numbers directly!');
-          footballContext = fLines.join('\n');
-        }
-      }
+      footballContext = buildLiveFootballPromptContext();
     } catch {}
   }
 

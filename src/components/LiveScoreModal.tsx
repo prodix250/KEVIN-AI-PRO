@@ -169,27 +169,28 @@ function formatKickoffTime(dateIso: string): string {
   const yesterdayKey = getKigaliDayKey(-1);
   const matchKey = getKigaliDayKey(dateIso);
 
-  if (matchKey === todayKey) return `${timeStr} · Today`;
-  if (matchKey === tomorrowKey) return `${timeStr} · Tomorrow`;
-  if (matchKey === yesterdayKey) return `${timeStr} · Yesterday`;
+  if (matchKey === todayKey) return `${timeStr} CAT · Today`;
+  if (matchKey === tomorrowKey) return `${timeStr} CAT · Tomorrow`;
+  if (matchKey === yesterdayKey) return `${timeStr} CAT · Yesterday`;
 
   const dayStr = d.toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
     timeZone: 'Africa/Kigali',
   });
-  return `${timeStr} · ${dayStr}`;
+  return `${timeStr} CAT · ${dayStr}`;
 }
 
 function formatShortTimeOnly(dateIso: string): string {
   const ms = Date.parse(dateIso);
   if (!Number.isFinite(ms)) return '--:--';
-  return new Date(ms).toLocaleTimeString([], {
+  const timeStr = new Date(ms).toLocaleTimeString([], {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
     timeZone: 'Africa/Kigali',
   });
+  return `${timeStr} CAT`;
 }
 
 function extractEventId(match: LiveMatchItem): string {
