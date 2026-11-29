@@ -1271,7 +1271,7 @@ export default function AssistantOverlay({
                         onClick={handleExpand}
                         className="inline-flex items-center px-3 py-1 rounded-full bg-[#075E54] text-white text-[11px] font-bold cursor-pointer"
                       >
-                        Fungura Settings (INJIZA KEVIN API KEYS)
+                        Fungura Settings (IZI API Key)
                       </button>
                     )}
                   </div>

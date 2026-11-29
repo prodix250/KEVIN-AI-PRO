@@ -321,3 +321,98 @@ export async function signOutFirebaseAuth(): Promise<void> {
     // ignore signOut errors
   }
 }
+
+export interface SavedDeviceAccount {
+  uid: string;
+  displayName: string;
+  identifier: string;
+  method: AuthAccountMethod;
+  photoURL?: string | null;
+  lastUsedAt: number;
+}
+
+const SAVED_ACCOUNTS_STORAGE_KEY = 'izi_saved_accounts_v1';
+const MAX_SAVED_ACCOUNTS = 12;
+
+export function getSavedDeviceAccounts(): SavedDeviceAccount[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(SAVED_ACCOUNTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is SavedDeviceAccount =>
+          Boolean(item) &&
+          typeof item.uid === 'string' &&
+          item.uid.trim().length > 0 &&
+          typeof item.identifier === 'string' &&
+          item.identifier.trim().length > 0 &&
+          (item.method === 'google' || item.method === 'email' || item.method === 'phone')
+      )
+      .map((item) => ({
+        uid: item.uid.trim().slice(0, 128),
+        displayName: (item.displayName || item.identifier).trim().slice(0, 100),
+        identifier: item.identifier.trim().slice(0, 160),
+        method: item.method,
+        photoURL: typeof item.photoURL === 'string' && item.photoURL.trim() ? item.photoURL.trim().slice(0, 500) : null,
+        lastUsedAt: Number(item.lastUsedAt) || 0,
+      }))
+      .sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+      .slice(0, MAX_SAVED_ACCOUNTS);
+  } catch {
+    return [];
+  }
+}
+
+function persistSavedDeviceAccounts(accounts: SavedDeviceAccount[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SAVED_ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts.slice(0, MAX_SAVED_ACCOUNTS)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function upsertSavedDeviceAccount(
+  account: Omit<SavedDeviceAccount, 'lastUsedAt'>
+): SavedDeviceAccount[] {
+  const cleanUid = String(account.uid || '').trim().slice(0, 128);
+  const cleanIdentifier = String(account.identifier || '').trim().slice(0, 160);
+  if (!cleanUid || !cleanIdentifier) {
+    return getSavedDeviceAccounts();
+  }
+  const cleanName = String(account.displayName || cleanIdentifier).trim().slice(0, 100) || cleanIdentifier;
+  const normalizedIdLower = cleanIdentifier.toLowerCase();
+
+  const existing = getSavedDeviceAccounts().filter(
+    (item) =>
+      item.uid !== cleanUid &&
+      !(item.method === account.method && item.identifier.toLowerCase() === normalizedIdLower)
+  );
+
+  const nextEntry: SavedDeviceAccount = {
+    uid: cleanUid,
+    displayName: cleanName,
+    identifier: cleanIdentifier,
+    method: account.method,
+    photoURL:
+      typeof account.photoURL === 'string' && account.photoURL.trim()
+        ? account.photoURL.trim().slice(0, 500)
+        : null,
+    lastUsedAt: Date.now(),
+  };
+
+  const nextList = [nextEntry, ...existing].slice(0, MAX_SAVED_ACCOUNTS);
+  persistSavedDeviceAccounts(nextList);
+  return nextList;
+}
+
+export function removeSavedDeviceAccount(uid: string): SavedDeviceAccount[] {
+  const cleanUid = String(uid || '').trim();
+  const nextList = getSavedDeviceAccounts().filter((item) => item.uid !== cleanUid);
+  persistSavedDeviceAccounts(nextList);
+  return nextList;
+}
+

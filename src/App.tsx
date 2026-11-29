@@ -4,11 +4,11 @@
  */
 
 import { useState, useEffect, useRef } from 'react';
-import { Send, Mic, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy } from 'lucide-react';
+import { Send, Mic, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { App as CapApp } from '@capacitor/app';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
-import { sendMessageToGemini, generateImagePrompt, generateAIImage, isImageGenerationRequest, cleanImagePrompt, cleanBase64, compressImageToAttachment, readNativeCompressedImage, playWhatsAppSound, AttachmentItem, DeviceAction, getUserCustomApiKey, setUserCustomApiKey, getGeminiKeysPool, setGeminiKeysPool, GeminiKeysPool, getGeminiApiKeysArray, isCapacitorApkRuntime, isKevinPhotoRequest, getKevinPhotoUrl, runDeviceAction, executeDeviceAction, loadChatHistory, saveChatHistory, getAgentPermissions, saveAgentPermissions, getWhatsAppAutoReplyState, formatRemainingPauseDuration, getNativeAgentStatus, getAgentOutbox, appendAgentOutbox, transcribeAudioWithSTT, generateWhatsAppAutoReply, getSavedContacts, saveContact, deleteSavedContact, importContactsFromVcfText, importContactsFromDevice, sanitizePhoneNumber, formatWhatsAppPhoneNumber, isLikelyPhoneNumber, AgentPermissions, NativeAgentStatus, AgentOutboxItem, SavedContact, GroundingSource, playSongInLarkPlayer, executeLarkPlayerCommand, executeAudiomackCommand, getDeviceSongs, DeviceSong } from './services/geminiService';
+import { sendMessageToGemini, generateImagePrompt, generateAIImage, isImageGenerationRequest, cleanImagePrompt, cleanBase64, compressImageToAttachment, readNativeCompressedImage, playWhatsAppSound, AttachmentItem, DeviceAction, getUserCustomApiKey, setUserCustomApiKey, getGeminiKeysPool, setGeminiKeysPool, clearAllGeminiApiKeys, GeminiKeysPool, getGeminiApiKeysArray, isCapacitorApkRuntime, isKevinPhotoRequest, getKevinPhotoUrl, runDeviceAction, executeDeviceAction, loadChatHistory, saveChatHistory, getAgentPermissions, saveAgentPermissions, getWhatsAppAutoReplyState, formatRemainingPauseDuration, getNativeAgentStatus, getAgentOutbox, appendAgentOutbox, transcribeAudioWithSTT, generateWhatsAppAutoReply, getSavedContacts, saveContact, deleteSavedContact, importContactsFromVcfText, importContactsFromDevice, sanitizePhoneNumber, formatWhatsAppPhoneNumber, isLikelyPhoneNumber, AgentPermissions, NativeAgentStatus, AgentOutboxItem, SavedContact, GroundingSource, playSongInLarkPlayer, executeLarkPlayerCommand, executeAudiomackCommand, getDeviceSongs, DeviceSong } from './services/geminiService';
 import { generatePdfBlobUrl, generateDocxBlobUrl, extractTextFromFile, generateDocument } from './services/documentService';
 import MarkdownRenderer from './components/MarkdownRenderer';
 import AssistantOverlay from './components/AssistantOverlay';
@@ -57,18 +57,25 @@ function SoccerPlayerShootingIcon({
 }
 import { onAuthStateChanged } from 'firebase/auth';
 import {
+  AuthAccountMethod,
   auth,
   createDatabaseAccount,
   ensureGoogleUserInDatabase,
+  getSavedDeviceAccounts,
   loginWithDatabaseAccount,
+  removeSavedDeviceAccount,
+  SavedDeviceAccount,
   signOutFirebaseAuth,
+  upsertSavedDeviceAccount,
 } from './services/firebaseClient';
 import {
   clearAllUserChatsInCloud,
   deleteChatSessionFromCloud,
+  fetchUserApiKeysFromCloud,
   fetchUserChatsFromCloud,
   fetchUserSettingsFromCloud,
   resetCloudSyncCache,
+  saveUserApiKeysToCloud,
   saveUserSettingsToCloud,
   SelectedModelId,
   syncChatSessionsToCloud,
@@ -601,6 +608,8 @@ export default function App() {
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
+  const [savedAccounts, setSavedAccounts] = useState<SavedDeviceAccount[]>(() => getSavedDeviceAccounts());
+  const [switchingAccountTarget, setSwitchingAccountTarget] = useState<SavedDeviceAccount | null>(null);
 
   const selectedCountry =
     COUNTRY_CODES.find((c) => c.code === loginCountryCode) || COUNTRY_CODES[0];
@@ -665,13 +674,23 @@ export default function App() {
       localStorage.setItem('kevin_user_name', accountResult.displayName);
       localStorage.setItem('kevin_ai_user_name', accountResult.displayName);
       localStorage.setItem('kevin_user_account', accountResult.identifier);
+      setSavedAccounts(
+        upsertSavedDeviceAccount({
+          uid: accountResult.uid,
+          displayName: accountResult.displayName,
+          identifier: accountResult.identifier,
+          method: accountResult.method,
+        })
+      );
       setUserName(accountResult.displayName);
       setUserAccountLabel(accountResult.identifier);
       setTempUserName(accountResult.displayName);
+      setSwitchingAccountTarget(null);
       setLoginPassword('');
       setLoginPhoneNickname('');
       setLoginError('');
       setCountryDropdownOpen(false);
+      modalReturnStackRef.current = [];
       setShowProfileModal(false);
       showToastMessage(`✨ Ikaze kuri Izi AI, ${accountResult.displayName}!`);
     } catch (err: any) {
@@ -722,6 +741,18 @@ export default function App() {
     setUserName(trimmed);
     const activeUid = auth.currentUser?.uid;
     if (activeUid) {
+      setSavedAccounts((prev) =>
+        prev.map((acct) => (acct.uid === activeUid ? { ...acct, displayName: trimmed } : acct))
+      );
+      const existingMatch = savedAccounts.find((acct) => acct.uid === activeUid);
+      if (existingMatch) {
+        setSavedAccounts(
+          upsertSavedDeviceAccount({
+            ...existingMatch,
+            displayName: trimmed,
+          })
+        );
+      }
       void updateCloudUserDisplayName(activeUid, trimmed).catch((err) => {
         console.warn('Unable to sync displayName to cloud:', err);
       });
@@ -729,9 +760,10 @@ export default function App() {
     showToastMessage(`✨ Izina ryahinduwe neza: ${trimmed}`);
   };
 
-  const handleGoogleAuthLogin = async () => {
+  const handleGoogleAuthLogin = async (loginHint?: unknown) => {
+    const resolvedHint = typeof loginHint === 'string' && loginHint.trim() ? loginHint.trim() : undefined;
     try {
-      const result = await signInWithGoogleForGmail();
+      const result = await signInWithGoogleForGmail(resolvedHint);
       try {
         await ensureGoogleUserInDatabase(result.user);
       } catch (dbSyncErr) {
@@ -739,20 +771,104 @@ export default function App() {
       }
       const nameToUse = result.user.displayName || result.user.email || 'Umukoresha';
       const accountStr = result.user.email || nameToUse;
+      const resolvedUid = auth.currentUser?.uid || result.user.uid || accountStr;
       localStorage.setItem('kevin_user_name', nameToUse);
       localStorage.setItem('kevin_ai_user_name', nameToUse);
       localStorage.setItem('kevin_user_account', accountStr);
+      setSavedAccounts(
+        upsertSavedDeviceAccount({
+          uid: resolvedUid,
+          displayName: nameToUse,
+          identifier: accountStr,
+          method: 'google',
+          photoURL: result.user.photoURL || auth.currentUser?.photoURL || null,
+        })
+      );
       setUserName(nameToUse);
       setUserAccountLabel(accountStr);
       setTempUserName(nameToUse);
+      setSwitchingAccountTarget(null);
       setLoginError('');
       setCountryDropdownOpen(false);
+      modalReturnStackRef.current = [];
       setShowProfileModal(false);
       showToastMessage(`✨ Ikaze kuri Izi AI, ${nameToUse}!`);
     } catch (err: any) {
       if (err?.code !== 'auth/popup-closed-by-user') {
         showToastMessage(`⚠️ Kwinjira na Google byanze: ${err?.message || 'Unknown error'}`);
       }
+    }
+  };
+
+  const handleSwitchSavedAccount = (acct: SavedDeviceAccount) => {
+    const isAlreadyActive = Boolean(
+      (authUid && acct.uid === authUid) ||
+      (!authUid && acct.identifier === userAccountLabel && userName)
+    );
+    if (isAlreadyActive) {
+      setShowAccountPopover(false);
+      if (showProfileModal) {
+        setShowProfileModal(false);
+      }
+      return;
+    }
+
+    const cameFromDrawer = drawerOpen;
+    setShowAccountPopover(false);
+    setLoginError('');
+    setCountryDropdownOpen(false);
+
+    if (acct.method === 'google') {
+      setDrawerOpen(false);
+      setSwitchingAccountTarget(null);
+      void handleGoogleAuthLogin(acct.identifier);
+      return;
+    }
+
+    setSwitchingAccountTarget(acct);
+    setAuthMode('login');
+    setLoginMethod(acct.method);
+    setLoginPassword('');
+    if (acct.method === 'email') {
+      setLoginEmail(acct.identifier);
+    } else {
+      const matchedCountry = [...COUNTRY_CODES]
+        .sort((a, b) => b.code.length - a.code.length)
+        .find((c) => acct.identifier.startsWith(c.code));
+      if (matchedCountry) {
+        setLoginCountryCode(matchedCountry.code);
+        setLoginPhone(acct.identifier.slice(matchedCountry.code.length));
+      } else {
+        setLoginPhone(acct.identifier);
+      }
+      setLoginPhoneNickname(acct.displayName || '');
+    }
+    if (cameFromDrawer) {
+      navigateModalStep('drawer', 'profileModal');
+    } else {
+      setShowProfileModal(true);
+    }
+  };
+
+  const handleOpenAddAccount = () => {
+    const cameFromDrawer = drawerOpen;
+    setShowAccountPopover(false);
+    setSwitchingAccountTarget(null);
+    setAuthMode('login');
+    setLoginEmail('');
+    setLoginPhone('');
+    setLoginPhoneNickname('');
+    setLoginPassword('');
+    setLoginError('');
+    setCountryDropdownOpen(false);
+    navigateModalStep(cameFromDrawer ? 'drawer' : null, 'profileModal');
+  };
+
+  const handleRemoveSavedAccount = (uidToRemove: string) => {
+    const updated = removeSavedDeviceAccount(uidToRemove);
+    setSavedAccounts(updated);
+    if (switchingAccountTarget?.uid === uidToRemove) {
+      setSwitchingAccountTarget(null);
     }
   };
 
@@ -773,7 +889,7 @@ export default function App() {
       setCustomInstructions('');
       showToastMessage("✨ Custom Instructions zasibwe.");
     }
-    setShowCustomInstructionsModal(false);
+    closeModalStep('customInstructions');
   };
 
   const [newsCustomInstructions, setNewsCustomInstructions] = useState<string>(() => getNewsCustomInstructions());
@@ -789,7 +905,7 @@ export default function App() {
     } else {
       showToastMessage("✨ Custom Instruction News zasibwe.");
     }
-    setShowNewsInstructionsModal(false);
+    closeModalStep('newsInstructions');
   };
   const [attachedImage, setAttachedImage] = useState<AttachmentItem | null>(null);
   const [attachedImages, setAttachedImages] = useState<AttachmentItem[]>([]);
@@ -879,17 +995,55 @@ export default function App() {
     backup4: false,
   });
 
+  const [pastedApiKeyField, setPastedApiKeyField] = useState<keyof GeminiKeysPool | null>(null);
+  const apiKeyInputRefs = useRef<Partial<Record<keyof GeminiKeysPool, HTMLInputElement | null>>>({});
+
   const toggleApiKeyVisibility = (field: keyof GeminiKeysPool) => {
     setVisibleApiKeys((prev) => ({ ...prev, [field]: !prev[field] }));
   };
 
+  const handlePasteApiKey = async (field: keyof GeminiKeysPool) => {
+    try {
+      let clipText = '';
+      const nativeClipboard = (window as any)?.Capacitor?.Plugins?.Clipboard;
+      if (isCapacitorApkRuntime() && nativeClipboard?.read) {
+        const res = await nativeClipboard.read();
+        clipText = typeof res?.value === 'string' ? res.value : '';
+      }
+      if (!clipText && navigator?.clipboard?.readText) {
+        clipText = await navigator.clipboard.readText();
+      }
+      const cleaned = clipText.trim().replace(/^["']|["']$/g, '');
+      if (!cleaned) {
+        showToastMessage('⚠️ Nta API Key wakoreye copy ibonetse muri clipboard.');
+        apiKeyInputRefs.current[field]?.focus();
+        return;
+      }
+      setKeysPool((prev) => ({ ...prev, [field]: cleaned }));
+      setPastedApiKeyField(field);
+      setTimeout(() => {
+        setPastedApiKeyField((curr) => (curr === field ? null : curr));
+      }, 1500);
+      showToastMessage('📋 API Key yashyizwemo neza!');
+    } catch {
+      apiKeyInputRefs.current[field]?.focus();
+      showToastMessage('⚠️ Browser yanze gusoma clipboard; kanda muri box ukore Paste.');
+    }
+  };
+
   const handleSaveKeysPool = () => {
     setGeminiKeysPool(keysPool);
+    const activeUid = auth.currentUser?.uid || authUid;
+    if (activeUid) {
+      void saveUserApiKeysToCloud(activeUid, keysPool).catch((err) => {
+        console.warn('Cloud API keys save warning:', err);
+      });
+    }
     const hasAny = Boolean(keysPool.primary.trim() || keysPool.backup1.trim() || keysPool.backup2.trim() || keysPool.backup3.trim() || keysPool.backup4.trim());
     setSavedApiKeyStatus(hasAny ? "API Keys pool yabitswe neza!" : "Keys zose zakuwemo.");
-    showToastMessage(hasAny ? "✅ INJIZA KEVIN API KEYS yabitswe neza!" : "ℹ️ Keys zakuwemo");
+    showToastMessage(hasAny ? "✅ IZI API Key yabitswe neza!" : "ℹ️ Keys zakuwemo");
     setTimeout(() => {
-      setShowApiKeyModal(false);
+      closeModalStep('apiKey');
       setSavedApiKeyStatus(null);
     }, 1200);
   };
@@ -903,6 +1057,73 @@ export default function App() {
   const [newContactPhone, setNewContactPhone] = useState('');
   const [quickPhoneInputs, setQuickPhoneInputs] = useState<Record<string, string>>({});
   const [showAgentModal, setShowAgentModal] = useState(false);
+
+  type ModalStepId =
+    | 'drawer'
+    | 'settings'
+    | 'customInstructions'
+    | 'newsInstructions'
+    | 'apiKey'
+    | 'agent'
+    | 'email'
+    | 'whatsapp'
+    | 'liveScore'
+    | 'assistantOverlay'
+    | 'about'
+    | 'help'
+    | 'profileModal';
+
+  const modalReturnStackRef = useRef<ModalStepId[]>([]);
+
+  const setModalStepOpen = (step: ModalStepId, open: boolean) => {
+    switch (step) {
+      case 'drawer': setDrawerOpen(open); break;
+      case 'settings': setShowSettingsModal(open); break;
+      case 'customInstructions': setShowCustomInstructionsModal(open); break;
+      case 'newsInstructions': setShowNewsInstructionsModal(open); break;
+      case 'apiKey': setShowApiKeyModal(open); break;
+      case 'agent': setShowAgentModal(open); break;
+      case 'email': setShowEmailModal(open); break;
+      case 'whatsapp': setShowWhatsAppModal(open); break;
+      case 'liveScore': setShowLiveScoreModal(open); break;
+      case 'assistantOverlay': setShowAssistantOverlay(open); break;
+      case 'about': setShowAbout(open); break;
+      case 'help': setShowHelpModal(open); break;
+      case 'profileModal': setShowProfileModal(open); break;
+    }
+  };
+
+  const navigateModalStep = (fromStep: ModalStepId | null, toStep: ModalStepId) => {
+    if (fromStep) {
+      const stack = modalReturnStackRef.current;
+      if (stack[stack.length - 1] !== fromStep) {
+        stack.push(fromStep);
+      }
+      setModalStepOpen(fromStep, false);
+    } else {
+      modalReturnStackRef.current = [];
+    }
+    setModalStepOpen(toStep, true);
+  };
+
+  const closeModalStep = (currentStep: ModalStepId) => {
+    setModalStepOpen(currentStep, false);
+    if (currentStep === 'profileModal') {
+      setSwitchingAccountTarget(null);
+      setLoginError('');
+      setCountryDropdownOpen(false);
+    }
+    let prevStep = modalReturnStackRef.current.pop();
+    while (prevStep === currentStep) {
+      prevStep = modalReturnStackRef.current.pop();
+    }
+    if (prevStep) {
+      if (prevStep === 'settings') {
+        setTempUserName(userName);
+      }
+      setModalStepOpen(prevStep, true);
+    }
+  };
   const [waTestSender, setWaTestSender] = useState('Aline');
   const [waTestMessage, setWaTestMessage] = useState('');
   const [isTestingWaReply, setIsTestingWaReply] = useState(false);
@@ -1652,23 +1873,28 @@ export default function App() {
   const backButtonHandlerRef = useRef<() => void>(() => {});
   backButtonHandlerRef.current = () => {
     if (previewImage) { setPreviewImage(null); return; }
-    if (showEmailModal) { setShowEmailModal(false); return; }
-    if (showWhatsAppModal) { setShowWhatsAppModal(false); return; }
-    if (showLiveScoreModal) { setShowLiveScoreModal(false); return; }
-    if (showAssistantOverlay) { setShowAssistantOverlay(false); return; }
-    if (showAgentModal) { setShowAgentModal(false); return; }
-    if (showSettingsModal) { setShowSettingsModal(false); return; }
-    if (showApiKeyModal) { setShowApiKeyModal(false); return; }
-    if (showCustomInstructionsModal) { setShowCustomInstructionsModal(false); return; }
-    if (showNewsInstructionsModal) { setShowNewsInstructionsModal(false); return; }
-    if (showAbout) { setShowAbout(false); return; }
-    if (showHelpModal) { setShowHelpModal(false); return; }
+    if (showProfileModal && Boolean(authUid || userName)) { closeModalStep('profileModal'); return; }
+    if (showEmailModal) { closeModalStep('email'); return; }
+    if (showWhatsAppModal) { closeModalStep('whatsapp'); return; }
+    if (showLiveScoreModal) { closeModalStep('liveScore'); return; }
+    if (showAssistantOverlay) { closeModalStep('assistantOverlay'); return; }
+    if (showAgentModal) { closeModalStep('agent'); return; }
+    if (showApiKeyModal) { closeModalStep('apiKey'); return; }
+    if (showCustomInstructionsModal) { closeModalStep('customInstructions'); return; }
+    if (showNewsInstructionsModal) { closeModalStep('newsInstructions'); return; }
+    if (showSettingsModal) { closeModalStep('settings'); return; }
+    if (showAbout) { closeModalStep('about'); return; }
+    if (showHelpModal) { closeModalStep('help'); return; }
+    if (sessionToDelete !== null) { setSessionToDelete(null); return; }
+    if (showLogoutConfirm) { setShowLogoutConfirm(false); return; }
     if (showClearConfirm) { setShowClearConfirm(false); return; }
     if (menuOpen) { setMenuOpen(false); return; }
     if (attachmentPopupOpen) { setAttachmentPopupOpen(false); return; }
     if (emojiPickerOpen) { setEmojiPickerOpen(false); return; }
-    if (drawerOpen) { setDrawerOpen(false); return; }
-    if (messages.length > 0) {
+    if (drawerOpen) { modalReturnStackRef.current = []; setDrawerOpen(false); return; }
+    if (messages.length > 0 || currentSessionId === NEWS_CHANNEL_SESSION_ID) {
+      stopReplySpeech();
+      setVoiceMenuMsgId(null);
       const currentMsgs = messages;
       const updatedSessions = sessions.map(s => {
         if (s.id !== currentSessionId) return s;
@@ -1701,6 +1927,7 @@ export default function App() {
         setCurrentSessionId(freshSession.id);
         setMessages([]);
       }
+      setDrawerOpen(false);
       return;
     }
     CapApp.exitApp();
@@ -1781,9 +2008,17 @@ export default function App() {
 
     const hydrateForUser = async (uid: string) => {
       try {
-        const [settingsResult, chatsResult] = await Promise.allSettled([
+        const previousMigratedUid = localStorage.getItem('kevin_cloud_migrated_uid');
+        const alreadyMigratedSameUser = previousMigratedUid === uid;
+        const isSwitchingAccounts = Boolean(previousMigratedUid && previousMigratedUid !== uid);
+        const hadLocalAccountName = Boolean(
+          localStorage.getItem('kevin_user_name') || localStorage.getItem('kevin_ai_user_name')
+        );
+
+        const [settingsResult, chatsResult, apiKeysResult] = await Promise.allSettled([
           fetchUserSettingsFromCloud(uid),
           fetchUserChatsFromCloud(uid),
+          fetchUserApiKeysFromCloud(uid),
         ]);
 
         if (!active || auth.currentUser?.uid !== uid) return;
@@ -1799,6 +2034,14 @@ export default function App() {
                 localStorage.setItem('kevin_ai_user_name', cloudSettings.displayName);
                 setUserName(cloudSettings.displayName);
                 setTempUserName(cloudSettings.displayName);
+                setSavedAccounts((prev) => {
+                  const found = prev.find((acct) => acct.uid === uid);
+                  if (!found) return prev;
+                  return upsertSavedDeviceAccount({
+                    ...found,
+                    displayName: cloudSettings.displayName,
+                  });
+                });
               }
               if (cloudSettings.customInstructions) {
                 localStorage.setItem('kevin_custom_instructions', cloudSettings.customInstructions);
@@ -1848,17 +2091,99 @@ export default function App() {
             }
           } else {
             settingsHydratedUidRef.current = uid;
-            void saveUserSettingsToCloud(uid, {
-              displayName: userNameRef.current || auth.currentUser?.displayName || '',
-              customInstructions: customInstructionsRef.current,
-              newsCustomInstructions: newsCustomInstructionsRef.current,
-              theme: themeRef.current,
-              selectedModel: selectedModelRef.current,
-              permissions: agentPermissionsRef.current,
-              favorites: getFavorites(),
-            }).catch((err) => {
-              console.warn('Initial cloud settings save warning:', err);
-            });
+            if (isSwitchingAccounts) {
+              isApplyingCloudSettingsRef.current = true;
+              try {
+                const defaultName = auth.currentUser?.displayName || userNameRef.current || '';
+                if (defaultName) {
+                  localStorage.setItem('kevin_user_name', defaultName);
+                  localStorage.setItem('kevin_ai_user_name', defaultName);
+                  setUserName(defaultName);
+                  setTempUserName(defaultName);
+                }
+                localStorage.removeItem('kevin_custom_instructions');
+                localStorage.removeItem('kevin_ai_custom_instructions');
+                setCustomInstructions('');
+                setTempCustomInstructions('');
+
+                const clearedNews = saveNewsCustomInstructions('');
+                setNewsCustomInstructions(clearedNews);
+                setTempNewsCustomInstructions(clearedNews);
+
+                setTheme('light');
+                localStorage.setItem('kevin_ai_theme', 'light');
+                setSelectedModel('Kevin pro');
+                localStorage.setItem('kevin_ai_selected_model', 'Kevin pro');
+
+                const defaultPerms: AgentPermissions = {
+                  autoSend: true,
+                  autoCall: true,
+                  autoPlayYouTube: true,
+                  whatsappAutoReply: false,
+                  whatsappAutoReplyPausedUntil: 0,
+                  whatsappReplyStyle: '',
+                };
+                setAgentPermissions(defaultPerms);
+                saveAgentPermissions(defaultPerms);
+                setNativeAgentStatus(getNativeAgentStatus());
+                saveFavorites({ matches: [], teams: [] }, { silent: true });
+
+                void saveUserSettingsToCloud(uid, {
+                  displayName: defaultName,
+                  customInstructions: '',
+                  newsCustomInstructions: '',
+                  theme: 'light',
+                  selectedModel: 'Kevin pro',
+                  permissions: defaultPerms,
+                  favorites: { matches: [], teams: [] },
+                }).catch((err) => {
+                  console.warn('Initial switched cloud settings save warning:', err);
+                });
+              } finally {
+                window.setTimeout(() => {
+                  isApplyingCloudSettingsRef.current = false;
+                }, 60);
+              }
+            } else {
+              void saveUserSettingsToCloud(uid, {
+                displayName: userNameRef.current || auth.currentUser?.displayName || '',
+                customInstructions: customInstructionsRef.current,
+                newsCustomInstructions: newsCustomInstructionsRef.current,
+                theme: themeRef.current,
+                selectedModel: selectedModelRef.current,
+                permissions: agentPermissionsRef.current,
+                favorites: getFavorites(),
+              }).catch((err) => {
+                console.warn('Initial cloud settings save warning:', err);
+              });
+            }
+          }
+        }
+
+        // 1b. Restore or isolate Per-User Gemini API Keys Pool from Firestore
+        if (apiKeysResult.status === 'fulfilled') {
+          const cloudApiKeys = apiKeysResult.value;
+          if (cloudApiKeys) {
+            setGeminiKeysPool(cloudApiKeys);
+            setKeysPool(cloudApiKeys);
+          } else {
+            const localKeys = getGeminiKeysPool();
+            const hasLocalKeys = Object.values(localKeys).some((v) => v.trim().length > 0);
+            if (!alreadyMigratedSameUser && hadLocalAccountName && !isSwitchingAccounts && hasLocalKeys) {
+              setKeysPool(localKeys);
+              void saveUserApiKeysToCloud(uid, localKeys).catch((err) => {
+                console.warn('Initial cloud API keys migration warning:', err);
+              });
+            } else {
+              clearAllGeminiApiKeys();
+              setKeysPool({
+                primary: '',
+                backup1: '',
+                backup2: '',
+                backup3: '',
+                backup4: '',
+              });
+            }
           }
         }
 
@@ -1866,14 +2191,10 @@ export default function App() {
         if (chatsResult.status === 'fulfilled') {
           const cloudChats = chatsResult.value as ChatSession[];
           const currentLocal = latestSessionsRef.current;
-          const alreadyMigratedSameUser = localStorage.getItem('kevin_cloud_migrated_uid') === uid;
-          const hadLocalAccountName = Boolean(
-            localStorage.getItem('kevin_user_name') || localStorage.getItem('kevin_ai_user_name')
-          );
 
           const cloudIds = new Set(cloudChats.map((c) => c.id));
           const unsyncedLocalWithMsgs =
-            !alreadyMigratedSameUser && hadLocalAccountName
+            !alreadyMigratedSameUser && hadLocalAccountName && !isSwitchingAccounts
               ? currentLocal.filter((s) => s.messages.length > 0 && !cloudIds.has(s.id))
               : [];
 
@@ -1923,6 +2244,30 @@ export default function App() {
       if (!active) return;
       if (firebaseUser?.uid) {
         setAuthUid(firebaseUser.uid);
+        const providerIds = (firebaseUser.providerData || []).map((p) => p.providerId);
+        const inferredMethod: AuthAccountMethod = providerIds.includes('google.com')
+          ? 'google'
+          : firebaseUser.email?.startsWith('phone.') && firebaseUser.email?.endsWith('@iziai.app')
+            ? 'phone'
+            : 'email';
+        const storedLabel = localStorage.getItem('kevin_user_account') || '';
+        const storedName = localStorage.getItem('kevin_user_name') || localStorage.getItem('kevin_ai_user_name') || '';
+        const inferredIdentifier =
+          inferredMethod === 'phone'
+            ? (storedLabel.startsWith('+')
+                ? storedLabel
+                : `+${(firebaseUser.email || '').replace(/^phone\./, '').replace(/@iziai\.app$/, '')}`)
+            : firebaseUser.email || storedLabel || firebaseUser.displayName || 'Umukoresha';
+        const inferredName = firebaseUser.displayName || storedName || inferredIdentifier;
+        setSavedAccounts(
+          upsertSavedDeviceAccount({
+            uid: firebaseUser.uid,
+            displayName: inferredName,
+            identifier: inferredIdentifier,
+            method: inferredMethod,
+            photoURL: firebaseUser.photoURL || null,
+          })
+        );
         void hydrateForUser(firebaseUser.uid);
       } else {
         setAuthUid(null);
@@ -2492,17 +2837,17 @@ export default function App() {
       const isAuthError = errMsg.includes('API key not valid') || errMsg.includes('401') || errMsg.includes('UNAUTHENTICATED') || errMsg.includes('Secrets') || errMsg.includes('Nta Gemini API key');
       let displayMsg = "Mbabarira, habaye ikibazo cyo kohereza ubutumwa. Ongera ugerageze.";
       if (isApkMissingKey) {
-        displayMsg = "🔑 Nta Gemini API Key irashyirwaho kuri iyi porogaramu. Nyamuneka jya muri Settings > INJIZA KEVIN API KEYS ushyiremo API Key yawe kugira ngo Izi AI ikore neza.";
+        displayMsg = "🔑 Nta IZI API Key irashyirwaho kuri iyi porogaramu. Nyamuneka jya muri Settings > IZI API Key ushyiremo API Key yawe kugira ngo Izi AI ikore neza.";
         setKeysPool(getGeminiKeysPool());
-        setShowApiKeyModal(true);
+        navigateModalStep(null, 'apiKey');
       } else if (isQuotaError) {
-        displayMsg = "⚠️ Umubare w'ubutumwa wemerewe muri aka kanya wuzuye (Rate Limit / Quota). Nyamuneka ongera ugerageze nyuma y'iminota mike cyangwa ushyiremo izindi Kevin API Keys muri Settings.";
+        displayMsg = "⚠️ Umubare w'ubutumwa wemerewe muri aka kanya wuzuye (Rate Limit / Quota). Nyamuneka ongera ugerageze nyuma y'iminota mike cyangwa ushyiremo izindi IZI API Keys muri Settings.";
       } else if (isHighDemandError) {
         displayMsg = "⚠️ Seriveri irimo gukoreshwa n'abantu benshi cyane muri aka kanya. Nyamuneka ongera wohereze nyuma y'amasegonda make.";
       } else if (isAuthError) {
         displayMsg = isCapacitorApkRuntime() || !isLocalPreview
-          ? "⚠️ API Key yawe ntiyemeye cyangwa ntabwo irashyirwaho. Nyamuneka genzura keys zawe muri Settings > INJIZA KEVIN API KEYS."
-          : "⚠️ Nta API Key yabonetse cyangwa ntabwo yashyizweho neza. Nyamuneka yishyireho muri Settings > Secrets panel.";
+          ? "⚠️ API Key yawe ntiyemeye cyangwa ntabwo irashyirwaho. Nyamuneka genzura keys zawe muri Settings > IZI API Key."
+          : "⚠️ Nta IZI API Key yabonetse cyangwa ntabwo yashyizweho neza. Nyamuneka yishyireho muri Settings > IZI API Keys";
       } else if (errMsg && errMsg.length < 360 && !errMsg.includes("[object")) {
         displayMsg = `⚠️ ${errMsg}`;
       }
@@ -2771,37 +3116,27 @@ export default function App() {
         </div>
       )}
 
-      {/* Header */}
-      <header className="bg-[#075E54] dark:bg-[#202c33] dark:border-b dark:border-[#222e35] text-white shadow-sm sticky top-0 z-30">
-        <div className="flex items-center justify-between p-3">
-          <div className="flex items-center gap-3">
-            <Menu className="w-6 h-6 cursor-pointer" onClick={() => setDrawerOpen(true)} />
-            <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#075E54] to-[#128C7E] flex items-center justify-center font-bold text-lg text-white shadow-md">
-              I
-            </div>
-            <div>
-              <h1 className="font-semibold text-base sm:text-lg flex items-center">
-                <span className="text-white font-bold">Izi</span>
-                <span className="text-[#00FF88] font-extrabold ml-1">AI</span>
-              </h1>
-              <p className="text-[11px] text-green-100 dark:text-[#8696a0] flex items-center gap-1.5 mt-0.5 min-h-[16px]">
-                {(isTyping || isTranscribingSTT) ? (
-                  <span className="text-[#00FF88] font-medium">typing...</span>
-                ) : (
-                  <>
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#25D366] inline-block"></span>
-                    <span>online</span>
-                  </>
-                )}
-              </p>
-            </div>
-          </div>
+      {/* Top Controls (Transparent floating overlay; header branding inside Drawer) */}
+      <header className="absolute top-0 left-0 right-0 z-30 bg-transparent pointer-events-none">
+        <div className="flex items-center justify-between px-3 py-2.5">
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            aria-label="Open menu"
+            className="pointer-events-auto p-1.5 rounded-full text-gray-800 dark:text-white hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <Menu className="w-6 h-6" />
+          </button>
 
-          <div className="flex items-center gap-2.5 relative">
-            <button onClick={startNewChat} className="w-8 h-8 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/25 text-white transition-colors" title="New Chat">
-              <Plus className="w-5 h-5 text-[#00FF88]" />
+          <div className="pointer-events-auto flex items-center gap-2.5 relative">
+            <button
+              type="button"
+              onClick={() => setMenuOpen(!menuOpen)}
+              aria-label="More options"
+              className="p-1.5 rounded-full text-gray-800 dark:text-white hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <MoreVertical className="w-5 h-5" />
             </button>
-            <MoreVertical className="w-5 h-5 cursor-pointer" onClick={() => setMenuOpen(!menuOpen)} />
             
             {menuOpen && (
               <>
@@ -2818,7 +3153,7 @@ export default function App() {
                     </div>
                     <div
                       className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center justify-between gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200"
-                      onClick={() => { setMenuOpen(false); setShowWhatsAppModal(true); }}
+                      onClick={() => { setMenuOpen(false); navigateModalStep(null, 'whatsapp'); }}
                     >
                       <div className="flex items-center gap-2.5">
                         <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0 text-[#25D366]" fill="currentColor">
@@ -2832,7 +3167,7 @@ export default function App() {
                     </div>
                     <div
                       className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center justify-between gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200"
-                      onClick={() => { setMenuOpen(false); setShowLiveScoreModal(true); }}
+                      onClick={() => { setMenuOpen(false); navigateModalStep(null, 'liveScore'); }}
                     >
                       <div className="flex items-center gap-2.5">
                         <Trophy size={16} className="text-emerald-500" />
@@ -2844,7 +3179,7 @@ export default function App() {
                     </div>
                     <div
                       className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center justify-between gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200"
-                      onClick={() => { setKeysPool(getGeminiKeysPool()); setMenuOpen(false); setShowApiKeyModal(true); }}
+                      onClick={() => { setKeysPool(getGeminiKeysPool()); setMenuOpen(false); navigateModalStep(null, 'apiKey'); }}
                     >
                       <div className="flex items-center gap-2.5">
                         <Key size={16} className="text-amber-500" />
@@ -2856,7 +3191,7 @@ export default function App() {
                     </div>
                     <div
                       className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center justify-between gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200"
-                      onClick={() => { setNativeAgentStatus(getNativeAgentStatus()); setMenuOpen(false); setShowAgentModal(true); }}
+                      onClick={() => { setNativeAgentStatus(getNativeAgentStatus()); setMenuOpen(false); navigateModalStep(null, 'agent'); }}
                     >
                       <div className="flex items-center gap-2.5">
                         <Bot size={16} className="text-[#00a884]" />
@@ -3066,7 +3401,7 @@ export default function App() {
             animate={{ opacity: 1 }} 
             exit={{ opacity: 0 }} 
             className="absolute inset-0 z-50 bg-black/60 backdrop-blur-xs" 
-            onClick={() => setDrawerOpen(false)}
+            onClick={() => { modalReturnStackRef.current = []; setDrawerOpen(false); }}
           >
             <motion.div 
               initial={{ x: -320 }} 
@@ -3078,18 +3413,30 @@ export default function App() {
             >
               {/* Header */}
               <div className="flex items-center justify-between pb-3 mb-2 border-b border-gray-200 dark:border-[#282828]">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#075E54] to-[#128C7E] flex items-center justify-center font-bold text-sm text-white shadow-sm">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#075E54] to-[#128C7E] flex items-center justify-center font-bold text-lg text-white shadow-md">
                     I
                   </div>
                   <div>
-                    <span className="font-bold text-sm text-gray-800 dark:text-[#e9edef] block leading-tight">Izi AI</span>
-                    <span className="text-[11px] text-gray-500 dark:text-[#8696a0]">Chat History</span>
+                    <h1 className="font-semibold text-base flex items-center leading-tight">
+                      <span className="text-gray-900 dark:text-white font-bold">Izi</span>
+                      <span className="text-[#075E54] dark:text-[#00FF88] font-extrabold ml-1">AI</span>
+                    </h1>
+                    <p className="text-[11px] text-gray-600 dark:text-[#8696a0] flex items-center gap-1.5 mt-0.5 min-h-[16px]">
+                      {(isTyping || isTranscribingSTT) ? (
+                        <span className="text-[#075E54] dark:text-[#00FF88] font-medium">typing...</span>
+                      ) : (
+                        <>
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#25D366] inline-block"></span>
+                          <span>online</span>
+                        </>
+                      )}
+                    </p>
                   </div>
                 </div>
                 <button 
-                  onClick={() => setDrawerOpen(false)} 
-                  className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors"
+                  onClick={() => { modalReturnStackRef.current = []; setDrawerOpen(false); }} 
+                  className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors cursor-pointer"
                   aria-label="Close menu"
                 >
                   <X size={18} />
@@ -3306,7 +3653,7 @@ export default function App() {
                 </div>
 
                 <div 
-                  onClick={() => { setTempUserName(userName); setShowSettingsModal(true); setDrawerOpen(false); }}
+                  onClick={() => { setTempUserName(userName); navigateModalStep('drawer', 'settings'); }}
                   className="flex items-center justify-between p-2 rounded-xl text-xs font-medium text-gray-700 dark:text-[#8696a0] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#222222] cursor-pointer transition-colors"
                 >
                   <div className="flex items-center gap-2">
@@ -3317,7 +3664,7 @@ export default function App() {
                 </div>
 
                 <div 
-                  onClick={() => { setShowAbout(true); setDrawerOpen(false); }}
+                  onClick={() => navigateModalStep('drawer', 'about')}
                   className="flex items-center justify-between p-2 rounded-xl text-xs font-medium text-gray-700 dark:text-[#8696a0] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#222222] cursor-pointer transition-colors"
                 >
                   <div className="flex items-center gap-2">
@@ -3328,7 +3675,7 @@ export default function App() {
                 </div>
 
                 <div 
-                  onClick={() => { setShowHelpModal(true); setDrawerOpen(false); }}
+                  onClick={() => navigateModalStep('drawer', 'help')}
                   className="flex items-center justify-between p-2 rounded-xl text-xs font-medium text-gray-700 dark:text-[#8696a0] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#222222] cursor-pointer transition-colors"
                 >
                   <div className="flex items-center gap-2">
@@ -3344,20 +3691,96 @@ export default function App() {
                     <>
                       <div className="fixed inset-0 z-40" onClick={() => setShowAccountPopover(false)} />
                       <div className="absolute bottom-full left-0 right-0 mb-2 bg-[#fcfcfc] dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] rounded-2xl shadow-2xl p-2 z-50 text-gray-800 dark:text-[#e9edef] space-y-1">
-                        <div className="px-3 py-2 border-b border-gray-200 dark:border-[#2f3b43] text-xs font-medium text-gray-500 dark:text-gray-400 truncate">
-                          {userAccountLabel || userName || 'Personal Account'}
-                        </div>
-                        <div className="px-3 py-2 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl flex items-center justify-between cursor-pointer text-xs font-semibold">
-                          <div className="flex items-center gap-2">
-                            <span className="w-5 h-5 rounded-full bg-[#075E54] text-white flex items-center justify-center text-[10px]">
-                              {(userName || userAccountLabel || 'U')[0].toUpperCase()}
+                        <div className="px-3 py-2 border-b border-gray-200 dark:border-[#2f3b43] flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-gray-500 dark:text-gray-400 truncate">
+                            {userAccountLabel || userName || 'Personal Account'}
+                          </span>
+                          {savedAccounts.length > 1 && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-[#00a884]/15 text-[#00a884] shrink-0">
+                              {savedAccounts.length}
                             </span>
-                            <span>Personal account</span>
-                          </div>
-                          <Check size={14} className="text-[#00FF88]" />
+                          )}
+                        </div>
+                        <div className="max-h-52 overflow-y-auto space-y-1">
+                          {(savedAccounts.length > 0
+                            ? savedAccounts
+                            : [
+                                {
+                                  uid: authUid || 'current',
+                                  displayName: userName || 'Personal account',
+                                  identifier: userAccountLabel || userName || 'Personal account',
+                                  method: 'email' as AuthAccountMethod,
+                                  lastUsedAt: Date.now(),
+                                },
+                              ]
+                          ).map((acct) => {
+                            const isActiveAcct = Boolean(
+                              (authUid && acct.uid === authUid) ||
+                              (!authUid && (acct.identifier === userAccountLabel || acct.displayName === userName))
+                            );
+                            return (
+                              <div
+                                key={`${acct.uid}-${acct.identifier}`}
+                                onClick={() => handleSwitchSavedAccount(acct)}
+                                className={`px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 cursor-pointer text-xs font-semibold transition-colors ${
+                                  isActiveAcct
+                                    ? 'bg-gray-100/80 dark:bg-[#202c33]'
+                                    : 'hover:bg-gray-100 dark:hover:bg-[#202c33]'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  {acct.photoURL ? (
+                                    <img
+                                      src={acct.photoURL}
+                                      alt={acct.displayName}
+                                      referrerPolicy="no-referrer"
+                                      className="w-6 h-6 rounded-full object-cover shrink-0 border border-white/15"
+                                    />
+                                  ) : (
+                                    <span className="w-6 h-6 rounded-full bg-[#075E54] text-white flex items-center justify-center text-[10px] font-bold shrink-0">
+                                      {(acct.displayName || acct.identifier || 'U')[0].toUpperCase()}
+                                    </span>
+                                  )}
+                                  <div className="min-w-0">
+                                    <div className="truncate text-gray-900 dark:text-white">
+                                      {acct.displayName || acct.identifier}
+                                    </div>
+                                    <div className="text-[10px] font-normal text-gray-500 dark:text-[#8696a0] truncate">
+                                      {isActiveAcct
+                                        ? 'Personal account'
+                                        : acct.identifier !== acct.displayName
+                                          ? acct.identifier
+                                          : acct.method === 'google'
+                                            ? 'Google account'
+                                            : acct.method === 'phone'
+                                              ? 'Phone account'
+                                              : 'Email account'}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {isActiveAcct ? (
+                                    <Check size={14} className="text-[#00FF88]" />
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      title="Kura kuri iyi telefone"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleRemoveSavedAccount(acct.uid);
+                                      }}
+                                      className="p-1 rounded-lg text-gray-400 hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
+                                    >
+                                      <X size={12} />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
                         <div 
-                          onClick={() => { setShowAccountPopover(false); setDrawerOpen(false); setLoginError(''); setShowProfileModal(true); }}
+                          onClick={handleOpenAddAccount}
                           className="px-3 py-2 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl flex items-center gap-2 cursor-pointer text-xs font-semibold text-[#075E54] dark:text-[#00FF88]"
                         >
                           <Plus size={14} />
@@ -3379,9 +3802,27 @@ export default function App() {
                     className="flex items-center justify-between p-2.5 rounded-2xl bg-gray-100 dark:bg-[#202c33] hover:bg-gray-200/80 dark:hover:bg-[#28353d] cursor-pointer transition-all border border-gray-200 dark:border-[#2f3b43]"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-full bg-[#075E54] text-white flex items-center justify-center font-bold text-xs shrink-0">
-                        {(userName || userAccountLabel || 'U')[0].toUpperCase()}
-                      </div>
+                      {(() => {
+                        const activeSavedAcct = savedAccounts.find((acct) =>
+                          Boolean(
+                            (authUid && acct.uid === authUid) ||
+                            (!authUid && (acct.identifier === userAccountLabel || acct.displayName === userName))
+                          )
+                        );
+                        const profilePhotoUrl = auth.currentUser?.photoURL || activeSavedAcct?.photoURL || null;
+                        return profilePhotoUrl ? (
+                          <img
+                            src={profilePhotoUrl}
+                            alt={userName || userAccountLabel || 'Profile'}
+                            referrerPolicy="no-referrer"
+                            className="w-8 h-8 rounded-full object-cover shrink-0 border border-gray-200 dark:border-white/15"
+                          />
+                        ) : (
+                          <div className="w-8 h-8 rounded-full bg-[#075E54] text-white flex items-center justify-center font-bold text-xs shrink-0">
+                            {(userName || userAccountLabel || 'U')[0].toUpperCase()}
+                          </div>
+                        );
+                      })()}
                       <div className="min-w-0 text-left">
                         <div className="font-bold text-xs text-gray-900 dark:text-white truncate">
                           {userAccountLabel || userName || 'Personal Account'}
@@ -3524,6 +3965,14 @@ export default function App() {
                     localStorage.removeItem('kevin_ai_selected_model');
                     localStorage.removeItem('kevin_ai_agent_permissions');
                     localStorage.removeItem('izi_ai_football_favorites_v2');
+                    clearAllGeminiApiKeys();
+                    setKeysPool({
+                      primary: '',
+                      backup1: '',
+                      backup2: '',
+                      backup3: '',
+                      backup4: '',
+                    });
                     cloudHydratedUidRef.current = null;
                     settingsHydratedUidRef.current = null;
                     resetCloudSyncCache();
@@ -3583,7 +4032,7 @@ export default function App() {
 
       {/* Chat Area */}
       <div className="relative flex-1 min-h-0 flex flex-col">
-      <main ref={chatContainerRef} className="flex-1 overflow-y-auto p-4 relative chat-scroll-area">
+      <main ref={chatContainerRef} className="flex-1 overflow-y-auto pt-14 px-4 pb-4 relative chat-scroll-area">
         {(messages.length === 0 || (messages.length === 1 && messages[0].sender === 'kevin' && messages[0].text.includes("Hello! I'm Izi AI"))) ? (
           currentSessionId === NEWS_CHANNEL_SESSION_ID ? (
             <div className="flex flex-col items-center justify-center min-h-[75%] text-center py-10 px-4">
@@ -4485,13 +4934,13 @@ export default function App() {
       </footer>
       {/* About Modal */}
       {showAbout && (
-        <div className="absolute inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowAbout(false)}>
+        <div className="absolute inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => closeModalStep('about')}>
           <div className="bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#313d45] shadow-2xl rounded-2xl p-6 w-full max-w-sm" onClick={(e) => e.stopPropagation()}>
             <h2 className="text-lg font-bold text-gray-900 dark:text-white mb-3">Ibyerekeye Izi AI</h2>
             <p className="text-gray-700 dark:text-[#d1d7db] leading-relaxed mb-6 text-sm">
               Izi AI ni umufasha wawe w'ubwenge buhangano (AI), yakozwe na <strong className="text-[#00FF88] font-bold">Uwumukiza Kevin</strong> wizera ko <strong className="text-amber-400 font-bold">UKORA GAKE BIKAGENDA CYANE</strong>.
             </p>
-            <button onClick={() => setShowAbout(false)} className="bg-[#00a884] hover:bg-[#075E54] text-white font-semibold py-2.5 px-4 rounded-xl w-full transition-colors shadow-md">Funga</button>
+            <button onClick={() => closeModalStep('about')} className="bg-[#00a884] hover:bg-[#075E54] text-white font-semibold py-2.5 px-4 rounded-xl w-full transition-colors shadow-md">Funga</button>
           </div>
         </div>
       )}
@@ -4499,7 +4948,7 @@ export default function App() {
       {/* Help & Support Modal */}
       <AnimatePresence>
         {showHelpModal && (
-          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowHelpModal(false)}>
+          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => closeModalStep('help')}>
             <motion.div 
               initial={{ scale: 0.9, opacity: 0 }} 
               animate={{ scale: 1, opacity: 1 }} 
@@ -4512,7 +4961,7 @@ export default function App() {
                   <Info size={18} className="text-cyan-500" />
                   <span>Ubufasha (Help & Support)</span>
                 </h3>
-                <button onClick={() => setShowHelpModal(false)} className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer">
+                <button onClick={() => closeModalStep('help')} className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer">
                   <X size={18} />
                 </button>
               </div>
@@ -4588,7 +5037,7 @@ export default function App() {
                 </a>
               </div>
 
-              <button onClick={() => setShowHelpModal(false)} className="mt-5 bg-[#00a884] hover:bg-[#075E54] text-white font-semibold py-2.5 px-4 rounded-xl w-full transition-colors shadow-md text-xs cursor-pointer">Funga</button>
+              <button onClick={() => closeModalStep('help')} className="mt-5 bg-[#00a884] hover:bg-[#075E54] text-white font-semibold py-2.5 px-4 rounded-xl w-full transition-colors shadow-md text-xs cursor-pointer">Funga</button>
             </motion.div>
           </div>
         )}
@@ -4626,15 +5075,123 @@ export default function App() {
                 <div className="absolute -bottom-24 -left-24 w-48 h-48 bg-[#00FF88]/15 rounded-full blur-3xl" />
               </div>
 
+              {/* Close button when adding/switching account while already signed in */}
+              {Boolean(authUid || userName) && (
+                <button
+                  type="button"
+                  onClick={() => closeModalStep('profileModal')}
+                  aria-label="Funga"
+                  className="absolute top-4 right-4 z-20 p-2 rounded-xl bg-black/40 hover:bg-black/65 text-gray-300 hover:text-white border border-white/10 transition-colors cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              )}
+
               {/* Header Branding (animated box removed cleanly per user preference) */}
-              <div className="text-center mb-6 pt-1 relative z-10">
+              <div className="text-center mb-5 pt-1 relative z-10">
                 <h3 className="font-extrabold text-2xl sm:text-3xl text-white tracking-tight">
-                  {authMode === 'login' ? 'Log in to Izi AI' : 'Create Your Account'}
+                  {switchingAccountTarget
+                    ? 'Switch Account'
+                    : authMode === 'login'
+                      ? 'Log in to Izi AI'
+                      : 'Create Your Account'}
                 </h3>
                 <p className="text-xs sm:text-sm text-cyan-200/80 mt-1">
                   Your intelligent Rwandan AI assistant • Fast & powerful
                 </p>
               </div>
+
+              {/* Saved Accounts Quick Switcher on this Device */}
+              {savedAccounts.length > 0 && (
+                <div className="mb-4 p-2.5 rounded-2xl bg-black/45 border border-white/15 relative z-10">
+                  <div className="flex items-center justify-between px-1 mb-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-200/90">
+                      Konti zibitswe ({savedAccounts.length})
+                    </span>
+                    {switchingAccountTarget && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSwitchingAccountTarget(null);
+                          setLoginPassword('');
+                          setLoginError('');
+                        }}
+                        className="text-[11px] font-semibold text-cyan-300 hover:text-white cursor-pointer"
+                      >
+                        Koresha indi konti
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-col gap-1.5 max-h-32 overflow-y-auto pr-0.5">
+                    {savedAccounts.map((acct) => {
+                      const isCurrent = Boolean(
+                        (authUid && acct.uid === authUid) ||
+                        (!authUid && userName && acct.identifier === userAccountLabel)
+                      );
+                      const isTarget = switchingAccountTarget?.uid === acct.uid;
+                      return (
+                        <div
+                          key={`modal-${acct.uid}-${acct.identifier}`}
+                          onClick={() => handleSwitchSavedAccount(acct)}
+                          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border transition-all cursor-pointer ${
+                            isTarget
+                              ? 'bg-[#00a884]/25 border-[#00FF88]/60'
+                              : isCurrent
+                                ? 'bg-white/10 border-cyan-400/40'
+                                : 'bg-black/35 border-white/10 hover:bg-white/10'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {acct.photoURL ? (
+                              <img
+                                src={acct.photoURL}
+                                alt={acct.displayName}
+                                className="w-7 h-7 rounded-full object-cover shrink-0 border border-white/20"
+                              />
+                            ) : (
+                              <div className="w-7 h-7 rounded-full bg-gradient-to-br from-[#075E54] to-[#00a884] text-white flex items-center justify-center text-xs font-bold shrink-0">
+                                {(acct.displayName || acct.identifier || 'U')[0].toUpperCase()}
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-white truncate">
+                                {acct.displayName || acct.identifier}
+                              </div>
+                              <div className="text-[10px] text-gray-300 truncate">
+                                {acct.identifier} • {acct.method === 'google' ? 'Google' : acct.method === 'phone' ? 'Phone' : 'Email'}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {isCurrent ? (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#00FF88]/20 text-[#00FF88]">
+                                Iri gukora
+                              </span>
+                            ) : (
+                              <>
+                                <span className="text-[10px] font-bold text-cyan-300">
+                                  Switch
+                                </span>
+                                <button
+                                  type="button"
+                                  title="Kura kuri iyi telefone"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleRemoveSavedAccount(acct.uid);
+                                  }}
+                                  className="p-1 rounded-lg text-gray-400 hover:text-red-400 hover:bg-red-500/15 transition-colors cursor-pointer"
+                                >
+                                  <X size={12} />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Tabs */}
               <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/50 border border-white/10 mb-5 relative z-10">
@@ -4651,7 +5208,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setAuthMode('register'); setLoginError(''); setCountryDropdownOpen(false); }}
+                  onClick={() => { setAuthMode('register'); setSwitchingAccountTarget(null); setLoginError(''); setCountryDropdownOpen(false); }}
                   className={`py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                     authMode === 'register'
                       ? 'bg-gradient-to-r from-[#075E54] to-[#00a884] text-white shadow-md'
@@ -4666,7 +5223,7 @@ export default function App() {
               <div className="mb-5 relative z-10">
                 <button
                   type="button"
-                  onClick={handleGoogleAuthLogin}
+                  onClick={() => handleGoogleAuthLogin()}
                   className="gsi-material-button w-full shadow-lg justify-center border border-white/15 hover:border-cyan-400/50 transition-colors"
                 >
                   <div className="gsi-material-button-state"></div>
@@ -4723,7 +5280,13 @@ export default function App() {
               </div>
 
               {/* Form Inputs (No autoFocus so mobile keyboard only opens on user tap) */}
-              <div className="space-y-3.5 relative z-10">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleEmailOrPhoneAuth();
+                }}
+                className="space-y-3.5 relative z-10"
+              >
                 {loginMethod === 'email' ? (
                   <div>
                     <label className="block text-xs font-bold text-gray-100 mb-1.5">
@@ -4732,14 +5295,11 @@ export default function App() {
                     <input
                       type="email"
                       inputMode="email"
-                      autoComplete="email"
+                      autoComplete="username"
                       value={loginEmail}
                       onChange={(e) => { setLoginEmail(e.target.value); setLoginError(''); }}
                       placeholder="name@example.com"
                       className="w-full bg-black/45 text-white placeholder-gray-400 px-3.5 py-2.5 rounded-xl border border-white/20 focus:border-[#00FF88] focus:ring-1 focus:ring-[#00FF88] focus:outline-none text-sm transition-all shadow-inner"
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') handleEmailOrPhoneAuth();
-                      }}
                     />
                   </div>
                 ) : (
@@ -4756,9 +5316,6 @@ export default function App() {
                         onChange={(e) => { setLoginPhoneNickname(e.target.value); setLoginError(''); }}
                         placeholder="Urugero: Kevin"
                         className="w-full bg-black/45 text-white placeholder-gray-400 px-3.5 py-2.5 rounded-xl border border-white/20 focus:border-[#00FF88] focus:ring-1 focus:ring-[#00FF88] focus:outline-none text-sm transition-all shadow-inner"
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') handleEmailOrPhoneAuth();
-                        }}
                       />
                     </div>
                     <div>
@@ -4823,9 +5380,6 @@ export default function App() {
                           onChange={(e) => { setLoginPhone(e.target.value); setLoginError(''); }}
                           placeholder="788 123 456"
                           className="flex-1 min-w-0 bg-black/45 text-white placeholder-gray-400 px-3.5 py-2.5 rounded-xl border border-white/20 focus:border-[#00FF88] focus:ring-1 focus:ring-[#00FF88] focus:outline-none text-sm transition-all shadow-inner"
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleEmailOrPhoneAuth();
-                          }}
                         />
                       </div>
                     </div>
@@ -4834,7 +5388,9 @@ export default function App() {
 
                 <div>
                   <label className="block text-xs font-bold text-gray-100 mb-1.5">
-                    Password:
+                    {switchingAccountTarget
+                      ? `Password ya ${switchingAccountTarget.displayName}:`
+                      : 'Password:'}
                   </label>
                   <div className="relative">
                     <input
@@ -4844,9 +5400,6 @@ export default function App() {
                       onChange={(e) => { setLoginPassword(e.target.value); setLoginError(''); }}
                       placeholder="••••••"
                       className="w-full bg-black/45 text-white placeholder-gray-400 px-3.5 py-2.5 pr-10 rounded-xl border border-white/20 focus:border-[#00FF88] focus:ring-1 focus:ring-[#00FF88] focus:outline-none text-sm transition-all shadow-inner"
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') handleEmailOrPhoneAuth();
-                      }}
                     />
                     <button
                       type="button"
@@ -4867,9 +5420,8 @@ export default function App() {
 
                 <div className="pt-1">
                   <button 
-                    type="button"
+                    type="submit"
                     disabled={isAuthSubmitting}
-                    onClick={handleEmailOrPhoneAuth}
                     className="w-full py-3.5 rounded-xl text-sm font-black shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer bg-gradient-to-r from-[#00a884] to-[#00FF88] text-black hover:opacity-95 hover:scale-[1.01] active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     {isAuthSubmitting ? (
@@ -4886,7 +5438,7 @@ export default function App() {
                     </span>
                   </button>
                 </div>
-              </div>
+              </form>
             </motion.div>
           </div>
         )}
@@ -4895,7 +5447,7 @@ export default function App() {
       {/* Custom Instructions Modal */}
       <AnimatePresence>
         {showCustomInstructionsModal && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => setShowCustomInstructionsModal(false)}>
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => closeModalStep('customInstructions')}>
             <motion.div 
               initial={{ scale: 0.9, opacity: 0 }} 
               animate={{ scale: 1, opacity: 1 }} 
@@ -4914,7 +5466,7 @@ export default function App() {
                   </div>
                 </div>
                 <button 
-                  onClick={() => setShowCustomInstructionsModal(false)}
+                  onClick={() => closeModalStep('customInstructions')}
                   className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
                 >
                   <X size={18} />
@@ -4937,7 +5489,7 @@ export default function App() {
 
                 <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100 dark:border-[#282828]">
                   <button 
-                    onClick={() => setShowCustomInstructionsModal(false)}
+                    onClick={() => closeModalStep('customInstructions')}
                     className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
                   >
                     Reka
@@ -4959,7 +5511,7 @@ export default function App() {
       {/* Custom Instruction News Modal */}
       <AnimatePresence>
         {showNewsInstructionsModal && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => setShowNewsInstructionsModal(false)}>
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => closeModalStep('newsInstructions')}>
             <motion.div
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
@@ -4979,7 +5531,7 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowNewsInstructionsModal(false)}
+                  onClick={() => closeModalStep('newsInstructions')}
                   className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
                 >
                   <X size={18} />
@@ -5006,7 +5558,7 @@ export default function App() {
                 <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100 dark:border-[#282828]">
                   <button
                     type="button"
-                    onClick={() => setShowNewsInstructionsModal(false)}
+                    onClick={() => closeModalStep('newsInstructions')}
                     className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
                   >
                     Reka
@@ -5029,7 +5581,7 @@ export default function App() {
       {/* Settings Hub Modal */}
       <AnimatePresence>
         {showSettingsModal && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => setShowSettingsModal(false)}>
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => closeModalStep('settings')}>
             <motion.div
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
@@ -5049,7 +5601,7 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowSettingsModal(false)}
+                  onClick={() => closeModalStep('settings')}
                   className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
                 >
                   <X size={18} />
@@ -5096,7 +5648,7 @@ export default function App() {
                 </div>
 
                 <div
-                  onClick={() => { setTempCustomInstructions(customInstructions); setShowSettingsModal(false); setShowCustomInstructionsModal(true); }}
+                  onClick={() => { setTempCustomInstructions(customInstructions); navigateModalStep('settings', 'customInstructions'); }}
                   className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#111b21] cursor-pointer transition-colors"
                 >
                   <div className="flex items-center gap-2.5">
@@ -5109,7 +5661,7 @@ export default function App() {
                 </div>
 
                 <div
-                  onClick={() => { setTempNewsCustomInstructions(newsCustomInstructions); setShowSettingsModal(false); setShowNewsInstructionsModal(true); }}
+                  onClick={() => { setTempNewsCustomInstructions(newsCustomInstructions); navigateModalStep('settings', 'newsInstructions'); }}
                   className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#111b21] cursor-pointer transition-colors"
                 >
                   <div className="flex items-center gap-2.5">
@@ -5122,12 +5674,12 @@ export default function App() {
                 </div>
 
                 <div
-                  onClick={() => { setKeysPool(getGeminiKeysPool()); setShowSettingsModal(false); setShowApiKeyModal(true); }}
+                  onClick={() => { setKeysPool(getGeminiKeysPool()); navigateModalStep('settings', 'apiKey'); }}
                   className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#111b21] cursor-pointer transition-colors"
                 >
                   <div className="flex items-center gap-2.5">
                     <Key size={16} className="text-amber-500" />
-                    <span>INJIZA KEVIN API KEYS</span>
+                    <span>IZI API Key</span>
                   </div>
                   <span className="text-[11px] font-medium text-gray-400 dark:text-gray-500">
                     {getGeminiApiKeysArray().length > 0 ? `${getGeminiApiKeysArray().length} Keys Active` : 'Default'}
@@ -5135,7 +5687,7 @@ export default function App() {
                 </div>
 
                 <div
-                  onClick={() => { setNativeAgentStatus(getNativeAgentStatus()); setShowSettingsModal(false); setShowAgentModal(true); }}
+                  onClick={() => { setNativeAgentStatus(getNativeAgentStatus()); navigateModalStep('settings', 'agent'); }}
                   className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#111b21] cursor-pointer transition-colors"
                 >
                   <div className="flex items-center gap-2.5">
@@ -5152,7 +5704,7 @@ export default function App() {
                 </div>
 
                 <div
-                  onClick={() => { setShowSettingsModal(false); setShowEmailModal(true); }}
+                  onClick={() => navigateModalStep('settings', 'email')}
                   className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#111b21] cursor-pointer transition-colors"
                 >
                   <div className="flex items-center gap-2.5">
@@ -5165,7 +5717,7 @@ export default function App() {
                 </div>
 
                 <div
-                  onClick={() => { setShowSettingsModal(false); setShowWhatsAppModal(true); }}
+                  onClick={() => navigateModalStep('settings', 'whatsapp')}
                   className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#111b21] cursor-pointer transition-colors"
                 >
                   <div className="flex items-center gap-2.5">
@@ -5180,7 +5732,7 @@ export default function App() {
                 </div>
 
                 <div
-                  onClick={() => { setShowSettingsModal(false); setShowAssistantOverlay(true); }}
+                  onClick={() => navigateModalStep('settings', 'assistantOverlay')}
                   className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#111b21] cursor-pointer transition-colors"
                 >
                   <div className="flex items-center gap-2.5">
@@ -5211,7 +5763,7 @@ export default function App() {
       {/* Kevin AI Key Settings Modal */}
       <AnimatePresence>
         {showApiKeyModal && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => setShowApiKeyModal(false)}>
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => closeModalStep('apiKey')}>
             <motion.div 
               initial={{ scale: 0.9, opacity: 0 }} 
               animate={{ scale: 1, opacity: 1 }} 
@@ -5225,138 +5777,67 @@ export default function App() {
                     <Key size={20} />
                   </div>
                   <div>
-                    <h3 className="font-bold text-base text-gray-900 dark:text-white">INJIZA KEVIN API KEYS</h3>
+                    <h3 className="font-bold text-base text-gray-900 dark:text-white">IZI API Key</h3>
                     <p className="text-xs text-gray-500 dark:text-[#8696a0]">aha niho ushyira API KEYS zawe niba uzifite.</p>
                   </div>
                 </div>
                 <button 
-                  onClick={() => setShowApiKeyModal(false)}
-                  className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+                  onClick={() => closeModalStep('apiKey')}
+                  className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
                 >
                   <X size={18} />
                 </button>
               </div>
 
               <div className="space-y-3.5 max-h-[70vh] overflow-y-auto pr-1">
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
-                    1. Primary API Key:
-                  </label>
-                  <div className="relative">
-                    <input 
-                      type={visibleApiKeys.primary ? 'text' : 'password'}
-                      value={keysPool.primary}
-                      onChange={(e) => setKeysPool(prev => ({ ...prev, primary: e.target.value }))}
-                      placeholder="Shyiramo Primary API Key hano..."
-                      className="w-full bg-gray-50 dark:bg-[#111b21] text-gray-900 dark:text-[#e9edef] pl-3.5 pr-10 py-2 rounded-xl border border-gray-300 dark:border-[#2f3b43] focus:border-[#00a884] focus:outline-none text-xs font-mono tracking-wider transition-all placeholder:font-sans placeholder:tracking-normal"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => toggleApiKeyVisibility('primary')}
-                      title={visibleApiKeys.primary ? 'Hisha API Key' : 'Reba API Key'}
-                      aria-label={visibleApiKeys.primary ? 'Hide Primary API Key' : 'Show Primary API Key'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition-colors cursor-pointer"
-                    >
-                      {visibleApiKeys.primary ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
+                {(
+                  [
+                    { field: 'primary', label: '1. Primary API Key:', placeholder: 'Shyiramo Primary API Key hano...', ariaLabel: 'Primary API Key' },
+                    { field: 'backup1', label: '2. Backup Key 1:', placeholder: 'Shyiramo Backup Key 1 hano...', ariaLabel: 'Backup Key 1' },
+                    { field: 'backup2', label: '3. Backup Key 2:', placeholder: 'Shyiramo Backup Key 2 hano...', ariaLabel: 'Backup Key 2' },
+                    { field: 'backup3', label: '4. Backup Key 3:', placeholder: 'Shyiramo Backup Key 3 hano...', ariaLabel: 'Backup Key 3' },
+                    { field: 'backup4', label: '5. Backup Key 4:', placeholder: 'Shyiramo Backup Key 4 hano...', ariaLabel: 'Backup Key 4' },
+                  ] as { field: keyof GeminiKeysPool; label: string; placeholder: string; ariaLabel: string }[]
+                ).map(({ field, label, placeholder, ariaLabel }) => (
+                  <div key={field}>
+                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+                      {label}
+                    </label>
+                    <div className="relative">
+                      <input
+                        ref={(el) => {
+                          apiKeyInputRefs.current[field] = el;
+                        }}
+                        type={visibleApiKeys[field] ? 'text' : 'password'}
+                        value={keysPool[field]}
+                        onChange={(e) => setKeysPool(prev => ({ ...prev, [field]: e.target.value }))}
+                        placeholder={placeholder}
+                        className="w-full bg-gray-50 dark:bg-[#111b21] text-gray-900 dark:text-[#e9edef] pl-3.5 pr-24 py-2 rounded-xl border border-gray-300 dark:border-[#2f3b43] focus:border-[#00a884] focus:outline-none text-xs font-mono tracking-wider transition-all placeholder:font-sans placeholder:tracking-normal"
+                      />
+                      <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => { void handlePasteApiKey(field); }}
+                          title="Paste API Key"
+                          aria-label={`Paste ${ariaLabel}`}
+                          className="px-2 py-1 rounded-lg bg-[#075E54]/10 dark:bg-[#00FF88]/15 hover:bg-[#075E54]/20 dark:hover:bg-[#00FF88]/25 text-[#075E54] dark:text-[#00FF88] text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                        >
+                          {pastedApiKeyField === field ? <Check size={12} /> : <ClipboardPaste size={12} />}
+                          <span>{pastedApiKeyField === field ? 'Pasted' : 'Paste'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleApiKeyVisibility(field)}
+                          title={visibleApiKeys[field] ? 'Hisha API Key' : 'Reba API Key'}
+                          aria-label={visibleApiKeys[field] ? `Hide ${ariaLabel}` : `Show ${ariaLabel}`}
+                          className="p-1 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition-colors cursor-pointer"
+                        >
+                          {visibleApiKeys[field] ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
-                    2. Backup Key 1:
-                  </label>
-                  <div className="relative">
-                    <input 
-                      type={visibleApiKeys.backup1 ? 'text' : 'password'}
-                      value={keysPool.backup1}
-                      onChange={(e) => setKeysPool(prev => ({ ...prev, backup1: e.target.value }))}
-                      placeholder="Shyiramo Backup Key 1 hano..."
-                      className="w-full bg-gray-50 dark:bg-[#111b21] text-gray-900 dark:text-[#e9edef] pl-3.5 pr-10 py-2 rounded-xl border border-gray-300 dark:border-[#2f3b43] focus:border-[#00a884] focus:outline-none text-xs font-mono tracking-wider transition-all placeholder:font-sans placeholder:tracking-normal"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => toggleApiKeyVisibility('backup1')}
-                      title={visibleApiKeys.backup1 ? 'Hisha API Key' : 'Reba API Key'}
-                      aria-label={visibleApiKeys.backup1 ? 'Hide Backup Key 1' : 'Show Backup Key 1'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition-colors cursor-pointer"
-                    >
-                      {visibleApiKeys.backup1 ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
-                    3. Backup Key 2:
-                  </label>
-                  <div className="relative">
-                    <input 
-                      type={visibleApiKeys.backup2 ? 'text' : 'password'}
-                      value={keysPool.backup2}
-                      onChange={(e) => setKeysPool(prev => ({ ...prev, backup2: e.target.value }))}
-                      placeholder="Shyiramo Backup Key 2 hano..."
-                      className="w-full bg-gray-50 dark:bg-[#111b21] text-gray-900 dark:text-[#e9edef] pl-3.5 pr-10 py-2 rounded-xl border border-gray-300 dark:border-[#2f3b43] focus:border-[#00a884] focus:outline-none text-xs font-mono tracking-wider transition-all placeholder:font-sans placeholder:tracking-normal"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => toggleApiKeyVisibility('backup2')}
-                      title={visibleApiKeys.backup2 ? 'Hisha API Key' : 'Reba API Key'}
-                      aria-label={visibleApiKeys.backup2 ? 'Hide Backup Key 2' : 'Show Backup Key 2'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition-colors cursor-pointer"
-                    >
-                      {visibleApiKeys.backup2 ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
-                    4. Backup Key 3:
-                  </label>
-                  <div className="relative">
-                    <input 
-                      type={visibleApiKeys.backup3 ? 'text' : 'password'}
-                      value={keysPool.backup3}
-                      onChange={(e) => setKeysPool(prev => ({ ...prev, backup3: e.target.value }))}
-                      placeholder="Shyiramo Backup Key 3 hano..."
-                      className="w-full bg-gray-50 dark:bg-[#111b21] text-gray-900 dark:text-[#e9edef] pl-3.5 pr-10 py-2 rounded-xl border border-gray-300 dark:border-[#2f3b43] focus:border-[#00a884] focus:outline-none text-xs font-mono tracking-wider transition-all placeholder:font-sans placeholder:tracking-normal"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => toggleApiKeyVisibility('backup3')}
-                      title={visibleApiKeys.backup3 ? 'Hisha API Key' : 'Reba API Key'}
-                      aria-label={visibleApiKeys.backup3 ? 'Hide Backup Key 3' : 'Show Backup Key 3'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition-colors cursor-pointer"
-                    >
-                      {visibleApiKeys.backup3 ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
-                    5. Backup Key 4:
-                  </label>
-                  <div className="relative">
-                    <input 
-                      type={visibleApiKeys.backup4 ? 'text' : 'password'}
-                      value={keysPool.backup4}
-                      onChange={(e) => setKeysPool(prev => ({ ...prev, backup4: e.target.value }))}
-                      placeholder="Shyiramo Backup Key 4 hano..."
-                      className="w-full bg-gray-50 dark:bg-[#111b21] text-gray-900 dark:text-[#e9edef] pl-3.5 pr-10 py-2 rounded-xl border border-gray-300 dark:border-[#2f3b43] focus:border-[#00a884] focus:outline-none text-xs font-mono tracking-wider transition-all placeholder:font-sans placeholder:tracking-normal"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => toggleApiKeyVisibility('backup4')}
-                      title={visibleApiKeys.backup4 ? 'Hisha API Key' : 'Reba API Key'}
-                      aria-label={visibleApiKeys.backup4 ? 'Hide Backup Key 4' : 'Show Backup Key 4'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition-colors cursor-pointer"
-                    >
-                      {visibleApiKeys.backup4 ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
-                  </div>
-                </div>
+                ))}
 
                 <p className="text-[11px] text-gray-500 dark:text-[#8696a0] flex items-center justify-between">
                   <span>Keys zibikwa muri localStorage yawe gusa.</span>
@@ -5383,8 +5864,8 @@ export default function App() {
 
                 <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100 dark:border-[#282828]">
                   <button 
-                    onClick={() => setShowApiKeyModal(false)}
-                    className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+                    onClick={() => closeModalStep('apiKey')}
+                    className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
                   >
                     Reka
                   </button>
@@ -5405,7 +5886,7 @@ export default function App() {
       {/* Full Agent Permissions, WhatsApp Auto-Reply & Outbox Modal */}
       <AnimatePresence>
         {showAgentModal && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => setShowAgentModal(false)}>
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => closeModalStep('agent')}>
             <motion.div
               initial={{ scale: 0.92, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
@@ -5424,7 +5905,7 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowAgentModal(false)}
+                  onClick={() => closeModalStep('agent')}
                   className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
                 >
                   <X size={18} />
@@ -5444,10 +5925,7 @@ export default function App() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowAgentModal(false);
-                      setShowAssistantOverlay(true);
-                    }}
+                    onClick={() => navigateModalStep('agent', 'assistantOverlay')}
                     className="shrink-0 px-3 py-1.5 rounded-lg bg-[#075E54] hover:bg-[#128C7E] dark:bg-[#00a884] text-white text-xs font-bold cursor-pointer shadow-xs"
                   >
                     ✨ Gerageza Overlay
@@ -6037,7 +6515,7 @@ export default function App() {
               <div className="pt-3 mt-3 border-t border-gray-100 dark:border-[#282828] flex justify-end shrink-0">
                 <button
                   type="button"
-                  onClick={() => setShowAgentModal(false)}
+                  onClick={() => closeModalStep('agent')}
                   className="px-5 py-2 rounded-xl text-xs font-bold bg-[#00a884] hover:bg-[#075E54] text-white shadow-sm cursor-pointer"
                 >
                   Funga
@@ -6101,28 +6579,29 @@ export default function App() {
 
       <EmailReplyModal
         isOpen={showEmailModal}
-        onClose={() => setShowEmailModal(false)}
+        onClose={() => closeModalStep('email')}
         selectedModel={selectedModel}
         onToast={showToastMessage}
       />
 
       <WhatsAppReplyModal
         isOpen={showWhatsAppModal}
-        onClose={() => setShowWhatsAppModal(false)}
+        onClose={() => closeModalStep('whatsapp')}
         selectedModel={selectedModel}
         onToast={showToastMessage}
       />
 
       <LiveScoreModal
         isOpen={showLiveScoreModal}
-        onClose={() => setShowLiveScoreModal(false)}
+        onClose={() => closeModalStep('liveScore')}
       />
 
       <AssistantOverlay
         isOpen={showAssistantOverlay}
         selectedModel={selectedModel}
-        onClose={() => setShowAssistantOverlay(false)}
+        onClose={() => closeModalStep('assistantOverlay')}
         onExpandToFullApp={(prompt, reply, action) => {
+          modalReturnStackRef.current = [];
           setShowAssistantOverlay(false);
           if (prompt && reply) {
             const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });

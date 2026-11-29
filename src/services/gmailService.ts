@@ -267,7 +267,10 @@ const generateOAuthNonce = (): string => {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
 };
 
-const signInWithGoogleForGmailNativeApk = async (bridge: any): Promise<{
+const signInWithGoogleForGmailNativeApk = async (
+  bridge: any,
+  loginHint?: string
+): Promise<{
   user: GmailUser;
   accessToken: string;
 }> => {
@@ -284,10 +287,13 @@ const signInWithGoogleForGmailNativeApk = async (bridge: any): Promise<{
     redirect_uri: redirectPrefix,
     response_type: 'token',
     scope: ['openid', 'email', 'profile', ...GMAIL_SCOPES].join(' '),
-    prompt: 'consent select_account',
+    prompt: loginHint ? 'select_account' : 'consent select_account',
     include_granted_scopes: 'true',
     state: expectedState,
   });
+  if (loginHint && loginHint.trim()) {
+    params.set('login_hint', loginHint.trim());
+  }
   const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
 
   const authDetail = await new Promise<{ accessToken: string }>((resolve, reject) => {
@@ -341,7 +347,7 @@ const signInWithGoogleForGmailNativeApk = async (bridge: any): Promise<{
   return { user: profileUser, accessToken: cachedAccessToken };
 };
 
-export const signInWithGoogleForGmail = async (): Promise<{
+export const signInWithGoogleForGmail = async (loginHint?: string): Promise<{
   user: GmailUser;
   accessToken: string;
 }> => {
@@ -354,12 +360,25 @@ export const signInWithGoogleForGmail = async (): Promise<{
       isSigningIn = true;
       const bridge = typeof window !== 'undefined' ? (window as any).KevinAgentBridge : null;
       if (isCapacitorApkRuntime() && typeof bridge?.startGmailAuth === 'function') {
-        return await signInWithGoogleForGmailNativeApk(bridge);
+        return await signInWithGoogleForGmailNativeApk(bridge, loginHint);
+      }
+
+      let activeProvider = provider;
+      if (loginHint && loginHint.trim()) {
+        activeProvider = new GoogleAuthProvider();
+        for (const scope of GMAIL_SCOPES) {
+          activeProvider.addScope(scope);
+        }
+        activeProvider.setCustomParameters({
+          prompt: 'select_account',
+          include_granted_scopes: 'true',
+          login_hint: loginHint.trim(),
+        });
       }
 
       const result = await signInWithPopup(
         auth,
-        provider,
+        activeProvider,
         SafePopupRedirectResolver as unknown as PopupRedirectResolver
       );
       const credential = GoogleAuthProvider.credentialFromResult(result);

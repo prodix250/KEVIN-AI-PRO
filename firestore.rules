@@ -236,6 +236,27 @@ service cloud.firestore {
              data.updatedAt is timestamp;
     }
 
+    function isValidUserApiKeys(data, userId) {
+      return data.keys().hasAll(['userId', 'primary', 'backup1', 'backup2', 'backup3', 'backup4', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['userId', 'primary', 'backup1', 'backup2', 'backup3', 'backup4', 'createdAt', 'updatedAt']) &&
+             data.userId is string &&
+             isValidId(data.userId) &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.primary is string &&
+             data.primary.size() <= 256 &&
+             data.backup1 is string &&
+             data.backup1.size() <= 256 &&
+             data.backup2 is string &&
+             data.backup2.size() <= 256 &&
+             data.backup3 is string &&
+             data.backup3.size() <= 256 &&
+             data.backup4 is string &&
+             data.backup4.size() <= 256 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
     // --- Collection: /users/{userId} (Public-safe account profile) ---
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
@@ -325,6 +346,37 @@ service cloud.firestore {
           'whatsappReplyStyle',
           'favoriteMatches',
           'favoriteTeams',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // --- Collection: /userApiKeys/{userId} (Per-User Isolated API Keys Pool) ---
+    match /userApiKeys/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserApiKeys(incoming(), userId) &&
+        isOwner(userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserApiKeys(incoming(), userId) &&
+        isOwner(userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'primary',
+          'backup1',
+          'backup2',
+          'backup3',
+          'backup4',
           'updatedAt'
         ]);
 

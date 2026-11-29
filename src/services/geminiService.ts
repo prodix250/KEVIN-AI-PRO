@@ -2158,6 +2158,30 @@ export function setUserCustomApiKey(key: string): void {
   }
 }
 
+export function clearAllGeminiApiKeys(): void {
+  if (typeof window === 'undefined') return;
+  const keysToRemove = [
+    KEYS_POOL_STORAGE_KEY,
+    KEYS_ARRAY_STORAGE_KEY,
+    'kevin_ai_key',
+    'gemini_api_key',
+    'apiKey',
+    'kevin_ai_key_backup1',
+    'kevin_ai_key_backup2',
+    'kevin_ai_key_backup3',
+    'kevin_ai_key_backup4',
+  ];
+  for (const k of keysToRemove) {
+    safeStorageRemove(k);
+  }
+  try {
+    const bridge = (window as any).KevinAgentBridge;
+    bridge?.setAgentApiKeys?.('[]');
+  } catch {
+    // Ignore bridge unavailability on web
+  }
+}
+
 export function isKevinPhotoRequest(text: string): boolean {
   if (!text) return false;
   const lower = text.trim().toLowerCase();
@@ -4291,7 +4315,7 @@ export async function sendMessageToGemini(
             throw retryErr;
           }
         } else {
-          throw new Error('APK_NO_API_KEY: Nta Gemini API Key irabikwa muri porogaramu. Nyamuneka jya muri Settings > INJIZA KEVIN API KEYS ushyiremo API Key yawe.');
+          throw new Error('APK_NO_API_KEY: Nta IZI API Key irabikwa muri porogaramu. Nyamuneka jya muri Settings > IZI API Key ushyiremo API Key yawe.');
         }
       }
     }

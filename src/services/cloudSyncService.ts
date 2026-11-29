@@ -13,7 +13,7 @@ import {
 } from 'firebase/firestore';
 import { updateProfile } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType } from './firebaseClient';
-import type { AgentPermissions, GroundingSource } from './geminiService';
+import type { AgentPermissions, GeminiKeysPool, GroundingSource } from './geminiService';
 import type { FavoritesState } from './footballNotificationService';
 
 export type SelectedModelId = 'Kevin pro' | 'Prodix pro' | 'Kevin 1.3 Lite';
@@ -107,6 +107,8 @@ export function normalizeCloudSettings(input: Partial<UserCloudSettings>): UserC
 let activeCacheUid: string | null = null;
 let knownSettingsDocUid: string | null = null;
 let lastSyncedSettingsSig: string | null = null;
+let knownApiKeysDocUid: string | null = null;
+let lastSyncedApiKeysSig: string | null = null;
 const syncedChatSignatures = new Map<string, string>();
 const syncedMessageSignatures = new Map<string, string>();
 
@@ -114,6 +116,8 @@ export function resetCloudSyncCache(): void {
   activeCacheUid = null;
   knownSettingsDocUid = null;
   lastSyncedSettingsSig = null;
+  knownApiKeysDocUid = null;
+  lastSyncedApiKeysSig = null;
   syncedChatSignatures.clear();
   syncedMessageSignatures.clear();
 }
@@ -242,6 +246,94 @@ export async function updateCloudUserDisplayName(uid: string, displayName: strin
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export function normalizeCloudApiKeysPool(pool: Partial<GeminiKeysPool>): GeminiKeysPool {
+  return {
+    primary: String(pool.primary || '').trim().slice(0, 256),
+    backup1: String(pool.backup1 || '').trim().slice(0, 256),
+    backup2: String(pool.backup2 || '').trim().slice(0, 256),
+    backup3: String(pool.backup3 || '').trim().slice(0, 256),
+    backup4: String(pool.backup4 || '').trim().slice(0, 256),
+  };
+}
+
+export async function fetchUserApiKeysFromCloud(uid: string): Promise<GeminiKeysPool | null> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return null;
+  ensureCacheForUid(uid);
+
+  const path = `userApiKeys/${uid}`;
+  let snap;
+  try {
+    snap = await getDoc(doc(db, 'userApiKeys', uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!snap.exists()) {
+    knownApiKeysDocUid = null;
+    lastSyncedApiKeysSig = null;
+    return null;
+  }
+
+  const normalized = normalizeCloudApiKeysPool(snap.data() as Partial<GeminiKeysPool>);
+  knownApiKeysDocUid = uid;
+  lastSyncedApiKeysSig = JSON.stringify(normalized);
+  return normalized;
+}
+
+export async function saveUserApiKeysToCloud(
+  uid: string,
+  pool: Partial<GeminiKeysPool>
+): Promise<void> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return;
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  ensureCacheForUid(uid);
+
+  const normalized = normalizeCloudApiKeysPool(pool);
+  const nextSig = JSON.stringify(normalized);
+  if (lastSyncedApiKeysSig === nextSig && knownApiKeysDocUid === uid) {
+    return;
+  }
+
+  const ref = doc(db, 'userApiKeys', uid);
+  const path = `userApiKeys/${uid}`;
+
+  if (knownApiKeysDocUid !== uid) {
+    try {
+      const existingSnap = await getDoc(ref);
+      if (existingSnap.exists()) {
+        knownApiKeysDocUid = uid;
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  }
+
+  if (knownApiKeysDocUid === uid) {
+    try {
+      await updateDoc(ref, {
+        ...normalized,
+        updatedAt: serverTimestamp(),
+      });
+      lastSyncedApiKeysSig = nextSig;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  } else {
+    try {
+      await setDoc(ref, {
+        userId: uid,
+        ...normalized,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      knownApiKeysDocUid = uid;
+      lastSyncedApiKeysSig = nextSig;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
   }
 }
 

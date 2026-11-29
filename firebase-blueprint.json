@@ -351,6 +351,56 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserApiKeys": {
+      "title": "UserApiKeys",
+      "description": "Per-user isolated Gemini API key pool stored strictly for the owning authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "primary": {
+          "type": "string",
+          "description": "Primary Gemini API key.",
+          "maxLength": 256
+        },
+        "backup1": {
+          "type": "string",
+          "description": "Backup Gemini API key 1.",
+          "maxLength": 256
+        },
+        "backup2": {
+          "type": "string",
+          "description": "Backup Gemini API key 2.",
+          "maxLength": 256
+        },
+        "backup3": {
+          "type": "string",
+          "description": "Backup Gemini API key 3.",
+          "maxLength": 256
+        },
+        "backup4": {
+          "type": "string",
+          "description": "Backup Gemini API key 4.",
+          "maxLength": 256
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when API keys doc was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when API keys doc was last updated."
+        }
+      },
+      "required": ["userId", "primary", "backup1", "backup2", "backup3", "backup4", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -365,6 +415,10 @@
     "/userSettings/{userId}": {
       "schema": { "$ref": "#/entities/UserSettings" },
       "description": "Per-user synced application preferences and settings document accessible strictly by the owning user."
+    },
+    "/userApiKeys/{userId}": {
+      "schema": { "$ref": "#/entities/UserApiKeys" },
+      "description": "Per-user isolated Gemini API keys pool accessible strictly by the owning authenticated user."
     },
     "/chats/{chatId}": {
       "schema": { "$ref": "#/entities/ChatSession" },
