@@ -5,6 +5,7 @@ import {
   GoogleAuthProvider,
   onAuthStateChanged,
   PopupRedirectResolver,
+  signInWithCredential,
   signInWithPopup,
   User,
 } from 'firebase/auth';
@@ -342,9 +343,24 @@ const signInWithGoogleForGmailNativeApk = async (
 
   const tokenEmail = await verifyGmailScopes(authDetail.accessToken);
   const profileUser = await fetchGoogleProfileForToken(authDetail.accessToken, tokenEmail);
+  let resolvedUser: GmailUser = profileUser;
+  try {
+    const firebaseCred = GoogleAuthProvider.credential(null, authDetail.accessToken);
+    const credResult = await signInWithCredential(auth, firebaseCred);
+    if (credResult?.user) {
+      resolvedUser = {
+        uid: credResult.user.uid,
+        email: credResult.user.email || profileUser.email,
+        displayName: credResult.user.displayName || profileUser.displayName,
+        photoURL: credResult.user.photoURL || profileUser.photoURL || null,
+      };
+    }
+  } catch (credErr) {
+    console.warn('APK Google Firebase credential sign-in warning:', credErr);
+  }
   cachedAccessToken = authDetail.accessToken;
-  cachedNativeUser = profileUser;
-  return { user: profileUser, accessToken: cachedAccessToken };
+  cachedNativeUser = resolvedUser;
+  return { user: resolvedUser, accessToken: cachedAccessToken };
 };
 
 export const signInWithGoogleForGmail = async (loginHint?: string): Promise<{

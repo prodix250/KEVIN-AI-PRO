@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect, useRef } from 'react';
-import { Send, Mic, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy } from 'lucide-react';
+import { Send, Mic, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { App as CapApp } from '@capacitor/app';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
@@ -62,9 +62,12 @@ import {
   createDatabaseAccount,
   ensureGoogleUserInDatabase,
   getSavedDeviceAccounts,
+  isValidUsernameFormat,
   loginWithDatabaseAccount,
+  normalizeUsernameKey,
   removeSavedDeviceAccount,
   SavedDeviceAccount,
+  sendDatabasePasswordReset,
   signOutFirebaseAuth,
   upsertSavedDeviceAccount,
 } from './services/firebaseClient';
@@ -599,6 +602,7 @@ export default function App() {
   const [showProfileModal, setShowProfileModal] = useState<boolean>(() => !localStorage.getItem('kevin_user_name') && !localStorage.getItem('kevin_ai_user_name'));
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [loginMethod, setLoginMethod] = useState<'email' | 'phone'>('email');
+  const [loginUsername, setLoginUsername] = useState('');
   const [loginEmail, setLoginEmail] = useState('');
   const [loginCountryCode, setLoginCountryCode] = useState('+250');
   const [countryDropdownOpen, setCountryDropdownOpen] = useState(false);
@@ -607,6 +611,7 @@ export default function App() {
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
+  const [loginSuccessMsg, setLoginSuccessMsg] = useState('');
   const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
   const [savedAccounts, setSavedAccounts] = useState<SavedDeviceAccount[]>(() => getSavedDeviceAccounts());
   const [switchingAccountTarget, setSwitchingAccountTarget] = useState<SavedDeviceAccount | null>(null);
@@ -614,21 +619,90 @@ export default function App() {
   const selectedCountry =
     COUNTRY_CODES.find((c) => c.code === loginCountryCode) || COUNTRY_CODES[0];
 
+  const handleForgotPassword = async () => {
+    if (isAuthSubmitting) return;
+    setLoginError('');
+    setLoginSuccessMsg('');
+    const targetInput = loginEmail.trim();
+    if (!targetInput) {
+      setLoginError('Banza wandike Email cyangwa Username yawe hejuru kugira ngo twohereze link yo guhindura Password.');
+      return;
+    }
+    setIsAuthSubmitting(true);
+    try {
+      const { sentTo } = await sendDatabasePasswordReset(targetInput);
+      setLoginSuccessMsg(`✅ Link yo guhindura Password yoherejwe kuri ${sentTo}. Reba muri Inbox cyangwa Spam!`);
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code === 'izi/account-not-in-database' || code === 'auth/user-not-found') {
+        setLoginError('Nta konti ihuye n’iyo Email cyangwa Username yabonetse.');
+      } else if (code === 'izi/phone-password-reset-unsupported') {
+        setLoginError('Konti ya telefone ntishobora koherezwa reset link kuri email.');
+      } else if (code === 'auth/invalid-email') {
+        setLoginError('Shyiramo Email cyangwa Username yemewe.');
+      } else {
+        setLoginError('Kohereza link yo guhindura Password byanze. Ongera ugerageze.');
+      }
+    } finally {
+      setIsAuthSubmitting(false);
+    }
+  };
+
   const handleEmailOrPhoneAuth = async () => {
     if (isAuthSubmitting) return;
     setLoginError('');
+    setLoginSuccessMsg('');
     setCountryDropdownOpen(false);
     let identifier = '';
     let displayName = '';
+    let cleanUsername: string | undefined;
 
-    if (loginMethod === 'email') {
-      const cleanEmail = loginEmail.trim().toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-        setLoginError('Shyiramo email yuzuye kandi yemewe (urugero: izina@gmail.com).');
+    if (authMode === 'register') {
+      const normalizedUser = normalizeUsernameKey(loginUsername);
+      if (!normalizedUser) {
+        setLoginError('Shyiramo Username yawe (urugero: kevin_250).');
         return;
       }
-      identifier = cleanEmail;
-      displayName = cleanEmail.split('@')[0] || cleanEmail;
+      if (!isValidUsernameFormat(normalizedUser)) {
+        setLoginError('Username igomba kugira inyuguti 3–32 (a-z, 0-9, _ cyangwa -) nta mwanya urimo.');
+        return;
+      }
+      cleanUsername = normalizedUser;
+    }
+
+    if (loginMethod === 'email') {
+      if (authMode === 'register') {
+        const cleanEmail = loginEmail.trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+          setLoginError('Shyiramo email yuzuye kandi yemewe (urugero: izina@gmail.com).');
+          return;
+        }
+        identifier = cleanEmail;
+        displayName = cleanUsername || cleanEmail.split('@')[0] || cleanEmail;
+      } else {
+        const rawInput = loginEmail.trim();
+        if (!rawInput) {
+          setLoginError('Shyiramo Email cyangwa Username yawe.');
+          return;
+        }
+        if (rawInput.includes('@')) {
+          const cleanEmail = rawInput.toLowerCase();
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+            setLoginError('Shyiramo email yuzuye kandi yemewe (urugero: izina@gmail.com).');
+            return;
+          }
+          identifier = cleanEmail;
+          displayName = cleanEmail.split('@')[0] || cleanEmail;
+        } else {
+          const cleanLoginUser = normalizeUsernameKey(rawInput);
+          if (!isValidUsernameFormat(cleanLoginUser)) {
+            setLoginError('Username igomba kugira inyuguti 3–32 (a-z, 0-9, _ cyangwa -).');
+            return;
+          }
+          identifier = cleanLoginUser;
+          displayName = cleanLoginUser;
+        }
+      }
     } else {
       const digitsOnly = loginPhone.replace(/\D/g, '');
       const stripped = digitsOnly.replace(/^0+/, '');
@@ -638,15 +712,11 @@ export default function App() {
       }
       identifier = normalizePhoneWithCountryCode(loginCountryCode, loginPhone);
       const cleanNick = loginPhoneNickname.trim().slice(0, 100);
-      if (authMode === 'register' && !cleanNick) {
-        setLoginError('Shyiramo izina ryawe (Nickname) kugira ngo ritaba nimero ya telefone.');
-        return;
-      }
       if (cleanNick && /^\+?[0-9\s-]{6,}$/.test(cleanNick)) {
-        setLoginError('Nickname igomba kuba izina (urugero: Kevin), atari nimero ya telefone.');
+        setLoginError('Username/Izina rigomba kuba amagambo, atari nimero ya telefone.');
         return;
       }
-      displayName = cleanNick;
+      displayName = cleanNick || cleanUsername || '';
     }
 
     if (loginPassword.length < 6) {
@@ -661,14 +731,15 @@ export default function App() {
           ? await createDatabaseAccount({
               method: loginMethod,
               identifier,
-              displayName,
+              displayName: displayName || cleanUsername || 'Umukoresha',
               password: loginPassword,
+              username: cleanUsername,
             })
           : await loginWithDatabaseAccount({
               method: loginMethod,
               identifier,
               password: loginPassword,
-              preferredDisplayName: loginMethod === 'phone' ? displayName : undefined,
+              preferredDisplayName: loginMethod === 'phone' && displayName ? displayName : undefined,
             });
 
       localStorage.setItem('kevin_user_name', accountResult.displayName);
@@ -686,9 +757,11 @@ export default function App() {
       setUserAccountLabel(accountResult.identifier);
       setTempUserName(accountResult.displayName);
       setSwitchingAccountTarget(null);
+      setLoginUsername('');
       setLoginPassword('');
       setLoginPhoneNickname('');
       setLoginError('');
+      setLoginSuccessMsg('');
       setCountryDropdownOpen(false);
       modalReturnStackRef.current = [];
       setShowProfileModal(false);
@@ -696,21 +769,25 @@ export default function App() {
     } catch (err: any) {
       const code = String(err?.code || '');
       const msg = String(err?.message || '');
-      if (code === 'auth/email-already-in-use') {
+      if (code === 'izi/username-already-exists') {
+        setLoginError('Iyi Username isanzwe ikoreshwa n’undi muntu! Hitamo indi itandukanye.');
+      } else if (code === 'izi/invalid-username') {
+        setLoginError('Username igomba kugira inyuguti 3–32 (a-z, 0-9, _ cyangwa -) nta mwanya urimo.');
+      } else if (code === 'auth/email-already-in-use') {
         setLoginError('Iyi konti isanzwe iri muri database! Kanda "Log In" kugira ngo winjire.');
       } else if (code === 'auth/user-not-found' || code === 'izi/account-not-in-database') {
-        setLoginError('Nta konti ufite muri database! Banza ukande "Create Account" ufungure konti yawe.');
+        setLoginError('Nta konti ufite muri database! Banza ukande "Sign Up" ufungure konti yawe.');
       } else if (code === 'auth/wrong-password') {
         setLoginError('Ijambo ry’ibanga (Password) si ryo. Ongera ugerageze.');
       } else if (code === 'auth/invalid-credential') {
         setLoginError(
-          'Nta konti ufite muri database cyangwa Password si yo. Niba utarakora konti, banza ukande "Create Account".'
+          'Nta konti ufite muri database cyangwa Password si yo. Niba utarakora konti, banza ukande "Sign Up".'
         );
       } else if (code === 'auth/weak-password') {
         setLoginError('Ijambo ry’ibanga rigomba kugira nibura inyuguti 6.');
       } else if (code === 'auth/operation-not-allowed') {
         setLoginError(
-          'Kwinjira na Email/Phone birasaba kubyemerera muri Firebase Console (Authentication → Sign-in method → Email/Password). Koresha "Sign in with Google" cyangwa ubyemereze.'
+          'Kwinjira na Email/Phone birasaba kubyemerera muri Firebase Console (Authentication → Sign-in method → Email/Password). Koresha "Google" cyangwa ubyemereze.'
         );
       } else if (code === 'auth/too-many-requests') {
         setLoginError('Wagerageje kenshi cyane. Tegereza akanya gato wongere ugerageze.');
@@ -721,7 +798,7 @@ export default function App() {
       } else {
         setLoginError(
           authMode === 'login'
-            ? 'Nta konti ibonetse muri database. Banza ukande "Create Account" uyifungure.'
+            ? 'Nta konti ibonetse muri database. Banza ukande "Sign Up" uyifungure.'
             : 'Gufungura konti muri database byanze. Ongera ugerageze.'
         );
       }
@@ -855,11 +932,13 @@ export default function App() {
     setShowAccountPopover(false);
     setSwitchingAccountTarget(null);
     setAuthMode('login');
+    setLoginUsername('');
     setLoginEmail('');
     setLoginPhone('');
     setLoginPhoneNickname('');
     setLoginPassword('');
     setLoginError('');
+    setLoginSuccessMsg('');
     setCountryDropdownOpen(false);
     navigateModalStep(cameFromDrawer ? 'drawer' : null, 'profileModal');
   };
@@ -3414,8 +3493,12 @@ export default function App() {
               {/* Header */}
               <div className="flex items-center justify-between pb-3 mb-2 border-b border-gray-200 dark:border-[#282828]">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#075E54] to-[#128C7E] flex items-center justify-center font-bold text-lg text-white shadow-md">
-                    I
+                  <div className="w-10 h-10 rounded-full overflow-hidden bg-black flex items-center justify-center shadow-md ring-2 ring-[#075E54]/30 dark:ring-[#00FF88]/30 shrink-0">
+                    <img
+                      src="/assets/aistudio/profile_izi_head.png"
+                      alt="Izi AI"
+                      className="w-full h-full object-cover"
+                    />
                   </div>
                   <div>
                     <h1 className="font-semibold text-base flex items-center leading-tight">
@@ -4055,10 +4138,14 @@ export default function App() {
             </div>
           ) : (
           <div className="flex flex-col items-center justify-center min-h-[80%] text-center py-10 px-4">
-            <div className="mb-6 animate-float">
-              <div className="relative w-32 h-32 flex items-center justify-center shadow-xl shadow-emerald-500/20 ring-4 ring-emerald-500/20 rounded-full p-4 bg-emerald-500/10 backdrop-blur-sm">
-                <span className="text-6xl">😊</span>
-                <span className="text-5xl absolute -top-1 -right-2 animate-wave">👋</span>
+            <div className="mb-6 animate-float relative flex items-center justify-center">
+              <div className="absolute -inset-1.5 rounded-full bg-emerald-500/20 blur-md animate-pulse pointer-events-none" />
+              <div className="relative w-32 h-32 flex items-center justify-center shadow-xl shadow-emerald-500/25 ring-4 ring-emerald-500/30 rounded-full overflow-hidden bg-emerald-500/10 backdrop-blur-sm">
+                <img
+                  src="/assets/aistudio/jesus_10245fcc.png"
+                  alt="Izi AI Welcome"
+                  className="w-full h-full object-cover object-top"
+                />
               </div>
             </div>
             <motion.div
@@ -5049,29 +5136,27 @@ export default function App() {
           <div 
             className="fixed inset-0 z-50 flex items-center justify-center p-4 select-none bg-[#04090d] overflow-y-auto"
           >
-            {/* Ambient spectral glow effect */}
-            <div className="absolute inset-0 bg-radial from-cyan-500/10 via-transparent to-black/80 pointer-events-none" />
+            {/* Ambient emerald glow backdrop */}
+            <div className="absolute inset-0 bg-radial from-[#00a884]/15 via-transparent to-black/85 pointer-events-none" />
 
             <motion.div 
               initial={{ scale: 0.92, opacity: 0, y: 15 }} 
               animate={{ scale: 1, opacity: 1, y: 0 }} 
               exit={{ scale: 0.92, opacity: 0, y: 15 }} 
               transition={{ type: 'spring', damping: 25, stiffness: 260 }}
-              className="bg-[#071017]/60 backdrop-blur-xs border border-cyan-500/35 shadow-[0_0_60px_rgba(0,168,132,0.22)] rounded-3xl p-6 sm:p-8 w-full max-w-md relative text-white" 
+              className="bg-[#061116]/75 backdrop-blur-xs border border-[#00FF88]/30 shadow-[0_0_60px_rgba(0,168,132,0.25)] rounded-[30px] w-full max-w-md relative text-white overflow-hidden" 
               onClick={(e) => e.stopPropagation()}
             >
-              {/* Transparent login card background image behind UI & Sign in with Google */}
-              <div className="absolute inset-0 rounded-3xl overflow-hidden pointer-events-none">
+              {/* Existing Login Background Image */}
+              <div className="absolute inset-0 rounded-[30px] overflow-hidden pointer-events-none">
                 <img
                   src={loginBgImg}
                   alt=""
                   aria-hidden="true"
-                  className="absolute inset-0 w-full h-full object-cover object-center opacity-45 select-none"
+                  className="absolute inset-0 w-full h-full object-cover object-center opacity-50 select-none"
                 />
-                <div className="absolute inset-0 bg-gradient-to-b from-[#050c12]/35 via-[#050c12]/30 to-[#050c12]/65" />
-
-                {/* Decorative background glow inside the card */}
-                <div className="absolute -top-24 -right-24 w-48 h-48 bg-cyan-500/20 rounded-full blur-3xl" />
+                <div className="absolute inset-0 bg-gradient-to-b from-[#04110e]/45 via-[#051210]/35 to-[#040b0a]/80" />
+                <div className="absolute -top-24 -right-24 w-48 h-48 bg-[#00a884]/25 rounded-full blur-3xl" />
                 <div className="absolute -bottom-24 -left-24 w-48 h-48 bg-[#00FF88]/15 rounded-full blur-3xl" />
               </div>
 
@@ -5081,364 +5166,305 @@ export default function App() {
                   type="button"
                   onClick={() => closeModalStep('profileModal')}
                   aria-label="Funga"
-                  className="absolute top-4 right-4 z-20 p-2 rounded-xl bg-black/40 hover:bg-black/65 text-gray-300 hover:text-white border border-white/10 transition-colors cursor-pointer"
+                  className="absolute top-4 right-4 z-20 p-2 rounded-full bg-black/45 hover:bg-black/70 text-gray-200 hover:text-white border border-white/15 transition-colors cursor-pointer"
                 >
                   <X size={16} />
                 </button>
               )}
 
-              {/* Header Branding (animated box removed cleanly per user preference) */}
-              <div className="text-center mb-5 pt-1 relative z-10">
-                <h3 className="font-extrabold text-2xl sm:text-3xl text-white tracking-tight">
-                  {switchingAccountTarget
-                    ? 'Switch Account'
-                    : authMode === 'login'
-                      ? 'Log in to Izi AI'
-                      : 'Create Your Account'}
+              {/* Upper Title Header */}
+              <div className="text-center px-6 pt-7 pb-4 relative z-10">
+                <h3 className="font-black text-3xl sm:text-4xl tracking-tight drop-shadow-md">
+                  {switchingAccountTarget ? (
+                    <>
+                      <span className="text-white">Switch </span>
+                      <span className="text-[#00FF88]">Account</span>
+                    </>
+                  ) : authMode === 'login' ? (
+                    <>
+                      <span className="text-white">Welcome </span>
+                      <span className="text-[#00FF88]">Back</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-white">Create </span>
+                      <span className="text-[#00FF88]">Account</span>
+                    </>
+                  )}
                 </h3>
-                <p className="text-xs sm:text-sm text-cyan-200/80 mt-1">
-                  Your intelligent Rwandan AI assistant • Fast & powerful
+                <p className="text-xs sm:text-sm text-emerald-100/85 mt-1.5 font-medium">
+                  {authMode === 'login'
+                    ? 'Login to continue your journey with Izi AI'
+                    : 'Sign up to start your journey with Izi AI'}
                 </p>
               </div>
 
-              {/* Saved Accounts Quick Switcher on this Device */}
-              {savedAccounts.length > 0 && (
-                <div className="mb-4 p-2.5 rounded-2xl bg-black/45 border border-white/15 relative z-10">
-                  <div className="flex items-center justify-between px-1 mb-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-200/90">
-                      Konti zibitswe ({savedAccounts.length})
-                    </span>
-                    {switchingAccountTarget && (
+              {/* Lower Elevated Auth Panel */}
+              <div className="relative z-10 mx-2.5 mb-2.5 rounded-[24px] bg-[#061214]/78 backdrop-blur-md border border-white/15 p-5 sm:p-6 shadow-2xl">
+                {/* Form Inputs */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleEmailOrPhoneAuth();
+                  }}
+                  className="space-y-3"
+                >
+                  {/* Sign Up Username Field (shown at top for both Email and Phone Sign Up) */}
+                  {authMode === 'register' && (
+                    <div className="flex items-center bg-black/45 border border-white/15 rounded-full p-1.5 pr-4 focus-within:border-[#00FF88] focus-within:ring-1 focus-within:ring-[#00FF88] transition-all shadow-inner">
+                      <div className="w-9 h-9 rounded-full bg-gradient-to-br from-[#075E54] to-[#00a884] text-white flex items-center justify-center shrink-0 shadow-md shadow-[#00a884]/30">
+                        <User size={17} />
+                      </div>
+                      <input
+                        type="text"
+                        maxLength={32}
+                        autoComplete="username"
+                        value={loginUsername}
+                        onChange={(e) => { setLoginUsername(e.target.value); setLoginError(''); setLoginSuccessMsg(''); }}
+                        placeholder="Username"
+                        className="flex-1 min-w-0 bg-transparent text-white placeholder-gray-300/75 px-3 py-1.5 text-sm focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  {loginMethod === 'email' ? (
+                    <div className="flex items-center bg-black/45 border border-white/15 rounded-full p-1.5 pr-4 focus-within:border-[#00FF88] focus-within:ring-1 focus-within:ring-[#00FF88] transition-all shadow-inner">
+                      <div className="w-9 h-9 rounded-full bg-gradient-to-br from-[#075E54] to-[#00a884] text-white flex items-center justify-center shrink-0 shadow-md shadow-[#00a884]/30">
+                        {authMode === 'login' ? <User size={17} /> : <Mail size={17} />}
+                      </div>
+                      <input
+                        type={authMode === 'login' ? 'text' : 'email'}
+                        inputMode="email"
+                        autoComplete="username"
+                        value={loginEmail}
+                        onChange={(e) => { setLoginEmail(e.target.value); setLoginError(''); setLoginSuccessMsg(''); }}
+                        placeholder={authMode === 'login' ? 'Email or Username' : 'Email Address'}
+                        className="flex-1 min-w-0 bg-transparent text-white placeholder-gray-300/75 px-3 py-1.5 text-sm focus:outline-none"
+                      />
+                    </div>
+                  ) : (
+                    <div className="relative z-20 flex items-center bg-black/45 border border-white/15 rounded-full p-1.5 pr-4 focus-within:border-[#00FF88] focus-within:ring-1 focus-within:ring-[#00FF88] transition-all shadow-inner">
+                      <div className="w-9 h-9 rounded-full bg-gradient-to-br from-[#075E54] to-[#00a884] text-white flex items-center justify-center shrink-0 shadow-md shadow-[#00a884]/30">
+                        <Phone size={17} />
+                      </div>
+                      <div className="relative shrink-0 ml-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setCountryDropdownOpen((prev) => !prev)}
+                          aria-label="Country code"
+                          aria-expanded={countryDropdownOpen}
+                          className="bg-white/10 hover:bg-white/20 text-white px-2.5 py-1.5 rounded-full border border-white/15 focus:border-[#00FF88] focus:outline-none text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <CountryFlag iso={selectedCountry.iso} />
+                          <span>{selectedCountry.code}</span>
+                          <ChevronDown size={12} className={`text-gray-300 transition-transform ${countryDropdownOpen ? 'rotate-180' : ''}`} />
+                        </button>
+
+                        {countryDropdownOpen && (
+                          <>
+                            <div
+                              className="fixed inset-0 z-30"
+                              onClick={() => setCountryDropdownOpen(false)}
+                            />
+                            <div className="absolute left-0 bottom-full mb-2 w-60 max-h-56 overflow-y-auto bg-[#0b141a]/95 backdrop-blur-md border border-[#00FF88]/35 rounded-2xl shadow-2xl p-1.5 z-40">
+                              {COUNTRY_CODES.map((c) => {
+                                const isSelected = c.code === loginCountryCode;
+                                return (
+                                  <button
+                                    key={`${c.iso}-${c.code}`}
+                                    type="button"
+                                    onClick={() => {
+                                      setLoginCountryCode(c.code);
+                                      setCountryDropdownOpen(false);
+                                      setLoginError('');
+                                    }}
+                                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs transition-colors cursor-pointer ${
+                                      isSelected
+                                        ? 'bg-[#00a884]/25 text-[#00FF88] font-bold'
+                                        : 'text-gray-100 hover:bg-white/10'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <CountryFlag iso={c.iso} />
+                                      <span className="truncate">{c.name}</span>
+                                    </div>
+                                    <span className="font-mono text-[11px] text-[#00FF88] shrink-0">{c.code}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                      <input
+                        type="tel"
+                        inputMode="tel"
+                        autoComplete="tel-national"
+                        value={loginPhone}
+                        onChange={(e) => { setLoginPhone(e.target.value); setLoginError(''); setLoginSuccessMsg(''); }}
+                        placeholder="788 123 456"
+                        className="flex-1 min-w-0 bg-transparent text-white placeholder-gray-300/75 px-2.5 py-1.5 text-sm focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  {/* Password Input Row */}
+                  <div className="flex items-center bg-black/45 border border-white/15 rounded-full p-1.5 pr-3.5 focus-within:border-[#00FF88] focus-within:ring-1 focus-within:ring-[#00FF88] transition-all shadow-inner">
+                    <div className="w-9 h-9 rounded-full bg-gradient-to-br from-[#075E54] to-[#00a884] text-white flex items-center justify-center shrink-0 shadow-md shadow-[#00a884]/30">
+                      <Lock size={17} />
+                    </div>
+                    <input
+                      type={showLoginPassword ? 'text' : 'password'}
+                      autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                      value={loginPassword}
+                      onChange={(e) => { setLoginPassword(e.target.value); setLoginError(''); setLoginSuccessMsg(''); }}
+                      placeholder={
+                        switchingAccountTarget
+                          ? `Password ya ${switchingAccountTarget.displayName}`
+                          : 'Password'
+                      }
+                      className="flex-1 min-w-0 bg-transparent text-white placeholder-gray-300/75 px-3 py-1.5 text-sm focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowLoginPassword((p) => !p)}
+                      className="p-1 text-gray-300 hover:text-[#00FF88] cursor-pointer transition-colors"
+                      aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showLoginPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                    </button>
+                  </div>
+
+                  {/* Forgot Password Link (Login Mode) */}
+                  {authMode === 'login' && loginMethod === 'email' && (
+                    <div className="flex justify-end px-1">
                       <button
                         type="button"
-                        onClick={() => {
-                          setSwitchingAccountTarget(null);
-                          setLoginPassword('');
-                          setLoginError('');
-                        }}
-                        className="text-[11px] font-semibold text-cyan-300 hover:text-white cursor-pointer"
+                        onClick={() => { void handleForgotPassword(); }}
+                        className="text-xs font-bold text-[#00FF88] hover:text-emerald-300 hover:underline transition-colors cursor-pointer"
                       >
-                        Koresha indi konti
+                        Forgot Password?
                       </button>
-                    )}
+                    </div>
+                  )}
+
+                  {loginError && (
+                    <div className="text-xs text-red-200 bg-red-950/65 border border-red-400/40 rounded-2xl px-3.5 py-2">
+                      {loginError}
+                    </div>
+                  )}
+
+                  {loginSuccessMsg && (
+                    <div className="text-xs text-emerald-100 bg-emerald-950/65 border border-[#00FF88]/40 rounded-2xl px-3.5 py-2">
+                      {loginSuccessMsg}
+                    </div>
+                  )}
+
+                  <div className="pt-1">
+                    <button 
+                      type="submit"
+                      disabled={isAuthSubmitting}
+                      className="w-full py-3 rounded-full text-sm sm:text-base font-extrabold shadow-lg shadow-[#00a884]/35 transition-all flex items-center justify-center gap-2 cursor-pointer bg-gradient-to-r from-[#075E54] via-[#00a884] to-[#00d494] text-white hover:brightness-110 hover:scale-[1.01] active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                      {isAuthSubmitting ? (
+                        <Loader2 size={18} className="animate-spin" />
+                      ) : (
+                        <>
+                          <span>{authMode === 'login' ? 'Login' : 'Sign Up'}</span>
+                          <ArrowRight size={18} />
+                        </>
+                      )}
+                    </button>
                   </div>
-                  <div className="flex flex-col gap-1.5 max-h-32 overflow-y-auto pr-0.5">
-                    {savedAccounts.map((acct) => {
-                      const isCurrent = Boolean(
-                        (authUid && acct.uid === authUid) ||
-                        (!authUid && userName && acct.identifier === userAccountLabel)
-                      );
-                      const isTarget = switchingAccountTarget?.uid === acct.uid;
-                      return (
-                        <div
-                          key={`modal-${acct.uid}-${acct.identifier}`}
-                          onClick={() => handleSwitchSavedAccount(acct)}
-                          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border transition-all cursor-pointer ${
-                            isTarget
-                              ? 'bg-[#00a884]/25 border-[#00FF88]/60'
-                              : isCurrent
-                                ? 'bg-white/10 border-cyan-400/40'
-                                : 'bg-black/35 border-white/10 hover:bg-white/10'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            {acct.photoURL ? (
-                              <img
-                                src={acct.photoURL}
-                                alt={acct.displayName}
-                                className="w-7 h-7 rounded-full object-cover shrink-0 border border-white/20"
-                              />
-                            ) : (
-                              <div className="w-7 h-7 rounded-full bg-gradient-to-br from-[#075E54] to-[#00a884] text-white flex items-center justify-center text-xs font-bold shrink-0">
-                                {(acct.displayName || acct.identifier || 'U')[0].toUpperCase()}
-                              </div>
-                            )}
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-white truncate">
-                                {acct.displayName || acct.identifier}
-                              </div>
-                              <div className="text-[10px] text-gray-300 truncate">
-                                {acct.identifier} • {acct.method === 'google' ? 'Google' : acct.method === 'phone' ? 'Phone' : 'Email'}
-                              </div>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {isCurrent ? (
-                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#00FF88]/20 text-[#00FF88]">
-                                Iri gukora
-                              </span>
-                            ) : (
-                              <>
-                                <span className="text-[10px] font-bold text-cyan-300">
-                                  Switch
-                                </span>
-                                <button
-                                  type="button"
-                                  title="Kura kuri iyi telefone"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleRemoveSavedAccount(acct.uid);
-                                  }}
-                                  className="p-1 rounded-lg text-gray-400 hover:text-red-400 hover:bg-red-500/15 transition-colors cursor-pointer"
-                                >
-                                  <X size={12} />
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                </form>
+
+                {/* Divider */}
+                <div className="flex items-center my-4 text-gray-300">
+                  <div className="flex-1 border-t border-white/15"></div>
+                  <span className="px-3 text-[11px] font-medium text-gray-300">or continue with</span>
+                  <div className="flex-1 border-t border-white/15"></div>
                 </div>
-              )}
 
-              {/* Tabs */}
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/50 border border-white/10 mb-5 relative z-10">
-                <button
-                  type="button"
-                  onClick={() => { setAuthMode('login'); setLoginError(''); setCountryDropdownOpen(false); }}
-                  className={`py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    authMode === 'login'
-                      ? 'bg-gradient-to-r from-[#075E54] to-[#00a884] text-white shadow-md'
-                      : 'text-gray-400 hover:text-white'
-                  }`}
-                >
-                  Log In
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setAuthMode('register'); setSwitchingAccountTarget(null); setLoginError(''); setCountryDropdownOpen(false); }}
-                  className={`py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    authMode === 'register'
-                      ? 'bg-gradient-to-r from-[#075E54] to-[#00a884] text-white shadow-md'
-                      : 'text-gray-400 hover:text-white'
-                  }`}
-                >
-                  Create Account
-                </button>
-              </div>
-
-              {/* Google Sign-In Button */}
-              <div className="mb-5 relative z-10">
-                <button
-                  type="button"
-                  onClick={() => handleGoogleAuthLogin()}
-                  className="gsi-material-button w-full shadow-lg justify-center border border-white/15 hover:border-cyan-400/50 transition-colors"
-                >
-                  <div className="gsi-material-button-state"></div>
-                  <div className="gsi-material-button-content-wrapper">
-                    <div className="gsi-material-button-icon">
-                      <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" style={{ display: 'block' }}>
+                {/* Circular Social / Method Continue Buttons */}
+                <div className="flex items-center justify-center gap-5">
+                  <button
+                    type="button"
+                    onClick={() => handleGoogleAuthLogin()}
+                    title="Continue with Google"
+                    aria-label="Continue with Google"
+                    className="flex flex-col items-center gap-1 group cursor-pointer"
+                  >
+                    <span className="w-12 h-12 rounded-full bg-white shadow-lg flex items-center justify-center group-hover:scale-105 group-active:scale-95 transition-transform border border-white/20">
+                      <svg className="w-6 h-6" viewBox="0 0 48 48">
                         <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
                         <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
                         <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
                         <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
                         <path fill="none" d="M0 0h48v48H0z" />
                       </svg>
-                    </div>
-                    <span className="gsi-material-button-contents">
-                      Sign in with Google
                     </span>
-                    <span style={{ display: 'none' }}>Sign in with Google</span>
-                  </div>
-                </button>
-              </div>
+                    <span className="text-[10px] font-semibold text-gray-300 group-hover:text-white">Google</span>
+                  </button>
 
-              <div className="flex items-center my-4 text-gray-300 relative z-10">
-                <div className="flex-1 border-t border-white/15"></div>
-                <span className="px-3 text-xs uppercase tracking-wider font-semibold text-gray-300">Or continue with</span>
-                <div className="flex-1 border-t border-white/15"></div>
-              </div>
-
-              {/* Login Method Switcher: Email vs Phone */}
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/45 border border-white/15 mb-4 relative z-10">
-                <button
-                  type="button"
-                  onClick={() => { setLoginMethod('email'); setLoginError(''); }}
-                  className={`py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                    loginMethod === 'email'
-                      ? 'bg-white/20 text-white border border-cyan-400/50 shadow-sm'
-                      : 'text-gray-300 hover:text-white'
-                  }`}
-                >
-                  <Mail size={14} />
-                  <span>Email</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setLoginMethod('phone'); setLoginError(''); }}
-                  className={`py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                    loginMethod === 'phone'
-                      ? 'bg-white/20 text-white border border-[#00FF88]/50 shadow-sm'
-                      : 'text-gray-300 hover:text-white'
-                  }`}
-                >
-                  <Phone size={14} />
-                  <span>Phone Number</span>
-                </button>
-              </div>
-
-              {/* Form Inputs (No autoFocus so mobile keyboard only opens on user tap) */}
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleEmailOrPhoneAuth();
-                }}
-                className="space-y-3.5 relative z-10"
-              >
-                {loginMethod === 'email' ? (
-                  <div>
-                    <label className="block text-xs font-bold text-gray-100 mb-1.5">
-                      Email Address:
-                    </label>
-                    <input
-                      type="email"
-                      inputMode="email"
-                      autoComplete="username"
-                      value={loginEmail}
-                      onChange={(e) => { setLoginEmail(e.target.value); setLoginError(''); }}
-                      placeholder="name@example.com"
-                      className="w-full bg-black/45 text-white placeholder-gray-400 px-3.5 py-2.5 rounded-xl border border-white/20 focus:border-[#00FF88] focus:ring-1 focus:ring-[#00FF88] focus:outline-none text-sm transition-all shadow-inner"
-                    />
-                  </div>
-                ) : (
-                  <div className="space-y-3.5 relative z-20">
-                    <div>
-                      <label className="block text-xs font-bold text-gray-100 mb-1.5">
-                        Nickname (Izina ryawe){authMode === 'register' ? ':' : ' (Optional):'}
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={100}
-                        autoComplete="nickname"
-                        value={loginPhoneNickname}
-                        onChange={(e) => { setLoginPhoneNickname(e.target.value); setLoginError(''); }}
-                        placeholder="Urugero: Kevin"
-                        className="w-full bg-black/45 text-white placeholder-gray-400 px-3.5 py-2.5 rounded-xl border border-white/20 focus:border-[#00FF88] focus:ring-1 focus:ring-[#00FF88] focus:outline-none text-sm transition-all shadow-inner"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-gray-100 mb-1.5">
-                        Phone Number:
-                      </label>
-                      <div className="flex items-center gap-2 relative">
-                        <div className="relative shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setCountryDropdownOpen((prev) => !prev)}
-                            aria-label="Country code"
-                            aria-expanded={countryDropdownOpen}
-                            className="bg-black/60 hover:bg-black/75 text-white px-2.5 py-2.5 rounded-xl border border-white/20 focus:border-[#00FF88] focus:outline-none text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors"
-                          >
-                            <CountryFlag iso={selectedCountry.iso} />
-                            <span>{selectedCountry.code}</span>
-                            <ChevronDown size={13} className={`text-gray-300 transition-transform ${countryDropdownOpen ? 'rotate-180' : ''}`} />
-                          </button>
-
-                          {countryDropdownOpen && (
-                            <>
-                              <div
-                                className="fixed inset-0 z-30"
-                                onClick={() => setCountryDropdownOpen(false)}
-                              />
-                              <div className="absolute left-0 bottom-full mb-1.5 w-60 max-h-56 overflow-y-auto bg-[#0b141a]/95 backdrop-blur-md border border-cyan-500/35 rounded-xl shadow-2xl p-1.5 z-40">
-                                {COUNTRY_CODES.map((c) => {
-                                  const isSelected = c.code === loginCountryCode;
-                                  return (
-                                    <button
-                                      key={`${c.iso}-${c.code}`}
-                                      type="button"
-                                      onClick={() => {
-                                        setLoginCountryCode(c.code);
-                                        setCountryDropdownOpen(false);
-                                        setLoginError('');
-                                      }}
-                                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs transition-colors cursor-pointer ${
-                                        isSelected
-                                          ? 'bg-[#00a884]/25 text-[#00FF88] font-bold'
-                                          : 'text-gray-100 hover:bg-white/10'
-                                      }`}
-                                    >
-                                      <div className="flex items-center gap-2.5 min-w-0">
-                                        <CountryFlag iso={c.iso} />
-                                        <span className="truncate">{c.name}</span>
-                                      </div>
-                                      <span className="font-mono text-[11px] text-cyan-300 shrink-0">{c.code}</span>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </>
-                          )}
-                        </div>
-                        <input
-                          type="tel"
-                          inputMode="tel"
-                          autoComplete="tel-national"
-                          value={loginPhone}
-                          onChange={(e) => { setLoginPhone(e.target.value); setLoginError(''); }}
-                          placeholder="788 123 456"
-                          className="flex-1 min-w-0 bg-black/45 text-white placeholder-gray-400 px-3.5 py-2.5 rounded-xl border border-white/20 focus:border-[#00FF88] focus:ring-1 focus:ring-[#00FF88] focus:outline-none text-sm transition-all shadow-inner"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                <div>
-                  <label className="block text-xs font-bold text-gray-100 mb-1.5">
-                    {switchingAccountTarget
-                      ? `Password ya ${switchingAccountTarget.displayName}:`
-                      : 'Password:'}
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showLoginPassword ? 'text' : 'password'}
-                      autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
-                      value={loginPassword}
-                      onChange={(e) => { setLoginPassword(e.target.value); setLoginError(''); }}
-                      placeholder="••••••"
-                      className="w-full bg-black/45 text-white placeholder-gray-400 px-3.5 py-2.5 pr-10 rounded-xl border border-white/20 focus:border-[#00FF88] focus:ring-1 focus:ring-[#00FF88] focus:outline-none text-sm transition-all shadow-inner"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowLoginPassword((p) => !p)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-300 hover:text-white cursor-pointer"
-                      aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
-                    >
-                      {showLoginPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
-                  </div>
-                </div>
-
-                {loginError && (
-                  <div className="text-xs text-red-300 bg-red-950/60 border border-red-400/40 rounded-xl px-3 py-2">
-                    {loginError}
-                  </div>
-                )}
-
-                <div className="pt-1">
-                  <button 
-                    type="submit"
-                    disabled={isAuthSubmitting}
-                    className="w-full py-3.5 rounded-xl text-sm font-black shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer bg-gradient-to-r from-[#00a884] to-[#00FF88] text-black hover:opacity-95 hover:scale-[1.01] active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginMethod((prev) => (prev === 'email' ? 'phone' : 'email'));
+                      setLoginError('');
+                      setLoginSuccessMsg('');
+                      setCountryDropdownOpen(false);
+                    }}
+                    title={loginMethod === 'email' ? 'Use Phone Number' : 'Use Email or Username'}
+                    aria-label={loginMethod === 'email' ? 'Use Phone Number' : 'Use Email or Username'}
+                    className="flex flex-col items-center gap-1 group cursor-pointer"
                   >
-                    {isAuthSubmitting ? (
-                      <Loader2 size={18} className="animate-spin" />
-                    ) : (
-                      <Check size={18} />
-                    )}
-                    <span>
-                      {isAuthSubmitting
-                        ? 'Tegereza...'
-                        : authMode === 'login'
-                          ? 'Log In'
-                          : 'Create Account'}
+                    <span className="w-12 h-12 rounded-full bg-white/15 hover:bg-white/25 border border-[#00FF88]/50 text-[#00FF88] shadow-lg flex items-center justify-center group-hover:scale-105 group-active:scale-95 transition-transform">
+                      {loginMethod === 'email' ? <Phone size={20} /> : <Mail size={20} />}
+                    </span>
+                    <span className="text-[10px] font-semibold text-gray-300 group-hover:text-white">
+                      {loginMethod === 'email' ? 'Phone' : 'Email'}
                     </span>
                   </button>
                 </div>
-              </form>
+
+                {/* Bottom Switch Link: Don't have an account? Sign Up */}
+                <div className="mt-5 text-center text-xs text-gray-300">
+                  {authMode === 'login' ? (
+                    <>
+                      <span>Don&apos;t have an account?</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthMode('register');
+                          setSwitchingAccountTarget(null);
+                          setLoginError('');
+                          setLoginSuccessMsg('');
+                          setCountryDropdownOpen(false);
+                        }}
+                        className="ml-1.5 font-extrabold text-[#00FF88] hover:text-emerald-300 hover:underline cursor-pointer"
+                      >
+                        Sign Up
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span>Already have an account?</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthMode('login');
+                          setLoginError('');
+                          setLoginSuccessMsg('');
+                          setCountryDropdownOpen(false);
+                        }}
+                        className="ml-1.5 font-extrabold text-[#00FF88] hover:text-emerald-300 hover:underline cursor-pointer"
+                      >
+                        Login
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
             </motion.div>
           </div>
         )}

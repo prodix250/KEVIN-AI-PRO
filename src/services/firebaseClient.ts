@@ -2,6 +2,7 @@ import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   createUserWithEmailAndPassword,
   getAuth,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
   updateProfile,
@@ -98,10 +99,19 @@ export interface RegisteredAccountResult {
 
 const UID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const E164_PATTERN = /^\+[1-9][0-9]{6,14}$/;
+const USERNAME_KEY_PATTERN = /^[a-z0-9_-]{3,32}$/;
 
 function sanitizeDisplayName(rawName: string): string {
   const clean = (rawName || '').trim().slice(0, 100);
   return clean || 'Umukoresha';
+}
+
+export function normalizeUsernameKey(rawUsername: string): string {
+  return String(rawUsername || '').trim().replace(/^@+/, '').toLowerCase();
+}
+
+export function isValidUsernameFormat(rawUsername: string): boolean {
+  return USERNAME_KEY_PATTERN.test(normalizeUsernameKey(rawUsername));
 }
 
 export function phoneToAuthEmail(e164Phone: string): string {
@@ -109,16 +119,68 @@ export function phoneToAuthEmail(e164Phone: string): string {
   return `phone.${digits}@iziai.app`;
 }
 
+export async function isUsernameAvailable(rawUsername: string): Promise<boolean> {
+  const usernameKey = normalizeUsernameKey(rawUsername);
+  if (!USERNAME_KEY_PATTERN.test(usernameKey)) {
+    return false;
+  }
+  const path = `usernames/${usernameKey}`;
+  try {
+    const snap = await getDoc(doc(db, 'usernames', usernameKey));
+    return !snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+async function resolveUsernameEntry(rawUsername: string): Promise<{
+  usernameKey: string;
+  userId: string;
+  method: 'email' | 'phone';
+  authEmail: string;
+} | null> {
+  const usernameKey = normalizeUsernameKey(rawUsername);
+  if (!USERNAME_KEY_PATTERN.test(usernameKey)) {
+    return null;
+  }
+  const path = `usernames/${usernameKey}`;
+  try {
+    const snap = await getDoc(doc(db, 'usernames', usernameKey));
+    if (!snap.exists()) {
+      return null;
+    }
+    const data = snap.data() as {
+      usernameKey?: string;
+      userId?: string;
+      method?: 'email' | 'phone';
+      authEmail?: string;
+    };
+    if (!data?.authEmail) {
+      return null;
+    }
+    return {
+      usernameKey: data.usernameKey || usernameKey,
+      userId: data.userId || '',
+      method: data.method === 'phone' ? 'phone' : 'email',
+      authEmail: data.authEmail,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
 async function writeAtomicUserDocs(params: {
   user: User;
   method: AuthAccountMethod;
   displayName: string;
   identifier: string;
+  authEmailForIndex?: string;
+  usernameKey?: string;
   email?: string;
   phone?: string;
   photoURL?: string | null;
 }): Promise<void> {
-  const { user, method, displayName, identifier, email, phone, photoURL } = params;
+  const { user, method, displayName, identifier, authEmailForIndex, usernameKey, email, phone, photoURL } = params;
   const uid = user.uid;
   if (!UID_PATTERN.test(uid) || uid.length > 128) {
     throw new Error('Invalid user UID format.');
@@ -129,13 +191,16 @@ async function writeAtomicUserDocs(params: {
   const profileRef = doc(db, 'users', uid);
   const privateRef = doc(db, 'users', uid, 'private', 'info');
 
-  const profilePayload = {
+  const profilePayload: Record<string, unknown> = {
     uid,
     displayName: safeDisplayName,
     method,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  if (usernameKey && USERNAME_KEY_PATTERN.test(usernameKey)) {
+    profilePayload.username = usernameKey;
+  }
 
   const privatePayload: Record<string, unknown> = {
     uid,
@@ -159,6 +224,19 @@ async function writeAtomicUserDocs(params: {
   batch.set(profileRef, profilePayload);
   batch.set(privateRef, privatePayload);
 
+  if (usernameKey && USERNAME_KEY_PATTERN.test(usernameKey) && (method === 'email' || method === 'phone')) {
+    const resolvedAuthEmail = (authEmailForIndex || user.email || safeIdentifier).trim().toLowerCase().slice(0, 160);
+    const usernameRef = doc(db, 'usernames', usernameKey);
+    batch.set(usernameRef, {
+      usernameKey,
+      userId: uid,
+      method,
+      authEmail: resolvedAuthEmail,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
   try {
     await batch.commit();
   } catch (error) {
@@ -171,14 +249,31 @@ export async function createDatabaseAccount(params: {
   identifier: string;
   displayName: string;
   password: string;
+  username?: string;
 }): Promise<RegisteredAccountResult> {
-  const { method, identifier, displayName, password } = params;
+  const { method, identifier, displayName, password, username } = params;
   const authEmail =
     method === 'phone' ? phoneToAuthEmail(identifier) : identifier.trim().toLowerCase();
 
+  let cleanUsernameKey: string | undefined;
+  if (username !== undefined && username.trim().length > 0) {
+    cleanUsernameKey = normalizeUsernameKey(username);
+    if (!USERNAME_KEY_PATTERN.test(cleanUsernameKey)) {
+      const invalidUserErr: any = new Error('INVALID_USERNAME_FORMAT');
+      invalidUserErr.code = 'izi/invalid-username';
+      throw invalidUserErr;
+    }
+    const available = await isUsernameAvailable(cleanUsernameKey);
+    if (!available) {
+      const dupErr: any = new Error('USERNAME_ALREADY_EXISTS');
+      dupErr.code = 'izi/username-already-exists';
+      throw dupErr;
+    }
+  }
+
   const credential = await createUserWithEmailAndPassword(auth, authEmail, password);
   const user = credential.user;
-  const safeName = sanitizeDisplayName(displayName);
+  const safeName = sanitizeDisplayName(displayName || cleanUsernameKey || 'Umukoresha');
 
   try {
     await updateProfile(user, { displayName: safeName });
@@ -192,15 +287,29 @@ export async function createDatabaseAccount(params: {
       method,
       displayName: safeName,
       identifier: method === 'phone' ? identifier : authEmail,
+      authEmailForIndex: authEmail,
+      usernameKey: cleanUsernameKey,
       email: method === 'email' ? authEmail : undefined,
       phone: method === 'phone' ? identifier : undefined,
     });
   } catch (dbErr) {
-    // Roll back auth session so user cannot remain logged in without a database record
+    // Roll back auth session/account so user cannot remain without a database record
     try {
-      await signOut(auth);
+      await user.delete();
     } catch {
-      // ignore signOut failure
+      try {
+        await signOut(auth);
+      } catch {
+        // ignore signOut failure
+      }
+    }
+    if (cleanUsernameKey && dbErr instanceof Error && dbErr.message.includes('Missing or insufficient permissions')) {
+      const stillAvailable = await isUsernameAvailable(cleanUsernameKey).catch(() => true);
+      if (!stillAvailable) {
+        const dupErr: any = new Error('USERNAME_ALREADY_EXISTS');
+        dupErr.code = 'izi/username-already-exists';
+        throw dupErr;
+      }
     }
     throw dbErr;
   }
@@ -220,8 +329,24 @@ export async function loginWithDatabaseAccount(params: {
   preferredDisplayName?: string;
 }): Promise<RegisteredAccountResult> {
   const { method, identifier, password, preferredDisplayName } = params;
-  const authEmail =
-    method === 'phone' ? phoneToAuthEmail(identifier) : identifier.trim().toLowerCase();
+  let authEmail = '';
+
+  if (method === 'phone') {
+    authEmail = phoneToAuthEmail(identifier);
+  } else {
+    const trimmed = identifier.trim();
+    if (trimmed.includes('@')) {
+      authEmail = trimmed.toLowerCase();
+    } else {
+      const entry = await resolveUsernameEntry(trimmed);
+      if (!entry?.authEmail) {
+        const missingErr: any = new Error('ACCOUNT_NOT_IN_DATABASE');
+        missingErr.code = 'izi/account-not-in-database';
+        throw missingErr;
+      }
+      authEmail = entry.authEmail;
+    }
+  }
 
   const credential = await signInWithEmailAndPassword(auth, authEmail, password);
   const user = credential.user;
@@ -279,6 +404,34 @@ export async function loginWithDatabaseAccount(params: {
     identifier: resolvedIdentifier,
     method: profileData?.method || method,
   };
+}
+
+export async function sendDatabasePasswordReset(identifierOrUsername: string): Promise<{ sentTo: string }> {
+  const trimmed = identifierOrUsername.trim();
+  if (!trimmed) {
+    const emptyErr: any = new Error('EMPTY_IDENTIFIER');
+    emptyErr.code = 'izi/empty-identifier';
+    throw emptyErr;
+  }
+
+  let targetEmail = trimmed.toLowerCase();
+  if (!trimmed.includes('@')) {
+    const entry = await resolveUsernameEntry(trimmed);
+    if (!entry) {
+      const missingErr: any = new Error('ACCOUNT_NOT_IN_DATABASE');
+      missingErr.code = 'izi/account-not-in-database';
+      throw missingErr;
+    }
+    if (entry.method === 'phone' || entry.authEmail.endsWith('@iziai.app')) {
+      const phoneResetErr: any = new Error('PHONE_RESET_UNSUPPORTED');
+      phoneResetErr.code = 'izi/phone-password-reset-unsupported';
+      throw phoneResetErr;
+    }
+    targetEmail = entry.authEmail;
+  }
+
+  await sendPasswordResetEmail(auth, targetEmail);
+  return { sentTo: targetEmail };
 }
 
 export async function ensureGoogleUserInDatabase(googleUser: GmailUser): Promise<void> {

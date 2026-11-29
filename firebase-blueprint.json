@@ -24,6 +24,13 @@
           "enum": ["google", "email", "phone"],
           "maxLength": 16
         },
+        "username": {
+          "type": "string",
+          "description": "Optional unique lowercase username handle.",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -401,12 +408,61 @@
         }
       },
       "required": ["userId", "primary", "backup1", "backup2", "backup3", "backup4", "createdAt", "updatedAt"]
+    },
+    "UsernameIndex": {
+      "title": "UsernameIndex",
+      "description": "Unique lowercase username reservation mapping a username handle to its owning account authentication email for sign-in.",
+      "type": "object",
+      "properties": {
+        "usernameKey": {
+          "type": "string",
+          "description": "Normalized lowercase unique username handle.",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account that claimed this username.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "method": {
+          "type": "string",
+          "description": "Authentication method used when registering this account.",
+          "enum": ["email", "phone"],
+          "maxLength": 16
+        },
+        "authEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Firebase Auth login email associated with this account (personal email or mapped phone email).",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the username was claimed."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the username document was last updated."
+        }
+      },
+      "required": ["usernameKey", "userId", "method", "authEmail", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Registered Izi AI user profile document verifying the user has created an account in the database."
+    },
+    "/usernames/{usernameKey}": {
+      "schema": { "$ref": "#/entities/UsernameIndex" },
+      "description": "Unique username reservation index enforcing case-insensitive uniqueness and exact-key username sign-in lookup (list disabled)."
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },

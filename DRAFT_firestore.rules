@@ -35,10 +35,17 @@ service cloud.firestore {
              method == 'phone';
     }
 
+    function isValidUsernameKey(usernameKey) {
+      return usernameKey is string &&
+             usernameKey.size() >= 3 &&
+             usernameKey.size() <= 32 &&
+             usernameKey.matches('^[a-z0-9_\\-]+$');
+    }
+
     // --- Validation Blueprints (Anti-Update-Gap) ---
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'method', 'createdAt', 'updatedAt']) &&
-             data.keys().hasOnly(['uid', 'displayName', 'method', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'displayName', 'method', 'username', 'createdAt', 'updatedAt']) &&
              data.uid is string &&
              data.uid.size() >= 1 &&
              data.uid.size() <= 128 &&
@@ -51,7 +58,28 @@ service cloud.firestore {
              data.method is string &&
              data.method.size() <= 16 &&
              data.method in ['google', 'email', 'phone'] &&
+             (!('username' in data) || (data.username is string && isValidUsernameKey(data.username))) &&
              isAllowedMethodForAuth(data.method) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameEntry(data, usernameKey) {
+      return data.keys().hasAll(['usernameKey', 'userId', 'method', 'authEmail', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['usernameKey', 'userId', 'method', 'authEmail', 'createdAt', 'updatedAt']) &&
+             data.usernameKey is string &&
+             isValidUsernameKey(data.usernameKey) &&
+             data.usernameKey == usernameKey &&
+             data.userId is string &&
+             isValidId(data.userId) &&
+             data.userId == request.auth.uid &&
+             data.method is string &&
+             data.method.size() <= 16 &&
+             data.method in ['email', 'phone'] &&
+             data.authEmail is string &&
+             data.authEmail.size() >= 3 &&
+             data.authEmail.size() <= 160 &&
+             data.authEmail == request.auth.token.email &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -268,7 +296,8 @@ service cloud.firestore {
         isOwner(userId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        existsAfter(/databases/$(database)/documents/users/$(userId)/private/info);
+        existsAfter(/databases/$(database)/documents/users/$(userId)/private/info) &&
+        (!('username' in incoming()) || existsAfter(/databases/$(database)/documents/usernames/$(incoming().username)));
 
       allow update: if isSignedIn() &&
         isValidId(userId) &&
@@ -311,6 +340,21 @@ service cloud.firestore {
 
         allow delete: if false;
       }
+    }
+
+    // --- Collection: /usernames/{usernameKey} (Unique Username Index) ---
+    match /usernames/{usernameKey} {
+      allow get: if isValidUsernameKey(usernameKey);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidUsernameKey(usernameKey) &&
+        isValidUsernameEntry(incoming(), usernameKey) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update, delete: if false;
     }
 
     // --- Collection: /userSettings/{userId} (Per-User Synced App Preferences) ---
