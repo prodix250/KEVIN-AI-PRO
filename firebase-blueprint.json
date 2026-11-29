@@ -90,6 +90,267 @@
         }
       },
       "required": ["uid", "method", "identifier", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-user synced application settings and preferences stored in Firestore keyed by userId.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the settings owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Preferred user display name / nickname.",
+          "maxLength": 100
+        },
+        "customInstructions": {
+          "type": "string",
+          "description": "User custom AI behavior instructions.",
+          "maxLength": 4000
+        },
+        "newsCustomInstructions": {
+          "type": "string",
+          "description": "User custom instructions for daily news briefings.",
+          "maxLength": 4000
+        },
+        "theme": {
+          "type": "string",
+          "description": "Preferred UI color theme.",
+          "enum": ["light", "dark"],
+          "maxLength": 10
+        },
+        "selectedModel": {
+          "type": "string",
+          "description": "Selected Izi AI model preference.",
+          "enum": ["Kevin pro", "Prodix pro", "Kevin 1.3 Lite"],
+          "maxLength": 32
+        },
+        "autoSend": {
+          "type": "boolean",
+          "description": "Auto send permission setting."
+        },
+        "autoCall": {
+          "type": "boolean",
+          "description": "Auto call permission setting."
+        },
+        "autoPlayYouTube": {
+          "type": "boolean",
+          "description": "Auto play YouTube videos permission setting."
+        },
+        "whatsappAutoReply": {
+          "type": "boolean",
+          "description": "WhatsApp Auto-Reply enabled setting."
+        },
+        "whatsappAutoReplyPausedUntil": {
+          "type": "number",
+          "description": "Timestamp until WhatsApp Auto-Reply is paused (0 when unpaused)."
+        },
+        "whatsappReplyStyle": {
+          "type": "string",
+          "description": "Custom WhatsApp auto-reply tone/style.",
+          "maxLength": 500
+        },
+        "favoriteMatches": {
+          "type": "array",
+          "description": "User's favorite live football match IDs (bounded list)."
+        },
+        "favoriteTeams": {
+          "type": "array",
+          "description": "User's favorite football team IDs (bounded list)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when settings were created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when settings were last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "customInstructions",
+        "newsCustomInstructions",
+        "theme",
+        "selectedModel",
+        "autoSend",
+        "autoCall",
+        "autoPlayYouTube",
+        "whatsappAutoReply",
+        "whatsappAutoReplyPausedUntil",
+        "whatsappReplyStyle",
+        "favoriteMatches",
+        "favoriteTeams",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "Cloud-persisted chat conversation metadata owned by a specific authenticated user.",
+      "type": "object",
+      "properties": {
+        "chatId": {
+          "type": "string",
+          "description": "Unique chat session ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the conversation owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Conversation title displayed in the sidebar.",
+          "maxLength": 200
+        },
+        "timestamp": {
+          "type": "number",
+          "description": "Epoch millisecond timestamp for chronological grouping."
+        },
+        "isNewsChannel": {
+          "type": "boolean",
+          "description": "Whether this session is the user's dedicated daily news channel."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the chat session was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the chat session was last updated."
+        }
+      },
+      "required": ["chatId", "userId", "title", "timestamp", "isNewsChannel", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual user or AI message inside a cloud-persisted chat session, tagged with userId.",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "description": "Unique message ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chatId": {
+          "type": "string",
+          "description": "Parent chat session ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the message owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sender": {
+          "type": "string",
+          "description": "Message author role.",
+          "enum": ["user", "kevin"],
+          "maxLength": 16
+        },
+        "text": {
+          "type": "string",
+          "description": "Message markdown or plain text content.",
+          "maxLength": 50000
+        },
+        "timestamp": {
+          "type": "string",
+          "description": "Formatted display timestamp shown on the message bubble.",
+          "maxLength": 64
+        },
+        "orderIndex": {
+          "type": "number",
+          "description": "Zero-based sequence index preserving message order within the chat."
+        },
+        "status": {
+          "type": "string",
+          "description": "Delivery status of the message.",
+          "enum": ["sent", "delivered", "read"],
+          "maxLength": 16
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Optional non-binary image URL reference.",
+          "maxLength": 2000
+        },
+        "docName": {
+          "type": "string",
+          "description": "Optional attached/generated document filename.",
+          "maxLength": 200
+        },
+        "docType": {
+          "type": "string",
+          "description": "Optional document type identifier.",
+          "maxLength": 32
+        },
+        "docSize": {
+          "type": "string",
+          "description": "Optional formatted document size label.",
+          "maxLength": 32
+        },
+        "docTitle": {
+          "type": "string",
+          "description": "Optional document title.",
+          "maxLength": 200
+        },
+        "docFormat": {
+          "type": "string",
+          "description": "Optional document format.",
+          "maxLength": 16
+        },
+        "sourceUrls": {
+          "type": "array",
+          "description": "Optional grounding source URLs (max 25)."
+        },
+        "sourceTitles": {
+          "type": "array",
+          "description": "Optional grounding source titles (max 25)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was last updated."
+        }
+      },
+      "required": [
+        "messageId",
+        "chatId",
+        "userId",
+        "sender",
+        "text",
+        "timestamp",
+        "orderIndex",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -100,6 +361,18 @@
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
       "description": "Isolated PII subcollection (document ID 'info') accessible strictly by the owning authenticated user."
+    },
+    "/userSettings/{userId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Per-user synced application preferences and settings document accessible strictly by the owning user."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "User's cloud chat sessions queried strictly by userId == request.auth.uid."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Individual chat messages belonging to a chat session and owned by userId == request.auth.uid."
     }
   }
 }

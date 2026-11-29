@@ -15,7 +15,6 @@ import AssistantOverlay from './components/AssistantOverlay';
 import EmailReplyModal from './components/EmailReplyModal';
 import WhatsAppReplyModal from './components/WhatsAppReplyModal';
 import LiveScoreModal from './components/LiveScoreModal';
-import { startFootballNotificationWatcher } from './services/footballNotificationService';
 import { signInWithGoogleForGmail } from './services/gmailService';
 import { downloadAIImage, downloadDocumentFile } from './utils/download';
 import { getNewsCustomInstructions, initDailyNewsDelivery, NEWS_PENDING_TOAST_EVENT, saveNewsCustomInstructions } from './services/dailyNewsService';
@@ -56,12 +55,26 @@ function SoccerPlayerShootingIcon({
     </svg>
   );
 }
+import { onAuthStateChanged } from 'firebase/auth';
 import {
+  auth,
   createDatabaseAccount,
   ensureGoogleUserInDatabase,
   loginWithDatabaseAccount,
   signOutFirebaseAuth,
 } from './services/firebaseClient';
+import {
+  clearAllUserChatsInCloud,
+  deleteChatSessionFromCloud,
+  fetchUserChatsFromCloud,
+  fetchUserSettingsFromCloud,
+  resetCloudSyncCache,
+  saveUserSettingsToCloud,
+  SelectedModelId,
+  syncChatSessionsToCloud,
+  updateCloudUserDisplayName,
+} from './services/cloudSyncService';
+import { getFavorites, saveFavorites, startFootballNotificationWatcher } from './services/footballNotificationService';
 import loginBgImg from './assets/login_bg.png';
 
 const THEME_LIGHT_DEFAULT_MIGRATION_KEY = 'kevin_ai_theme_light_default_migrated';
@@ -707,6 +720,12 @@ export default function App() {
     localStorage.setItem('kevin_user_name', trimmed);
     localStorage.setItem('kevin_ai_user_name', trimmed);
     setUserName(trimmed);
+    const activeUid = auth.currentUser?.uid;
+    if (activeUid) {
+      void updateCloudUserDisplayName(activeUid, trimmed).catch((err) => {
+        console.warn('Unable to sync displayName to cloud:', err);
+      });
+    }
     showToastMessage(`✨ Izina ryahinduwe neza: ${trimmed}`);
   };
 
@@ -1739,6 +1758,272 @@ export default function App() {
     };
   }, []);
 
+  // --- Cloud Firestore Chat History & User Settings Sync (tied to user.uid) ---
+  const [authUid, setAuthUid] = useState<string | null>(() => auth.currentUser?.uid || null);
+  const cloudHydratedUidRef = useRef<string | null>(null);
+  const settingsHydratedUidRef = useRef<string | null>(null);
+  const isApplyingCloudSettingsRef = useRef<boolean>(false);
+  const userNameRef = useRef(userName);
+  userNameRef.current = userName;
+  const customInstructionsRef = useRef(customInstructions);
+  customInstructionsRef.current = customInstructions;
+  const newsCustomInstructionsRef = useRef(newsCustomInstructions);
+  newsCustomInstructionsRef.current = newsCustomInstructions;
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const selectedModelRef = useRef<SelectedModelId>(selectedModel);
+  selectedModelRef.current = selectedModel;
+  const agentPermissionsRef = useRef(agentPermissions);
+  agentPermissionsRef.current = agentPermissions;
+
+  useEffect(() => {
+    let active = true;
+
+    const hydrateForUser = async (uid: string) => {
+      try {
+        const [settingsResult, chatsResult] = await Promise.allSettled([
+          fetchUserSettingsFromCloud(uid),
+          fetchUserChatsFromCloud(uid),
+        ]);
+
+        if (!active || auth.currentUser?.uid !== uid) return;
+
+        // 1. Restore User Settings / Preferences from Firestore (or seed on first login)
+        if (settingsResult.status === 'fulfilled') {
+          const cloudSettings = settingsResult.value;
+          if (cloudSettings) {
+            isApplyingCloudSettingsRef.current = true;
+            try {
+              if (cloudSettings.displayName) {
+                localStorage.setItem('kevin_user_name', cloudSettings.displayName);
+                localStorage.setItem('kevin_ai_user_name', cloudSettings.displayName);
+                setUserName(cloudSettings.displayName);
+                setTempUserName(cloudSettings.displayName);
+              }
+              if (cloudSettings.customInstructions) {
+                localStorage.setItem('kevin_custom_instructions', cloudSettings.customInstructions);
+                localStorage.setItem('kevin_ai_custom_instructions', cloudSettings.customInstructions);
+              } else {
+                localStorage.removeItem('kevin_custom_instructions');
+                localStorage.removeItem('kevin_ai_custom_instructions');
+              }
+              setCustomInstructions(cloudSettings.customInstructions);
+              setTempCustomInstructions(cloudSettings.customInstructions);
+
+              const savedNews = saveNewsCustomInstructions(cloudSettings.newsCustomInstructions);
+              setNewsCustomInstructions(savedNews);
+              setTempNewsCustomInstructions(savedNews);
+
+              setTheme(cloudSettings.theme);
+              localStorage.setItem('kevin_ai_theme', cloudSettings.theme);
+              localStorage.setItem(THEME_LIGHT_DEFAULT_MIGRATION_KEY, 'true');
+
+              setSelectedModel(cloudSettings.selectedModel);
+              localStorage.setItem('kevin_ai_selected_model', cloudSettings.selectedModel);
+
+              const restoredPerms: AgentPermissions = {
+                autoSend: cloudSettings.autoSend,
+                autoCall: cloudSettings.autoCall,
+                autoPlayYouTube: cloudSettings.autoPlayYouTube,
+                whatsappAutoReply: cloudSettings.whatsappAutoReply,
+                whatsappAutoReplyPausedUntil: cloudSettings.whatsappAutoReplyPausedUntil,
+                whatsappReplyStyle: cloudSettings.whatsappReplyStyle,
+              };
+              setAgentPermissions(restoredPerms);
+              saveAgentPermissions(restoredPerms);
+              setNativeAgentStatus(getNativeAgentStatus());
+
+              saveFavorites(
+                {
+                  matches: cloudSettings.favoriteMatches,
+                  teams: cloudSettings.favoriteTeams,
+                },
+                { silent: true }
+              );
+            } finally {
+              settingsHydratedUidRef.current = uid;
+              window.setTimeout(() => {
+                isApplyingCloudSettingsRef.current = false;
+              }, 60);
+            }
+          } else {
+            settingsHydratedUidRef.current = uid;
+            void saveUserSettingsToCloud(uid, {
+              displayName: userNameRef.current || auth.currentUser?.displayName || '',
+              customInstructions: customInstructionsRef.current,
+              newsCustomInstructions: newsCustomInstructionsRef.current,
+              theme: themeRef.current,
+              selectedModel: selectedModelRef.current,
+              permissions: agentPermissionsRef.current,
+              favorites: getFavorites(),
+            }).catch((err) => {
+              console.warn('Initial cloud settings save warning:', err);
+            });
+          }
+        }
+
+        // 2. Restore Cloud Chat History for this exact userId
+        if (chatsResult.status === 'fulfilled') {
+          const cloudChats = chatsResult.value as ChatSession[];
+          const currentLocal = latestSessionsRef.current;
+          const alreadyMigratedSameUser = localStorage.getItem('kevin_cloud_migrated_uid') === uid;
+          const hadLocalAccountName = Boolean(
+            localStorage.getItem('kevin_user_name') || localStorage.getItem('kevin_ai_user_name')
+          );
+
+          const cloudIds = new Set(cloudChats.map((c) => c.id));
+          const unsyncedLocalWithMsgs =
+            !alreadyMigratedSameUser && hadLocalAccountName
+              ? currentLocal.filter((s) => s.messages.length > 0 && !cloudIds.has(s.id))
+              : [];
+
+          let mergedSessions: ChatSession[] = [...cloudChats, ...unsyncedLocalWithMsgs];
+          if (mergedSessions.length === 0) {
+            const existingEmpty = currentLocal.find((s) => !isNewsChannelSession(s) && s.messages.length === 0);
+            mergedSessions = [
+              existingEmpty || {
+                id: Date.now(),
+                title: 'New Chat',
+                messages: [],
+                timestamp: Date.now(),
+              },
+            ];
+          } else {
+            mergedSessions.sort((a, b) => (b.timestamp || b.id) - (a.timestamp || a.id));
+          }
+
+          cloudHydratedUidRef.current = uid;
+          localStorage.setItem('kevin_cloud_migrated_uid', uid);
+
+          setSessions(mergedSessions);
+          saveChatHistory(mergedSessions);
+
+          const savedId = Number(localStorage.getItem('kevin_current_session_id') || 0);
+          const targetSession =
+            mergedSessions.find((s) => s.id === savedId) ||
+            mergedSessions.find((s) => !isNewsChannelSession(s)) ||
+            mergedSessions[0];
+          if (targetSession) {
+            setCurrentSessionId(targetSession.id);
+            setMessages(targetSession.messages);
+          }
+
+          if (unsyncedLocalWithMsgs.length > 0) {
+            void syncChatSessionsToCloud(uid, mergedSessions).catch((err) => {
+              console.warn('Initial cloud chat migration warning:', err);
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('Cloud hydration warning:', err);
+      }
+    };
+
+    const unsubscribeAuth = onAuthStateChanged(auth, (firebaseUser) => {
+      if (!active) return;
+      if (firebaseUser?.uid) {
+        setAuthUid(firebaseUser.uid);
+        void hydrateForUser(firebaseUser.uid);
+      } else {
+        setAuthUid(null);
+        cloudHydratedUidRef.current = null;
+        settingsHydratedUidRef.current = null;
+        resetCloudSyncCache();
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribeAuth();
+    };
+  }, []);
+
+  // Auto-sync finalized chat sessions & messages to Firestore when logged in
+  useEffect(() => {
+    if (!authUid || cloudHydratedUidRef.current !== authUid || isGenerating) return;
+    const timer = window.setTimeout(() => {
+      void syncChatSessionsToCloud(authUid, latestSessionsRef.current).catch((err) => {
+        console.warn('Cloud chat sync warning:', err);
+      });
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [sessions, isGenerating, authUid]);
+
+  // Flush pending cloud chat sync on pagehide
+  useEffect(() => {
+    const flushCloudChats = () => {
+      if (authUid && cloudHydratedUidRef.current === authUid && auth.currentUser?.uid === authUid) {
+        void syncChatSessionsToCloud(authUid, latestSessionsRef.current).catch(() => undefined);
+      }
+    };
+    window.addEventListener('pagehide', flushCloudChats);
+    return () => {
+      window.removeEventListener('pagehide', flushCloudChats);
+    };
+  }, [authUid]);
+
+  // Auto-sync user settings & preferences to Firestore whenever changed
+  useEffect(() => {
+    if (
+      !authUid ||
+      settingsHydratedUidRef.current !== authUid ||
+      isApplyingCloudSettingsRef.current
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void saveUserSettingsToCloud(authUid, {
+        displayName: userName,
+        customInstructions,
+        newsCustomInstructions,
+        theme,
+        selectedModel,
+        permissions: agentPermissions,
+        favorites: getFavorites(),
+      }).catch((err) => {
+        console.warn('Cloud settings sync warning:', err);
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    authUid,
+    userName,
+    customInstructions,
+    newsCustomInstructions,
+    theme,
+    selectedModel,
+    agentPermissions,
+  ]);
+
+  // Sync live football favorites to Firestore when user favorites teams/matches
+  useEffect(() => {
+    const handleFavoritesUpdated = (ev: Event) => {
+      if (
+        !authUid ||
+        settingsHydratedUidRef.current !== authUid ||
+        isApplyingCloudSettingsRef.current
+      ) {
+        return;
+      }
+      const detail = (ev as CustomEvent<{ matches: string[]; teams: string[] }>).detail || getFavorites();
+      void saveUserSettingsToCloud(authUid, {
+        displayName: userNameRef.current,
+        customInstructions: customInstructionsRef.current,
+        newsCustomInstructions: newsCustomInstructionsRef.current,
+        theme: themeRef.current,
+        selectedModel: selectedModelRef.current,
+        permissions: agentPermissionsRef.current,
+        favorites: detail,
+      }).catch((err) => {
+        console.warn('Cloud favorites sync warning:', err);
+      });
+    };
+    window.addEventListener('iziFootballFavoritesUpdated', handleFavoritesUpdated);
+    return () => {
+      window.removeEventListener('iziFootballFavoritesUpdated', handleFavoritesUpdated);
+    };
+  }, [authUid]);
+
   const updateSessionMessages = (newMessages: Message[]) => {
     setMessages(newMessages);
     setSessions(prev => prev.map(s => {
@@ -1800,6 +2085,11 @@ export default function App() {
 
   const deleteSession = (id: number, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
+    if (authUid) {
+      void deleteChatSessionFromCloud(authUid, id).catch((err) => {
+        console.warn('Cloud delete chat warning:', err);
+      });
+    }
     const regularRemaining = sessions.filter(s => s.id !== id && !isNewsChannelSession(s));
     if (regularRemaining.length === 0) {
       const newId = Date.now();
@@ -1822,6 +2112,11 @@ export default function App() {
   };
 
   const clearAllSessions = () => {
+    if (authUid) {
+      void clearAllUserChatsInCloud(authUid).catch((err) => {
+        console.warn('Cloud clear all chats warning:', err);
+      });
+    }
     const timestamp = Date.now();
     const freshSession: ChatSession = {
       id: timestamp,
@@ -3218,6 +3513,50 @@ export default function App() {
                     localStorage.removeItem('kevin_user_name');
                     localStorage.removeItem('kevin_ai_user_name');
                     localStorage.removeItem('kevin_user_account');
+                    localStorage.removeItem('kevin_cloud_migrated_uid');
+                    localStorage.removeItem('kevin_ai_chat_history');
+                    localStorage.removeItem('kevin_ai_chats');
+                    localStorage.removeItem('kevin_current_session_id');
+                    localStorage.removeItem('kevin_custom_instructions');
+                    localStorage.removeItem('kevin_ai_custom_instructions');
+                    localStorage.removeItem('kevin_news_custom_instructions');
+                    localStorage.removeItem('kevin_ai_news_custom_instructions');
+                    localStorage.removeItem('kevin_ai_selected_model');
+                    localStorage.removeItem('kevin_ai_agent_permissions');
+                    localStorage.removeItem('izi_ai_football_favorites_v2');
+                    cloudHydratedUidRef.current = null;
+                    settingsHydratedUidRef.current = null;
+                    resetCloudSyncCache();
+                    setAuthUid(null);
+                    const freshId = Date.now();
+                    const freshSession: ChatSession = {
+                      id: freshId,
+                      title: 'New Chat',
+                      messages: [],
+                      timestamp: freshId,
+                    };
+                    setSessions([freshSession]);
+                    setCurrentSessionId(freshId);
+                    setMessages([]);
+                    setChatSearchQuery('');
+                    setDrawerOpen(false);
+                    setActiveNewsPopup(null);
+                    setCustomInstructions('');
+                    setTempCustomInstructions('');
+                    setNewsCustomInstructions('');
+                    setTempNewsCustomInstructions('');
+                    setSelectedModel('Kevin pro');
+                    const resetPerms: AgentPermissions = {
+                      autoSend: true,
+                      autoCall: true,
+                      autoPlayYouTube: true,
+                      whatsappAutoReply: false,
+                      whatsappAutoReplyPausedUntil: 0,
+                      whatsappReplyStyle: '',
+                    };
+                    setAgentPermissions(resetPerms);
+                    saveAgentPermissions(resetPerms);
+                    saveFavorites({ matches: [], teams: [] }, { silent: true });
                     setUserName('');
                     setUserAccountLabel('');
                     setTempUserName('');

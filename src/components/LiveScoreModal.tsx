@@ -1159,6 +1159,11 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
 
   // Favorites state
   const [favorites, setFavorites] = useState<FavoritesState>(() => getFavorites());
+  useEffect(() => {
+    if (isOpen) {
+      setFavorites(getFavorites());
+    }
+  }, [isOpen]);
 
   // Standings state
   const [leagueStandings, setLeagueStandings] = useState<Record<string, StandingRow[]>>({});

@@ -81,6 +81,161 @@ service cloud.firestore {
              data.updatedAt is timestamp;
     }
 
+    function isValidUserSettings(data, userId) {
+      return data.keys().hasAll([
+               'userId',
+               'displayName',
+               'customInstructions',
+               'newsCustomInstructions',
+               'theme',
+               'selectedModel',
+               'autoSend',
+               'autoCall',
+               'autoPlayYouTube',
+               'whatsappAutoReply',
+               'whatsappAutoReplyPausedUntil',
+               'whatsappReplyStyle',
+               'favoriteMatches',
+               'favoriteTeams',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId',
+               'displayName',
+               'customInstructions',
+               'newsCustomInstructions',
+               'theme',
+               'selectedModel',
+               'autoSend',
+               'autoCall',
+               'autoPlayYouTube',
+               'whatsappAutoReply',
+               'whatsappAutoReplyPausedUntil',
+               'whatsappReplyStyle',
+               'favoriteMatches',
+               'favoriteTeams',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.userId is string &&
+             isValidId(data.userId) &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.displayName is string &&
+             data.displayName.size() <= 100 &&
+             data.customInstructions is string &&
+             data.customInstructions.size() <= 4000 &&
+             data.newsCustomInstructions is string &&
+             data.newsCustomInstructions.size() <= 4000 &&
+             data.theme is string &&
+             data.theme.size() <= 10 &&
+             data.theme in ['light', 'dark'] &&
+             data.selectedModel is string &&
+             data.selectedModel.size() <= 32 &&
+             data.selectedModel in ['Kevin pro', 'Prodix pro', 'Kevin 1.3 Lite'] &&
+             data.autoSend is bool &&
+             data.autoCall is bool &&
+             data.autoPlayYouTube is bool &&
+             data.whatsappAutoReply is bool &&
+             data.whatsappAutoReplyPausedUntil is number &&
+             data.whatsappAutoReplyPausedUntil >= 0 &&
+             data.whatsappReplyStyle is string &&
+             data.whatsappReplyStyle.size() <= 500 &&
+             data.favoriteMatches is list &&
+             data.favoriteMatches.size() <= 100 &&
+             (data.favoriteMatches.size() == 0 || (data.favoriteMatches[0] is string && data.favoriteMatches[0].size() <= 128)) &&
+             data.favoriteTeams is list &&
+             data.favoriteTeams.size() <= 100 &&
+             (data.favoriteTeams.size() == 0 || (data.favoriteTeams[0] is string && data.favoriteTeams[0].size() <= 128)) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidChatSession(data, chatId) {
+      return data.keys().hasAll(['chatId', 'userId', 'title', 'timestamp', 'isNewsChannel', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['chatId', 'userId', 'title', 'timestamp', 'isNewsChannel', 'createdAt', 'updatedAt']) &&
+             data.chatId is string &&
+             isValidId(data.chatId) &&
+             data.chatId == chatId &&
+             data.userId is string &&
+             isValidId(data.userId) &&
+             data.userId == request.auth.uid &&
+             data.title is string &&
+             data.title.size() <= 200 &&
+             data.timestamp is number &&
+             data.timestamp >= 0 &&
+             data.isNewsChannel is bool &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, chatId, messageId) {
+      return data.keys().hasAll([
+               'messageId',
+               'chatId',
+               'userId',
+               'sender',
+               'text',
+               'timestamp',
+               'orderIndex',
+               'status',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'messageId',
+               'chatId',
+               'userId',
+               'sender',
+               'text',
+               'timestamp',
+               'orderIndex',
+               'status',
+               'imageUrl',
+               'docName',
+               'docType',
+               'docSize',
+               'docTitle',
+               'docFormat',
+               'sourceUrls',
+               'sourceTitles',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.messageId is string &&
+             isValidId(data.messageId) &&
+             data.messageId == messageId &&
+             data.chatId is string &&
+             isValidId(data.chatId) &&
+             data.chatId == chatId &&
+             data.userId is string &&
+             isValidId(data.userId) &&
+             data.userId == request.auth.uid &&
+             data.sender is string &&
+             data.sender.size() <= 16 &&
+             data.sender in ['user', 'kevin'] &&
+             data.text is string &&
+             data.text.size() <= 50000 &&
+             data.timestamp is string &&
+             data.timestamp.size() <= 64 &&
+             data.orderIndex is number &&
+             data.orderIndex >= 0 &&
+             data.status is string &&
+             data.status.size() <= 16 &&
+             data.status in ['sent', 'delivered', 'read'] &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2000)) &&
+             (!('docName' in data) || (data.docName is string && data.docName.size() <= 200)) &&
+             (!('docType' in data) || (data.docType is string && data.docType.size() <= 32)) &&
+             (!('docSize' in data) || (data.docSize is string && data.docSize.size() <= 32)) &&
+             (!('docTitle' in data) || (data.docTitle is string && data.docTitle.size() <= 200)) &&
+             (!('docFormat' in data) || (data.docFormat is string && data.docFormat.size() <= 16)) &&
+             (!('sourceUrls' in data) || (data.sourceUrls is list && data.sourceUrls.size() <= 25 && (data.sourceUrls.size() == 0 || (data.sourceUrls[0] is string && data.sourceUrls[0].size() <= 1000)))) &&
+             (!('sourceTitles' in data) || (data.sourceTitles is list && data.sourceTitles.size() <= 25 && (data.sourceTitles.size() == 0 || (data.sourceTitles[0] is string && data.sourceTitles[0].size() <= 300)))) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
     // --- Collection: /users/{userId} (Public-safe account profile) ---
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
@@ -134,6 +289,123 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['photoURL', 'updatedAt']);
 
         allow delete: if false;
+      }
+    }
+
+    // --- Collection: /userSettings/{userId} (Per-User Synced App Preferences) ---
+    match /userSettings/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserSettings(incoming(), userId) &&
+        isOwner(userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserSettings(incoming(), userId) &&
+        isOwner(userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'customInstructions',
+          'newsCustomInstructions',
+          'theme',
+          'selectedModel',
+          'autoSend',
+          'autoCall',
+          'autoPlayYouTube',
+          'whatsappAutoReply',
+          'whatsappAutoReplyPausedUntil',
+          'whatsappReplyStyle',
+          'favoriteMatches',
+          'favoriteTeams',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // --- Collection: /chats/{chatId} (Cloud Chat History Sessions) ---
+    match /chats/{chatId} {
+      allow get: if isSignedIn() && isValidId(chatId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+        isValidId(chatId) &&
+        isValidChatSession(incoming(), chatId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(chatId) &&
+        isValidChatSession(incoming(), chatId) &&
+        existing().userId == request.auth.uid &&
+        incoming().userId == existing().userId &&
+        incoming().chatId == existing().chatId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'timestamp', 'isNewsChannel', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(chatId) && existing().userId == request.auth.uid;
+
+      // --- Subcollection: /chats/{chatId}/messages/{messageId} ---
+      match /messages/{messageId} {
+        allow get: if isSignedIn() &&
+          isValidId(chatId) &&
+          isValidId(messageId) &&
+          existing().userId == request.auth.uid &&
+          get(/databases/$(database)/documents/chats/$(chatId)).data.userId == request.auth.uid;
+
+        allow list: if isSignedIn() && existing().userId == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+          isValidId(chatId) &&
+          isValidId(messageId) &&
+          isValidChatMessage(incoming(), chatId, messageId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/chats/$(chatId)) &&
+          getAfter(/databases/$(database)/documents/chats/$(chatId)).data.userId == request.auth.uid;
+
+        allow update: if isSignedIn() &&
+          isValidId(chatId) &&
+          isValidId(messageId) &&
+          isValidChatMessage(incoming(), chatId, messageId) &&
+          existing().userId == request.auth.uid &&
+          get(/databases/$(database)/documents/chats/$(chatId)).data.userId == request.auth.uid &&
+          incoming().userId == existing().userId &&
+          incoming().chatId == existing().chatId &&
+          incoming().messageId == existing().messageId &&
+          incoming().sender == existing().sender &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'text',
+            'status',
+            'timestamp',
+            'orderIndex',
+            'imageUrl',
+            'docName',
+            'docType',
+            'docSize',
+            'docTitle',
+            'docFormat',
+            'sourceUrls',
+            'sourceTitles',
+            'updatedAt'
+          ]);
+
+        allow delete: if isSignedIn() &&
+          isValidId(chatId) &&
+          isValidId(messageId) &&
+          existing().userId == request.auth.uid &&
+          get(/databases/$(database)/documents/chats/$(chatId)).data.userId == request.auth.uid;
       }
     }
   }

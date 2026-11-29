@@ -41,9 +41,12 @@ export function getFavorites(): FavoritesState {
   }
 }
 
-export function saveFavorites(favs: FavoritesState): void {
+export function saveFavorites(favs: FavoritesState, options?: { silent?: boolean }): void {
   try {
     localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(favs));
+    if (!options?.silent && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('iziFootballFavoritesUpdated', { detail: favs }));
+    }
   } catch {
     // ignore
   }

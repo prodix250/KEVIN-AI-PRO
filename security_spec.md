@@ -5,19 +5,21 @@
 2. **Account Registration Source of Truth**: An Email or Phone account is only considered registered in the database when BOTH `/users/{userId}` (`UserProfile`) and `/users/{userId}/private/info` (`UserPrivateInfo`) exist.
 3. **Atomic Split-Collection Creation**: Creating a user profile (`/users/{userId}`) and creating their private PII record (`/users/{userId}/private/info`) must occur atomically in the same batch (`existsAfter(...)` enforced in both directions).
 4. **Strict PII Isolation**: Emails, phone numbers, and login identifiers are stored exclusively inside `/users/{userId}/private/info`, strictly readable only by `request.auth.uid == userId`. Collection `list` queries are disabled (`allow list: if false`).
-5. **Immutable Fields & Temporal Integrity**: `uid`, `method`, `identifier`, and `createdAt` cannot be modified after creation; `createdAt` and `updatedAt` must equal `request.time`.
+5. **Immutable Fields & Temporal Integrity**: `uid`, `userId`, `chatId`, `messageId`, `sender`, `method`, `identifier`, and `createdAt` cannot be modified after creation; `createdAt` and `updatedAt` must equal `request.time`.
 6. **Provider Verification Integrity**: Claiming `method == 'google'` requires `request.auth.token.email_verified == true`.
+7. **Cloud Chat & Message Isolation**: Every `/chats/{chatId}` and `/chats/{chatId}/messages/{messageId}` record MUST carry `userId == request.auth.uid`. Collection `list` rules explicitly enforce `resource.data.userId == request.auth.uid` (no client trust), and message creation/updates verify parent chat ownership via `getAfter` / `get`.
+8. **User Settings Isolation & Schema Bounds**: `/userSettings/{userId}` allows `get`, `create`, and `update` strictly when `request.auth.uid == userId`, with `allow list: if false` and bounded arrays/strings on all preference fields.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Must All Return PERMISSION_DENIED)
 1. **Unauthenticated Profile Read (`GET /users/user123`)**: `auth: null` -> Denied.
 2. **Cross-User PII Snooping (`GET /users/victimUid/private/info`)**: `auth.uid: "attackerUid"` -> Denied.
-3. **Collection Enumeration (`LIST /users`)**: `auth.uid: "attackerUid"` -> Denied (`allow list: if false`).
-4. **Identity Spoofing on Create (`CREATE /users/victimUid`)**: `auth.uid: "attackerUid", data.uid: "victimUid"` -> Denied.
-5. **Shadow / Ghost Privilege Field (`CREATE /users/attackerUid`)**: Includes extra field `{ ..., isAdmin: true, role: "superadmin" }` -> Denied by `keys().hasOnly(...)`.
+3. **Collection Enumeration (`LIST /users` or `LIST /userSettings`)**: `auth.uid: "attackerUid"` -> Denied (`allow list: if false`).
+4. **Identity Spoofing on Create (`CREATE /users/victimUid` or `CREATE /chats/chat1` with `userId: victimUid`)**: `auth.uid: "attackerUid"` -> Denied.
+5. **Shadow / Ghost Privilege Field (`CREATE /users/attackerUid` or `CREATE /userSettings/attackerUid`)**: Includes extra field `{ ..., isAdmin: true, role: "superadmin" }` -> Denied by `keys().hasOnly(...)`.
 6. **Missing PII Atomic Batch (`CREATE /users/user123` alone without `/private/info`)**: Fails `existsAfter(/users/user123/private/info)` -> Denied.
-7. **Orphaned Private Info (`CREATE /users/user123/private/info` alone without `/users/user123`)**: Fails `existsAfter(/users/user123)` -> Denied.
-8. **Spoofed Google Method Without Verified Email (`CREATE /users/user123`)**: `method: "google"` with `token.email_verified: false` -> Denied.
-9. **Client Timestamp Forgery (`CREATE /users/user123`)**: `createdAt: new Date("2020-01-01")` instead of `request.time` -> Denied.
-10. **Immortal Field Mutation (`UPDATE /users/user123`)**: Attempts to change `method` or `uid` or `createdAt` -> Denied.
-11. **Value Poisoning / Oversight Size Attack (`UPDATE /users/user123`)**: Sets `displayName` to a 5,000-character string (> 100 limit) -> Denied.
-12. **Path Poisoning (`GET /users/bad.id$123`)**: Non-alphanumeric path ID failing `isValidId` regex `^[a-zA-Z0-9_-]+$` -> Denied.
+7. **Orphaned Chat Message (`CREATE /chats/victimChat/messages/msg1` where parent chat belongs to victim or does not exist)**: Fails `getAfter(/chats/chatId).data.userId == request.auth.uid` -> Denied.
+8. **Unfiltered Chat List Scraping (`LIST /chats` without `where('userId', '==', auth.uid)`)**: `resource.data.userId == request.auth.uid` rejects cross-user / unfiltered list queries -> Denied.
+9. **Client Timestamp Forgery (`CREATE /chats/chat1` or `CREATE /userSettings/user123`)**: `createdAt: new Date("2020-01-01")` instead of `request.time` -> Denied.
+10. **Immortal Field Mutation (`UPDATE /chats/chat1/messages/msg1`)**: Attempts to change `sender`, `userId`, `chatId`, or `createdAt` -> Denied.
+11. **Value Poisoning / Oversized Payload (`UPDATE /userSettings/user123` or `CREATE /chats/chat1/messages/msg1`)**: Sets `customInstructions` > 4,000 chars, `displayName` > 100 chars, or `favoriteTeams.size() > 100` -> Denied.
+12. **Path Poisoning (`GET /chats/bad.id$123`)**: Non-alphanumeric path ID failing `isValidId` regex `^[a-zA-Z0-9_-]+$` -> Denied.
