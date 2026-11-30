@@ -273,15 +273,21 @@ const launchNativeGoogleOAuth = (
   clientId: string,
   redirectPrefix: string,
   responseType: string,
-  loginHint?: string
-): Promise<{ accessToken: string; idToken?: string }> => {
+  loginHint?: string,
+  requireGmailScopes = true
+): Promise<{ accessToken?: string; idToken?: string }> => {
   const expectedState = generateOAuthNonce();
+  const requestedScopes = requireGmailScopes
+    ? ['openid', 'email', 'profile', ...GMAIL_SCOPES]
+    : ['openid', 'email', 'profile'];
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectPrefix,
     response_type: responseType,
-    scope: ['openid', 'email', 'profile', ...GMAIL_SCOPES].join(' '),
-    prompt: loginHint ? 'select_account' : 'consent select_account',
+    scope: requestedScopes.join(' '),
+    prompt: requireGmailScopes
+      ? (loginHint ? 'select_account' : 'consent select_account')
+      : 'select_account',
     include_granted_scopes: 'true',
     state: expectedState,
   });
@@ -293,7 +299,7 @@ const launchNativeGoogleOAuth = (
   }
   const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
 
-  return new Promise<{ accessToken: string; idToken?: string }>((resolve, reject) => {
+  return new Promise<{ accessToken?: string; idToken?: string }>((resolve, reject) => {
     let settled = false;
     const cleanup = () => {
       window.removeEventListener('kevinGmailAuthResult', onResult as EventListener);
@@ -305,10 +311,16 @@ const launchNativeGoogleOAuth = (
       settled = true;
       cleanup();
       const detail = ev?.detail || {};
-      if (detail.ok && detail.accessToken) {
+      const tokenStr = typeof detail.accessToken === 'string' && detail.accessToken.trim()
+        ? detail.accessToken.trim()
+        : undefined;
+      const idTokenStr = typeof detail.idToken === 'string' && detail.idToken.trim()
+        ? detail.idToken.trim()
+        : undefined;
+      if (detail.ok && (tokenStr || idTokenStr)) {
         resolve({
-          accessToken: String(detail.accessToken),
-          idToken: typeof detail.idToken === 'string' && detail.idToken.trim() ? detail.idToken.trim() : undefined,
+          accessToken: tokenStr,
+          idToken: idTokenStr,
         });
         return;
       }
@@ -346,7 +358,8 @@ const launchNativeGoogleOAuth = (
 
 const signInWithGoogleForGmailNativeApk = async (
   bridge: any,
-  loginHint?: string
+  loginHint?: string,
+  requireGmailScopes = true
 ): Promise<{
   user: GmailUser;
   accessToken: string;
@@ -359,23 +372,49 @@ const signInWithGoogleForGmailNativeApk = async (
   }
 
   const redirectPrefix = `https://${authDomain}/__/auth/handler`;
-  let authDetail: { accessToken: string; idToken?: string };
+  let authDetail: { accessToken?: string; idToken?: string };
   try {
-    authDetail = await launchNativeGoogleOAuth(bridge, clientId, redirectPrefix, 'id_token token', loginHint);
+    authDetail = await launchNativeGoogleOAuth(
+      bridge,
+      clientId,
+      redirectPrefix,
+      'id_token token',
+      loginHint,
+      requireGmailScopes
+    );
   } catch (err: any) {
     if (err?.oauthError === 'unsupported_response_type') {
-      authDetail = await launchNativeGoogleOAuth(bridge, clientId, redirectPrefix, 'token', loginHint);
+      authDetail = await launchNativeGoogleOAuth(
+        bridge,
+        clientId,
+        redirectPrefix,
+        'token',
+        loginHint,
+        requireGmailScopes
+      );
     } else {
       throw err;
     }
   }
 
-  const tokenEmail = await verifyGmailScopes(authDetail.accessToken);
-  const profileUser = await fetchGoogleProfileForToken(authDetail.accessToken, tokenEmail);
+  let tokenEmail: string | null = null;
+  if (requireGmailScopes) {
+    if (!authDetail.accessToken) {
+      throw new Error('GMAIL_MISSING_SCOPES');
+    }
+    tokenEmail = await verifyGmailScopes(authDetail.accessToken);
+  }
+  const profileUser: GmailUser = authDetail.accessToken
+    ? await fetchGoogleProfileForToken(authDetail.accessToken, tokenEmail)
+    : {
+        email: null,
+        displayName: null,
+        photoURL: null,
+      };
   let resolvedUser: GmailUser = profileUser;
   let firebaseSignedIn = false;
 
-  const tryFirebaseCredSignIn = async (idToken: string | null, accessToken: string) => {
+  const tryFirebaseCredSignIn = async (idToken: string | null, accessToken: string | null) => {
     const firebaseCred = GoogleAuthProvider.credential(idToken, accessToken);
     const credResult = await signInWithCredential(auth, firebaseCred);
     if (credResult?.user) {
@@ -390,10 +429,10 @@ const signInWithGoogleForGmailNativeApk = async (
   };
 
   try {
-    await tryFirebaseCredSignIn(authDetail.idToken || null, authDetail.accessToken);
+    await tryFirebaseCredSignIn(authDetail.idToken || null, authDetail.accessToken || null);
   } catch (credErr) {
     console.warn('APK Google Firebase credential sign-in primary attempt warning:', credErr);
-    if (authDetail.idToken) {
+    if (authDetail.idToken && authDetail.accessToken) {
       try {
         await tryFirebaseCredSignIn(null, authDetail.accessToken);
       } catch (fallbackErr) {
@@ -402,12 +441,18 @@ const signInWithGoogleForGmailNativeApk = async (
     }
   }
 
-  cachedAccessToken = authDetail.accessToken;
+  const finalAccessToken = authDetail.accessToken || '';
+  if (requireGmailScopes && finalAccessToken) {
+    cachedAccessToken = finalAccessToken;
+  }
   cachedNativeUser = resolvedUser;
-  return { user: resolvedUser, accessToken: cachedAccessToken, firebaseSignedIn };
+  return { user: resolvedUser, accessToken: finalAccessToken, firebaseSignedIn };
 };
 
-export const signInWithGoogleForGmail = async (loginHint?: string): Promise<{
+export const signInWithGoogleForGmail = async (
+  loginHint?: string,
+  options?: { requireGmailScopes?: boolean }
+): Promise<{
   user: GmailUser;
   accessToken: string;
 }> => {
@@ -415,25 +460,39 @@ export const signInWithGoogleForGmail = async (loginHint?: string): Promise<{
     return activeSignInPromise;
   }
 
+  const requireGmailScopes = options?.requireGmailScopes !== false;
+
   activeSignInPromise = (async () => {
     try {
       isSigningIn = true;
       const bridge = typeof window !== 'undefined' ? (window as any).KevinAgentBridge : null;
       if (isCapacitorApkRuntime() && typeof bridge?.startGmailAuth === 'function') {
-        return await signInWithGoogleForGmailNativeApk(bridge, loginHint);
+        return await signInWithGoogleForGmailNativeApk(bridge, loginHint, requireGmailScopes);
       }
 
-      let activeProvider = provider;
-      if (loginHint && loginHint.trim()) {
-        activeProvider = new GoogleAuthProvider();
-        for (const scope of GMAIL_SCOPES) {
-          activeProvider.addScope(scope);
+      let activeProvider: GoogleAuthProvider;
+      if (requireGmailScopes) {
+        activeProvider = provider;
+        if (loginHint && loginHint.trim()) {
+          activeProvider = new GoogleAuthProvider();
+          for (const scope of GMAIL_SCOPES) {
+            activeProvider.addScope(scope);
+          }
+          activeProvider.setCustomParameters({
+            prompt: 'select_account',
+            include_granted_scopes: 'true',
+            login_hint: loginHint.trim(),
+          });
         }
-        activeProvider.setCustomParameters({
+      } else {
+        activeProvider = new GoogleAuthProvider();
+        const customParams: Record<string, string> = {
           prompt: 'select_account',
-          include_granted_scopes: 'true',
-          login_hint: loginHint.trim(),
-        });
+        };
+        if (loginHint && loginHint.trim()) {
+          customParams.login_hint = loginHint.trim();
+        }
+        activeProvider.setCustomParameters(customParams);
       }
 
       const result = await signInWithPopup(
@@ -442,17 +501,19 @@ export const signInWithGoogleForGmail = async (loginHint?: string): Promise<{
         SafePopupRedirectResolver as unknown as PopupRedirectResolver
       );
       const credential = GoogleAuthProvider.credentialFromResult(result);
-      if (!credential?.accessToken) {
-        throw new Error('Failed to obtain Google OAuth access token.');
+      const accessToken = credential?.accessToken || '';
+      if (requireGmailScopes) {
+        if (!accessToken) {
+          throw new Error('Failed to obtain Google OAuth access token.');
+        }
+        // Verify granted OAuth scopes immediately so missing checkboxes on Google's consent
+        // screen give clear instructions instead of a confusing 403 loop.
+        await verifyGmailScopes(accessToken);
+        cachedAccessToken = accessToken;
       }
 
-      // Verify granted OAuth scopes immediately so missing checkboxes on Google's consent
-      // screen give clear instructions instead of a confusing 403 loop.
-      await verifyGmailScopes(credential.accessToken);
-
-      cachedAccessToken = credential.accessToken;
       cachedNativeUser = null;
-      return { user: result.user, accessToken: cachedAccessToken };
+      return { user: result.user, accessToken };
     } finally {
       isSigningIn = false;
       activeSignInPromise = null;
