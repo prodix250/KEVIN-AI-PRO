@@ -358,16 +358,6 @@ public class GmailAuthActivity extends AppCompatActivity {
                         }
                         return false;
                     }
-
-                    @Override
-                    public void onPageStarted(WebView v, String url, Bitmap favicon) {
-                        if (handlePotentialCallbackUrl(url)) {
-                            v.stopLoading();
-                            popupDialog.dismiss();
-                            return;
-                        }
-                        super.onPageStarted(v, url, favicon);
-                    }
                 });
                 popupDialog.show();
                 WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
@@ -437,7 +427,7 @@ public class GmailAuthActivity extends AppCompatActivity {
             return true;
         }
 
-        if (!TextUtils.isEmpty(accessToken) || !TextUtils.isEmpty(idToken)) {
+        if (!TextUtils.isEmpty(accessToken)) {
             if (!TextUtils.isEmpty(expectedState) && !expectedState.equals(state)) {
                 deliverError("state_mismatch", "Google OAuth state verification failed.");
                 return true;
@@ -445,7 +435,7 @@ public class GmailAuthActivity extends AppCompatActivity {
             finishedWithResult = true;
             Intent out = new Intent();
             out.putExtra(EXTRA_OK, true);
-            out.putExtra(EXTRA_ACCESS_TOKEN, accessToken != null ? accessToken : "");
+            out.putExtra(EXTRA_ACCESS_TOKEN, accessToken);
             out.putExtra(EXTRA_ID_TOKEN, idToken != null ? idToken : "");
             out.putExtra(EXTRA_SCOPE, scope != null ? scope : "");
             out.putExtra(EXTRA_EXPIRES_IN, expiresIn != null ? expiresIn : "");
@@ -454,7 +444,7 @@ public class GmailAuthActivity extends AppCompatActivity {
             return true;
         }
 
-        return false;
+        return true;
     }
 
     private void parseFormEncodedInto(String raw, Map<String, String> target) {
