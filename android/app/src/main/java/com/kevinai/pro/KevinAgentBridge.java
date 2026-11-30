@@ -9,6 +9,8 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import androidx.core.app.NotificationCompat;
 import android.content.ComponentName;
+import android.content.ContentResolver;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -17,8 +19,10 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
+import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.ExifInterface;
+import android.media.RingtoneManager;
 import android.media.audiofx.BassBoost;
 import android.media.audiofx.Equalizer;
 import android.media.audiofx.LoudnessEnhancer;
@@ -26,6 +30,7 @@ import android.media.audiofx.PresetReverb;
 import android.media.audiofx.Virtualizer;
 import android.net.Uri;
 import android.os.Build;
+import android.service.notification.StatusBarNotification;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
@@ -135,10 +140,10 @@ public class KevinAgentBridge {
             obj.put("whatsappAutoReplyPausedUntil", KevinAgentPrefs.getWhatsAppPausedUntil(activity));
             obj.put("whatsappAutoReplyPaused", KevinAgentPrefs.isWhatsAppAutoReplyPaused(activity));
             obj.put("whatsappAutoReplyCurrentlyActive", KevinAgentPrefs.isWhatsAppAutoReplyCurrentlyActive(activity));
-            obj.put("wakeWordEnabled", KevinAgentPrefs.isWakeWordEnabled(activity));
-            obj.put("wakeWordActive", KevinWakeWordService.isRunning);
-            obj.put("wakeWordEngine", KevinWakeWordService.activeEngine);
-            obj.put("wakeWordDiag", KevinWakeWordService.lastDiagnostic);
+            obj.put("wakeWordEnabled", false);
+            obj.put("wakeWordActive", false);
+            obj.put("wakeWordEngine", "Disabled");
+            obj.put("wakeWordDiag", "");
             obj.put("hasOverlayPermission", Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(activity));
             obj.put("hasNotificationPermission", Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
                     || ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED);
@@ -200,20 +205,10 @@ public class KevinAgentBridge {
 
     @JavascriptInterface
     public boolean setWakeWordEnabled(boolean enabled) {
-        KevinAgentPrefs.setWakeWordEnabled(activity, enabled);
-        if (enabled && ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
-            activity.runOnUiThread(() -> ActivityCompat.requestPermissions(
-                    activity,
-                    new String[] { Manifest.permission.RECORD_AUDIO },
-                    AGENT_PERMISSIONS_REQUEST_CODE
-            ));
-            dispatchAgentStatus();
-            return false;
-        }
-        KevinWakeWordService.syncWithPreferences(activity);
+        KevinAgentPrefs.setWakeWordEnabled(activity, false);
+        KevinWakeWordService.stopService(activity);
         dispatchAgentStatus();
-        return enabled;
+        return false;
     }
 
     @JavascriptInterface
@@ -237,6 +232,170 @@ public class KevinAgentBridge {
     }
 
     public static final String NEWS_CHANNEL_ID = "kevin_daily_news_whistle_v1";
+    public static final String FOOTBALL_CHANNEL_ID = "kevin_live_score_alerts_v1";
+    private static final String FOOTBALL_SHADE_CHANNEL_ID = "kevin_live_score_shade_v1";
+    private static final long FOOTBALL_HEADS_UP_DURATION_MS = 3200L;
+
+    @JavascriptInterface
+    public void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        if (ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                ActivityCompat.requestPermissions(
+                        activity,
+                        new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                        AGENT_PERMISSIONS_REQUEST_CODE
+                );
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    @JavascriptInterface
+    public boolean showNotification(String title, String message) {
+        return showFootballNotification(title, message, "", "");
+    }
+
+    @JavascriptInterface
+    public boolean showFootballNotification(String title, String message, String notifId, String matchId) {
+        try {
+            NotificationManager nm = (NotificationManager) activity.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return false;
+
+            boolean notificationsEnabled = Build.VERSION.SDK_INT < Build.VERSION_CODES.N || nm.areNotificationsEnabled();
+
+            int whistleResId = activity.getResources().getIdentifier(
+                    "kevin_news_whistle",
+                    "raw",
+                    activity.getPackageName()
+            );
+            Uri customSoundUri = whistleResId != 0
+                    ? Uri.parse(ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + activity.getPackageName() + "/" + whistleResId)
+                    : RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel channel = new NotificationChannel(
+                        FOOTBALL_CHANNEL_ID,
+                        "Izi AI Live Score Alerts",
+                        NotificationManager.IMPORTANCE_HIGH
+                );
+                channel.setDescription("Ibitego, amakarita n'amakuru y'ikipe wakunze muri Live Score");
+                channel.enableVibration(true);
+                channel.setVibrationPattern(new long[]{0, 260, 120, 260});
+                channel.enableLights(true);
+                channel.setLightColor(Color.parseColor("#10b981"));
+                channel.setShowBadge(true);
+                channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+
+                AudioAttributes audioAttributes = new AudioAttributes.Builder()
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .build();
+                channel.setSound(customSoundUri, audioAttributes);
+                nm.createNotificationChannel(channel);
+
+                NotificationChannel shadeChannel = new NotificationChannel(
+                        FOOTBALL_SHADE_CHANNEL_ID,
+                        "Izi AI Live Score Panel",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                );
+                shadeChannel.setDescription("Amakuru ya Live Score abikwa muri notification panel");
+                shadeChannel.enableVibration(false);
+                shadeChannel.setSound(null, null);
+                shadeChannel.setShowBadge(true);
+                shadeChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(shadeChannel);
+            }
+
+            String safeTitle = !TextUtils.isEmpty(title) ? title : "⚽ Izi AI Live Score";
+            String safeMessage = !TextUtils.isEmpty(message) ? message : "Hari impinduka mu mukino w'ikipe wakunze.";
+            String keySeed = !TextUtils.isEmpty(notifId)
+                    ? notifId
+                    : (!TextUtils.isEmpty(matchId) ? matchId + "_" + safeTitle : safeTitle + "_" + safeMessage);
+            final int reqCode = 40000 + (Math.abs(keySeed.hashCode()) % 100000);
+            final long postedAtMs = System.currentTimeMillis();
+
+            Intent openIntent = new Intent(activity, MainActivity.class);
+            openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            openIntent.putExtra("from_live_score", true);
+            openIntent.putExtra("from_live_score_match_id", matchId != null ? matchId : "");
+
+            PendingIntent pendingIntent = PendingIntent.getActivity(
+                    activity,
+                    reqCode,
+                    openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+
+            NotificationCompat.BigTextStyle bigStyle = new NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(safeTitle)
+                    .bigText(safeMessage);
+
+            NotificationCompat.Builder headsUpBuilder = new NotificationCompat.Builder(activity, FOOTBALL_CHANNEL_ID)
+                    .setSmallIcon(com.kevinai.pro.R.mipmap.ic_launcher)
+                    .setContentTitle(safeTitle)
+                    .setContentText(safeMessage)
+                    .setStyle(bigStyle)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                    .setWhen(postedAtMs)
+                    .setShowWhen(true)
+                    .setAutoCancel(true)
+                    .setOngoing(false)
+                    .setContentIntent(pendingIntent)
+                    .setVibrate(new long[]{0, 260, 120, 260})
+                    .setSound(customSoundUri)
+                    .setDefaults(Notification.DEFAULT_LIGHTS | Notification.DEFAULT_VIBRATE)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+
+            nm.notify(reqCode, headsUpBuilder.build());
+
+            final Context appCtx = activity.getApplicationContext();
+            bridgeHandler.postDelayed(() -> {
+                try {
+                    NotificationManager delayedNm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (delayedNm == null) return;
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        boolean stillActive = false;
+                        for (StatusBarNotification sbn : delayedNm.getActiveNotifications()) {
+                            if (sbn.getId() == reqCode) {
+                                stillActive = true;
+                                break;
+                            }
+                        }
+                        if (!stillActive) return;
+                    }
+
+                    NotificationCompat.Builder shadeBuilder = new NotificationCompat.Builder(appCtx, FOOTBALL_SHADE_CHANNEL_ID)
+                            .setSmallIcon(com.kevinai.pro.R.mipmap.ic_launcher)
+                            .setContentTitle(safeTitle)
+                            .setContentText(safeMessage)
+                            .setStyle(new NotificationCompat.BigTextStyle().setBigContentTitle(safeTitle).bigText(safeMessage))
+                            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                            .setWhen(postedAtMs)
+                            .setShowWhen(true)
+                            .setAutoCancel(true)
+                            .setOngoing(false)
+                            .setSilent(true)
+                            .setOnlyAlertOnce(true)
+                            .setDefaults(0)
+                            .setContentIntent(pendingIntent)
+                            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+
+                    delayedNm.notify(reqCode, shadeBuilder.build());
+                } catch (Throwable ignored) {}
+            }, FOOTBALL_HEADS_UP_DURATION_MS);
+
+            return notificationsEnabled;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
 
     @JavascriptInterface
     public boolean showNewsNotification(String title, String preview, String slotId) {
@@ -1020,12 +1179,19 @@ public class KevinAgentBridge {
     }
 
     private JSONArray queryMatchingSongsArray(String query, int limit) {
+        return queryMatchingSongsInternal(query, limit, false);
+    }
+
+    private JSONArray queryMatchingSongsInternal(String query, int limit, boolean strictMode) {
         JSONArray results = new JSONArray();
         if (!hasAudioStoragePermission()) {
             return results;
         }
         List<String> queryTokens = tokenizeMusicQuery(query);
         String normalizedQuery = normalizeForSearch(query);
+        if (strictMode && TextUtils.isEmpty(normalizedQuery) && queryTokens.isEmpty()) {
+            return results;
+        }
 
         String[] projection = new String[] {
                 android.provider.MediaStore.Audio.Media._ID,
@@ -1041,6 +1207,7 @@ public class KevinAgentBridge {
 
         class ScoredSong {
             int score;
+            int titleLen;
             JSONObject json;
         }
         List<ScoredSong> scored = new ArrayList<>();
@@ -1079,33 +1246,74 @@ public class KevinAgentBridge {
                 if (TextUtils.isEmpty(effectiveTitle)) continue;
 
                 int score = 1;
-                if (!queryTokens.isEmpty()) {
-                    String normTitle = normalizeForSearch(effectiveTitle);
+                String normTitle = normalizeForSearch(effectiveTitle);
+                if (!queryTokens.isEmpty() || !TextUtils.isEmpty(normalizedQuery)) {
                     String normArtist = normalizeForSearch(artist);
                     String normAlbum = normalizeForSearch(album);
                     String normFile = normalizeForSearch(displayName + " " + path);
                     String combined = normTitle + " " + normArtist + " " + normAlbum + " " + normFile;
+                    String[] titleWords = normTitle.split("\\s+");
+                    java.util.Set<String> titleWordSet = new java.util.HashSet<>(java.util.Arrays.asList(titleWords));
+                    String[] artistWords = normArtist.split("\\s+");
+                    java.util.Set<String> artistWordSet = new java.util.HashSet<>(java.util.Arrays.asList(artistWords));
+
                     int matchedTokens = 0;
+                    int exactWordMatches = 0;
                     for (String token : queryTokens) {
-                        if (normTitle.contains(token)) {
+                        if (titleWordSet.contains(token)) {
+                            score += 9;
+                            matchedTokens++;
+                            exactWordMatches++;
+                        } else if (normTitle.contains(token) && (!strictMode || token.length() >= 3)) {
                             score += 5;
                             matchedTokens++;
-                        } else if (normArtist.contains(token)) {
+                        } else if (artistWordSet.contains(token)) {
+                            score += 6;
+                            matchedTokens++;
+                            exactWordMatches++;
+                        } else if (normArtist.contains(token) && (!strictMode || token.length() >= 4)) {
                             score += 4;
                             matchedTokens++;
-                        } else if (combined.contains(token)) {
+                        } else if (!strictMode && combined.contains(token)) {
                             score += 2;
+                            matchedTokens++;
+                        } else if (strictMode && token.length() >= 4 && normalizeForSearch(displayName).contains(token)) {
+                            score += 3;
                             matchedTokens++;
                         }
                     }
-                    if (!TextUtils.isEmpty(normalizedQuery) && normTitle.equals(normalizedQuery)) {
-                        score += 20;
-                    } else if (!TextUtils.isEmpty(normalizedQuery) && normTitle.contains(normalizedQuery)) {
-                        score += 10;
+
+                    boolean exactTitleMatch = !TextUtils.isEmpty(normalizedQuery) && normTitle.equals(normalizedQuery);
+                    boolean containsFullQueryInTitle = !TextUtils.isEmpty(normalizedQuery) && normalizedQuery.length() >= 3 && normTitle.contains(normalizedQuery);
+                    boolean containsFullQueryInArtistTitle = !TextUtils.isEmpty(normalizedQuery)
+                            && normalizedQuery.length() >= 4
+                            && ((normTitle + " " + normArtist).contains(normalizedQuery) || (normArtist + " " + normTitle).contains(normalizedQuery));
+
+                    if (exactTitleMatch) {
+                        score += 40;
+                    } else if (containsFullQueryInTitle) {
+                        score += 18;
+                    } else if (containsFullQueryInArtistTitle) {
+                        score += 14;
                     }
-                    if (matchedTokens == 0) continue;
+
+                    if (matchedTokens == 0 && !exactTitleMatch && !containsFullQueryInTitle) continue;
                     if (queryTokens.size() >= 2 && matchedTokens == queryTokens.size()) {
-                        score += 8;
+                        score += 12;
+                    }
+                    if (strictMode) {
+                        if (exactTitleMatch || containsFullQueryInTitle || containsFullQueryInArtistTitle) {
+                            // Accepted high-confidence phrase match
+                        } else if (queryTokens.size() == 1) {
+                            String singleTok = queryTokens.get(0);
+                            boolean strongSingle = exactWordMatches > 0
+                                    || normTitle.startsWith(singleTok)
+                                    || (singleTok.length() >= 4 && (normTitle.contains(singleTok) || normArtist.contains(singleTok)));
+                            if (!strongSingle) continue;
+                        } else {
+                            int minNeeded = Math.max(2, (int) Math.ceil(queryTokens.size() * 0.6));
+                            if (matchedTokens < minNeeded) continue;
+                        }
                     }
                 }
 
@@ -1122,9 +1330,10 @@ public class KevinAgentBridge {
 
                 ScoredSong ss = new ScoredSong();
                 ss.score = score;
+                ss.titleLen = normTitle.length();
                 ss.json = song;
                 scored.add(ss);
-                if (queryTokens.isEmpty() && scored.size() >= limit) {
+                if (queryTokens.isEmpty() && TextUtils.isEmpty(normalizedQuery) && scored.size() >= limit) {
                     break;
                 }
             }
@@ -1132,8 +1341,12 @@ public class KevinAgentBridge {
             return results;
         }
 
-        if (!queryTokens.isEmpty()) {
-            scored.sort((a, b) -> Integer.compare(b.score, a.score));
+        if (!queryTokens.isEmpty() || !TextUtils.isEmpty(normalizedQuery)) {
+            scored.sort((a, b) -> {
+                int cmp = Integer.compare(b.score, a.score);
+                if (cmp != 0) return cmp;
+                return Integer.compare(a.titleLen, b.titleLen);
+            });
         }
         int maxCount = Math.min(limit, scored.size());
         for (int i = 0; i < maxCount; i++) {
@@ -1520,28 +1733,95 @@ public class KevinAgentBridge {
             if ("create_playlist".equals(action) || "add_to_playlist".equals(action)) {
                 String pName = !TextUtils.isEmpty(playlistName) ? playlistName : (!TextUtils.isEmpty(query) ? query : "Kevin Mix");
                 JSONArray matchedSongs = new JSONArray();
+                JSONArray matchedTitles = new JSONArray();
+                JSONArray missingSongs = new JSONArray();
+                JSONArray uiSongTitles = new JSONArray();
                 Set<String> seenIds = new LinkedHashSet<>();
-                JSONArray requestedSongs = req.optJSONArray("songs");
-                if (requestedSongs != null && requestedSongs.length() > 0) {
-                    for (int i = 0; i < requestedSongs.length(); i++) {
-                        String sq = requestedSongs.optString(i, "").trim();
-                        if (TextUtils.isEmpty(sq)) continue;
-                        JSONArray found = queryMatchingSongsArray(sq, 6);
-                        for (int j = 0; j < found.length(); j++) {
-                            JSONObject s = found.optJSONObject(j);
-                            if (s != null && seenIds.add(s.optString("id", s.optString("title", "")))) {
-                                matchedSongs.put(s);
+                Set<String> seenUiTitles = new LinkedHashSet<>();
+
+                List<String> requestedSongQueries = new ArrayList<>();
+                JSONArray requestedSongsArr = req.optJSONArray("songs");
+                if (requestedSongsArr != null) {
+                    for (int i = 0; i < requestedSongsArr.length(); i++) {
+                        Object rawItem = requestedSongsArr.opt(i);
+                        String sq = "";
+                        if (rawItem instanceof JSONObject) {
+                            JSONObject obj = (JSONObject) rawItem;
+                            sq = obj.optString("title", obj.optString("song_title", obj.optString("name", ""))).trim();
+                            String art = obj.optString("artist", "").trim();
+                            if (!TextUtils.isEmpty(art) && !sq.toLowerCase(Locale.ROOT).contains(art.toLowerCase(Locale.ROOT))) {
+                                sq = (sq + " " + art).trim();
+                            }
+                        } else if (rawItem != null) {
+                            sq = String.valueOf(rawItem).trim();
+                        }
+                        if (!TextUtils.isEmpty(sq)) {
+                            requestedSongQueries.add(sq);
+                        }
+                    }
+                } else {
+                    String rawSongsStr = req.optString("songs", "").trim();
+                    if (!TextUtils.isEmpty(rawSongsStr)) {
+                        for (String part : rawSongsStr.split("[\\n,;]+")) {
+                            String clean = part.trim();
+                            if (!TextUtils.isEmpty(clean)) {
+                                requestedSongQueries.add(clean);
                             }
                         }
                     }
                 }
-                if (matchedSongs.length() == 0) {
-                    String searchTerms = (!TextUtils.isEmpty(query) ? query : (!TextUtils.isEmpty(artist) ? artist : songTitle));
-                    JSONArray found = queryMatchingSongsArray(searchTerms, 25);
-                    if (found.length() == 0 && !TextUtils.isEmpty(searchTerms)) {
-                        found = queryMatchingSongsArray("", 15);
+
+                boolean hasExplicitSongs = !requestedSongQueries.isEmpty();
+                if (hasExplicitSongs) {
+                    for (String sq : requestedSongQueries) {
+                        JSONArray found = queryMatchingSongsInternal(sq, 5, true);
+                        JSONObject picked = null;
+                        for (int j = 0; j < found.length(); j++) {
+                            JSONObject candidate = found.optJSONObject(j);
+                            if (candidate == null) continue;
+                            String cid = candidate.optString("id", candidate.optString("title", ""));
+                            if (seenIds.add(cid)) {
+                                picked = candidate;
+                                break;
+                            }
+                        }
+                        if (picked != null) {
+                            matchedSongs.put(picked);
+                            String pickedTitle = picked.optString("title", sq).trim();
+                            matchedTitles.put(pickedTitle);
+                            if (seenUiTitles.add(pickedTitle.toLowerCase(Locale.ROOT))) {
+                                uiSongTitles.put(pickedTitle);
+                            }
+                        } else {
+                            missingSongs.put(sq);
+                            if (seenUiTitles.add(sq.toLowerCase(Locale.ROOT))) {
+                                uiSongTitles.put(sq);
+                            }
+                        }
                     }
-                    matchedSongs = found;
+                } else {
+                    String searchTerms = (!TextUtils.isEmpty(songTitle) ? songTitle : (!TextUtils.isEmpty(artist) ? artist : "")).trim();
+                    if (TextUtils.isEmpty(searchTerms) && !TextUtils.isEmpty(query) && !query.equalsIgnoreCase(pName)) {
+                        searchTerms = query;
+                    }
+                    if (!TextUtils.isEmpty(searchTerms)) {
+                        JSONArray found = queryMatchingSongsInternal(searchTerms, 25, true);
+                        for (int j = 0; j < found.length(); j++) {
+                            JSONObject candidate = found.optJSONObject(j);
+                            if (candidate == null) continue;
+                            String cid = candidate.optString("id", candidate.optString("title", ""));
+                            if (seenIds.add(cid)) {
+                                matchedSongs.put(candidate);
+                                String cTitle = candidate.optString("title", "").trim();
+                                if (!TextUtils.isEmpty(cTitle)) {
+                                    matchedTitles.put(cTitle);
+                                    if (uiSongTitles.length() < 35 && seenUiTitles.add(cTitle.toLowerCase(Locale.ROOT))) {
+                                        uiSongTitles.put(cTitle);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 boolean append = "add_to_playlist".equals(action);
@@ -1552,17 +1832,16 @@ public class KevinAgentBridge {
                 pending.put("action", action);
                 pending.put("playlistName", pName);
                 pending.put("query", query);
-                JSONArray titles = new JSONArray();
-                for (int i = 0; i < Math.min(matchedSongs.length(), 10); i++) {
-                    JSONObject s = matchedSongs.optJSONObject(i);
-                    if (s != null) titles.put(s.optString("title", ""));
-                }
-                pending.put("songTitles", titles);
+                pending.put("explicitSongsOnly", hasExplicitSongs);
+                pending.put("songTitles", uiSongTitles);
 
                 final String finalPending = pending.toString();
                 activity.runOnUiThread(() -> launchLarkPlayerHome(larkPkg, finalPending));
 
                 result.put("songs", matchedSongs);
+                result.put("matchedTitles", matchedTitles);
+                result.put("missingSongs", missingSongs);
+                result.put("explicitSongsOnly", hasExplicitSongs);
                 result.put("playlistName", pName);
                 result.put("m3uPath", m3uPath);
                 result.put("playlists", new JSONArray(KevinAgentPrefs.getLarkPlaylistsJson(activity)));
@@ -2732,5 +3011,38 @@ public class KevinAgentBridge {
                     )
             );
         } catch (Exception ignored) {}
+    }
+
+    @JavascriptInterface
+    public String readClipboardText() {
+        final String[] result = new String[] { "" };
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        Runnable readTask = () -> {
+            try {
+                android.content.ClipboardManager clipboard =
+                        (android.content.ClipboardManager) activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+                if (clipboard != null && clipboard.hasPrimaryClip()) {
+                    android.content.ClipData clip = clipboard.getPrimaryClip();
+                    if (clip != null && clip.getItemCount() > 0) {
+                        CharSequence text = clip.getItemAt(0).coerceToText(activity);
+                        if (text != null) {
+                            result[0] = text.toString();
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                latch.countDown();
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            readTask.run();
+        } else {
+            bridgeHandler.post(readTask);
+            try {
+                latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {}
+        }
+        return result[0] != null ? result[0] : "";
     }
 }

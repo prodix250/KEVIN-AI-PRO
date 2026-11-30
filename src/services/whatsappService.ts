@@ -53,8 +53,19 @@ export function saveStoredWhatsAppChats(chats: WhatsAppChatItem[]): void {
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem(WHATSAPP_INBOX_STORAGE_KEY, JSON.stringify(chats));
+    window.dispatchEvent(new CustomEvent('kevinWhatsAppChatsUpdated', { detail: chats }));
   } catch (err) {
     console.error('Unable to save WhatsApp chats to localStorage:', err);
+  }
+}
+
+export function clearStoredWhatsAppChats(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(WHATSAPP_INBOX_STORAGE_KEY);
+    window.dispatchEvent(new CustomEvent('kevinWhatsAppChatsUpdated', { detail: [] }));
+  } catch {
+    // ignore storage errors
   }
 }
 

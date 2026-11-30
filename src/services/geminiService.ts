@@ -92,12 +92,162 @@ export interface LarkPlaylistItem {
   songs: DeviceSong[];
 }
 
+export function normalizeRequestedSongsList(rawSongs: unknown): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const pushClean = (raw: string) => {
+    const cleaned = raw
+      .replace(/^\s*(?:\d+[\.\)]\s*|[-*•]+\s*)/, '')
+      .replace(/^["'“”`]+|["'“”`]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned || cleaned.length < 1) return;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(cleaned);
+    }
+  };
+
+  if (Array.isArray(rawSongs)) {
+    for (const item of rawSongs) {
+      if (typeof item === 'string') {
+        pushClean(item);
+      } else if (item && typeof item === 'object') {
+        const obj = item as Record<string, any>;
+        const title = String(obj.title || obj.song_title || obj.name || '').trim();
+        const artist = String(obj.artist || '').trim();
+        if (title) {
+          pushClean(artist && !title.toLowerCase().includes(artist.toLowerCase()) ? `${title} ${artist}` : title);
+        }
+      }
+    }
+  } else if (typeof rawSongs === 'string' && rawSongs.trim()) {
+    for (const part of rawSongs.split(/[\n,;]+/)) {
+      pushClean(part);
+    }
+  }
+  return out;
+}
+
+function findStrictMatchingDeviceSong(
+  bridge: any,
+  songQuery: string,
+  usedIds: Set<string>
+): DeviceSong | null {
+  const cleanQuery = String(songQuery || '').trim();
+  if (!cleanQuery || !bridge?.lookupDeviceMusicJson) return null;
+
+  const norm = (v: string) =>
+    v
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const stopWords = new Set(['by', 'ya', 'za', 'na', 'the', 'and', 'indirimbo', 'song', 'music', 'track']);
+  const normQuery = norm(cleanQuery);
+  const tokens = normQuery
+    .split(/\s+/)
+    .map((t) => t.replace(/[^\p{L}\p{N}]/gu, ''))
+    .filter((t) => t.length >= 2 && !stopWords.has(t));
+
+  try {
+    const raw = bridge.lookupDeviceMusicJson(cleanQuery);
+    const parsed = JSON.parse(raw || '[]');
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+
+    let best: DeviceSong | null = null;
+    let bestScore = -1;
+
+    for (const cand of parsed as DeviceSong[]) {
+      if (!cand) continue;
+      const cid = String(cand.id || cand.title || '').trim();
+      if (cid && usedIds.has(cid)) continue;
+
+      const normTitle = norm(String(cand.title || ''));
+      const normArtist = norm(String(cand.artist || ''));
+      if (!normTitle) continue;
+
+      const titleWords = new Set(normTitle.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean));
+      const artistWords = new Set(normArtist.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean));
+
+      let score = 0;
+      let matchedTokens = 0;
+      let exactWordMatches = 0;
+
+      for (const tok of tokens) {
+        if (titleWords.has(tok)) {
+          score += 9;
+          matchedTokens++;
+          exactWordMatches++;
+        } else if (tok.length >= 3 && normTitle.includes(tok)) {
+          score += 5;
+          matchedTokens++;
+        } else if (artistWords.has(tok)) {
+          score += 6;
+          matchedTokens++;
+          exactWordMatches++;
+        } else if (tok.length >= 4 && normArtist.includes(tok)) {
+          score += 4;
+          matchedTokens++;
+        }
+      }
+
+      const exactTitle = normQuery.length > 0 && normTitle === normQuery;
+      const containsPhrase = normQuery.length >= 3 && normTitle.includes(normQuery);
+      const containsArtistTitlePhrase =
+        normQuery.length >= 4 &&
+        (`${normTitle} ${normArtist}`.includes(normQuery) || `${normArtist} ${normTitle}`.includes(normQuery));
+
+      if (exactTitle) score += 40;
+      else if (containsPhrase) score += 18;
+      else if (containsArtistTitlePhrase) score += 14;
+      if (tokens.length >= 2 && matchedTokens === tokens.length) score += 12;
+
+      let passes = false;
+      if (exactTitle || containsPhrase || containsArtistTitlePhrase) {
+        passes = true;
+      } else if (tokens.length === 1) {
+        const single = tokens[0];
+        passes = exactWordMatches > 0 || normTitle.startsWith(single) || (single.length >= 4 && (normTitle.includes(single) || normArtist.includes(single)));
+      } else if (tokens.length >= 2) {
+        const minNeeded = Math.max(2, Math.ceil(tokens.length * 0.6));
+        passes = matchedTokens >= minNeeded;
+      }
+
+      if (passes && score > bestScore) {
+        bestScore = score;
+        best = cand;
+      }
+    }
+
+    if (best) {
+      const pickedId = String(best.id || best.title || '').trim();
+      if (pickedId) usedIds.add(pickedId);
+    }
+    return best;
+  } catch {
+    return null;
+  }
+}
+
 export function executeLarkPlayerCommand(payload: Record<string, any>): Record<string, any> {
   if (typeof window === 'undefined') return { ok: false };
   const bridge = (window as any).KevinAgentBridge;
+  const cleanPayload = { ...(payload || {}) };
+  if (cleanPayload.songs !== undefined) {
+    const normalizedSongs = normalizeRequestedSongsList(cleanPayload.songs);
+    if (normalizedSongs.length > 0) {
+      cleanPayload.songs = normalizedSongs;
+    } else {
+      delete cleanPayload.songs;
+    }
+  }
   if (bridge?.executeLarkPlayerAction) {
     try {
-      const raw = bridge.executeLarkPlayerAction(JSON.stringify(payload || {}));
+      const raw = bridge.executeLarkPlayerAction(JSON.stringify(cleanPayload));
       const parsed = JSON.parse(raw || '{}');
       if (parsed && typeof parsed === 'object') {
         if (Array.isArray(parsed.playlists)) {
@@ -109,12 +259,12 @@ export function executeLarkPlayerCommand(payload: Record<string, any>): Record<s
       }
     } catch {}
   }
-  const action = String(payload?.action || 'play').toLowerCase();
+  const action = String(cleanPayload?.action || 'play').toLowerCase();
   if ((action === 'play' || action === 'play_song' || action === 'open') && bridge?.playInLarkPlayer) {
     const ok = bridge.playInLarkPlayer(
-      String(payload?.query || payload?.songTitle || payload?.song_title || ''),
-      String(payload?.songTitle || payload?.song_title || ''),
-      String(payload?.artist || '')
+      String(cleanPayload?.query || cleanPayload?.songTitle || cleanPayload?.song_title || ''),
+      String(cleanPayload?.songTitle || cleanPayload?.song_title || ''),
+      String(cleanPayload?.artist || '')
     );
     return { ok: Boolean(ok), action };
   }
@@ -346,6 +496,16 @@ export function appendAgentOutbox(item: Omit<AgentOutboxItem, 'id' | 'timestamp'
     }
   }
   return entry;
+}
+
+export function clearAgentOutbox(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(AGENT_OUTBOX_STORAGE_KEY);
+    window.dispatchEvent(new CustomEvent('kevinAgentOutboxUpdated', { detail: [] }));
+  } catch {
+    // Ignore storage failures
+  }
 }
 
 export function sanitizePhoneNumber(raw: string): string {
@@ -984,6 +1144,7 @@ export function runDeviceAction(action: DeviceAction, forceExecute = false): boo
     const artist = String(action.artist || action.args?.artist || '').trim();
     const playlistName = String(action.playlistName || action.args?.playlist_name || '').trim();
 
+    const normalizedSongs = normalizeRequestedSongsList(action.args?.songs);
     if (bridge?.executeLarkPlayerAction) {
       const larkRes = executeLarkPlayerCommand({
         action: larkAction,
@@ -991,7 +1152,7 @@ export function runDeviceAction(action: DeviceAction, forceExecute = false): boo
         songTitle: title,
         artist,
         playlistName,
-        songs: Array.isArray(action.args?.songs) ? action.args.songs : undefined,
+        songs: normalizedSongs.length > 0 ? normalizedSongs : undefined,
         tab: action.args?.tab,
         volumePercent: action.args?.volume_percent,
         seekSeconds: action.args?.seek_seconds,
@@ -1004,7 +1165,7 @@ export function runDeviceAction(action: DeviceAction, forceExecute = false): boo
         eqBands: action.args?.eq_bands ?? action.args?.eqBands,
       });
       action.larkResult = larkRes;
-      if (Array.isArray(larkRes.songs) && larkRes.songs.length > 0) {
+      if (Array.isArray(larkRes.songs)) {
         action.songs = larkRes.songs;
       }
       if (larkRes.playlistName && !action.playlistName) {
@@ -1472,10 +1633,11 @@ export function executeDeviceAction(name: string, args: Record<string, any>): De
   }
 
   if (name === "open_lark_player") {
-    const q = String(args.query || args.song_title || "").trim();
-    const songTitle = String(args.song_title || q).trim();
+    const playlistName = String(args.playlist_name || args.playlistName || "").trim();
     const artist = String(args.artist || "").trim();
-    const playlistName = String(args.playlist_name || "").trim();
+    const rawSongTitle = String(args.song_title || args.songTitle || "").trim();
+    const q = String(args.query || rawSongTitle || "").trim();
+    const normalizedSongs = normalizeRequestedSongsList(args.songs);
     const hasEqArgs = Boolean(
       args.eq_enabled !== undefined || args.eqEnabled !== undefined
       || args.eq_preset || args.eqPreset
@@ -1485,17 +1647,46 @@ export function executeDeviceAction(name: string, args: Record<string, any>): De
       || args.loudness !== undefined || args.preamp !== undefined
       || args.eq_bands || args.eqBands
     );
-    const actionType = String(args.action || (hasEqArgs ? "equalizer" : (playlistName ? "create_playlist" : "play"))).toLowerCase();
+    const actionType = String(args.action || (hasEqArgs ? "equalizer" : (playlistName || normalizedSongs.length > 0 ? "create_playlist" : "play"))).toLowerCase();
+    const isPlaylistEdit = actionType === 'create_playlist' || actionType === 'add_to_playlist';
+    const songTitle = isPlaylistEdit ? rawSongTitle : String(rawSongTitle || q).trim();
+
+    let requestedSongs = normalizedSongs;
+    if (isPlaylistEdit && requestedSongs.length === 0 && rawSongTitle) {
+      requestedSongs = normalizeRequestedSongsList(rawSongTitle);
+    }
 
     let matchedSongs: DeviceSong[] = [];
     if (typeof window !== 'undefined') {
       const bridge = (window as any).KevinAgentBridge;
-      if (bridge?.lookupDeviceMusicJson && ['play', 'play_song', 'search', 'create_playlist', 'add_to_playlist', 'list_songs'].includes(actionType)) {
-        try {
-          const raw = bridge.lookupDeviceMusicJson(q || artist || songTitle || '');
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) matchedSongs = parsed;
-        } catch {}
+      if (bridge?.lookupDeviceMusicJson) {
+        if (isPlaylistEdit) {
+          if (requestedSongs.length > 0) {
+            const usedIds = new Set<string>();
+            for (const reqTitle of requestedSongs) {
+              const strictHit = findStrictMatchingDeviceSong(bridge, reqTitle, usedIds);
+              if (strictHit) matchedSongs.push(strictHit);
+            }
+          } else {
+            const specificFilter = artist || rawSongTitle || (q && q.toLowerCase() !== playlistName.toLowerCase() ? q : '');
+            if (specificFilter) {
+              try {
+                const raw = bridge.lookupDeviceMusicJson(specificFilter);
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) matchedSongs = parsed;
+              } catch {}
+            }
+          }
+        } else if (['play', 'play_song', 'search', 'list_songs'].includes(actionType)) {
+          try {
+            const lookupTerm = actionType === 'list_songs' ? (q || artist || songTitle || '') : (q || artist || songTitle);
+            if (lookupTerm || actionType === 'list_songs') {
+              const raw = bridge.lookupDeviceMusicJson(lookupTerm);
+              const parsed = JSON.parse(raw);
+              if (Array.isArray(parsed)) matchedSongs = parsed;
+            }
+          } catch {}
+        }
       }
     }
 
@@ -1563,17 +1754,24 @@ export function executeDeviceAction(name: string, args: Record<string, any>): De
       search: `Lark Player: Shakisha "${q || songTitle}"`,
     };
 
+    const playlistSongsCount = matchedSongs.length > 0 ? matchedSongs.length : requestedSongs.length;
     if (actionType === 'create_playlist' || (playlistName && actionType === 'play' && !songTitle)) {
-      label = `Lark Player: Kora playlist "${playlistName || songTitle || 'Kevin Mix'}" (${matchedSongs.length > 0 ? `${matchedSongs.length} indirimbo` : 'indirimbo'})`;
+      label = `Lark Player: Kora playlist "${playlistName || songTitle || 'Kevin Mix'}" (${playlistSongsCount > 0 ? `${playlistSongsCount} indirimbo` : 'indirimbo'})`;
     } else if (labelMap[actionType]) {
       label = labelMap[actionType];
     } else {
       label = `Lark Player: Curanga ${songTitle || q || 'indirimbo'}${artist ? ` - ${artist}` : ''}`;
     }
 
+    const cleanArgs: Record<string, any> = {
+      ...args,
+      action: actionType,
+      ...(requestedSongs.length > 0 ? { songs: requestedSongs } : {}),
+    };
+
     const actionObj: DeviceAction = {
       name,
-      args: { ...args, action: actionType },
+      args: cleanArgs,
       label,
       songTitle,
       artist,
@@ -1805,11 +2003,27 @@ function actionConfirmation(action: DeviceAction): string {
     const act = String(action.args?.action || 'play').toLowerCase();
     const lr = action.larkResult || {};
     const songCount = action.songs?.length || 0;
-    if (act === 'create_playlist') {
-      return `🎵 Playlist **${action.playlistName || 'Nshya'}** yakozwe muri **Lark Player**${songCount > 0 ? ` ikubiyemo indirimbo **${songCount}**` : ''}! 🎶✨`;
-    }
-    if (act === 'add_to_playlist') {
-      return `➕ Indirimbo zongewe muri playlist **${action.playlistName || 'Playlist'}** muri **Lark Player**! 🎶`;
+    if (act === 'create_playlist' || act === 'add_to_playlist') {
+      const requested = normalizeRequestedSongsList(action.args?.songs);
+      const matchedTitles: string[] = Array.isArray(lr.matchedTitles) && lr.matchedTitles.length > 0
+        ? lr.matchedTitles.map((t: any) => String(t).trim()).filter(Boolean)
+        : (action.songs || []).map((s) => String(s?.title || '').trim()).filter(Boolean);
+      const missingSongs: string[] = Array.isArray(lr.missingSongs)
+        ? lr.missingSongs.map((t: any) => String(t).trim()).filter(Boolean)
+        : [];
+      const pTitle = action.playlistName || (act === 'create_playlist' ? 'Nshya' : 'Playlist');
+      const verb = act === 'create_playlist' ? 'yakozwe' : 'yongewemo';
+
+      if (requested.length > 0) {
+        if (matchedTitles.length > 0 && missingSongs.length === 0) {
+          return `🎵 Playlist **${pTitle}** ${verb} muri **Lark Player** ikubiyemo indirimbo watanze gusa (**${matchedTitles.length}**): ${matchedTitles.join(', ')}! 🎶✨`;
+        }
+        if (matchedTitles.length > 0 && missingSongs.length > 0) {
+          return `🎵 Playlist **${pTitle}** ${verb} muri **Lark Player** n'indirimbo zabonetse (**${matchedTitles.length}**): ${matchedTitles.join(', ')}. Izitabonetse muri telefone yawe: ${missingSongs.join(', ')} (nta zindi zasimbujwe). 🎶`;
+        }
+        return `🎵 Playlist **${pTitle}** yateguwe muri **Lark Player** ku mazina watanze (${requested.join(', ')}), ariko izo ndirimbo ntizabonetse mu bubiko bw'indirimbo za telefone yawe (nta zindi zidasabwe zashyizwemo).`;
+      }
+      return `🎵 Playlist **${pTitle}** ${verb} muri **Lark Player**${songCount > 0 ? ` ikubiyemo indirimbo **${songCount}**` : ''}! 🎶✨`;
     }
     if (act === 'play_playlist') {
       return `▶️ Playlist **${action.playlistName || action.args?.query || ''}** irimo gucurangwa muri **Lark Player**! 🎧`;
@@ -2002,6 +2216,25 @@ export interface GeminiKeysPool {
 export const KEYS_POOL_STORAGE_KEY = 'kevin_ai_keys_pool';
 export const KEYS_ARRAY_STORAGE_KEY = 'kevin_ai_keys';
 
+const LEGACY_API_KEY_STORAGE_KEYS = [
+  KEYS_POOL_STORAGE_KEY,
+  KEYS_ARRAY_STORAGE_KEY,
+  'kevin_ai_key',
+  'gemini_api_key',
+  'apiKey',
+  'kevin_ai_key_backup1',
+  'kevin_ai_key_backup2',
+  'kevin_ai_key_backup3',
+  'kevin_ai_key_backup4',
+];
+
+function createEmptyGeminiKeysPool(): GeminiKeysPool {
+  return { primary: '', backup1: '', backup2: '', backup3: '', backup4: '' };
+}
+
+// Active signed-in user's API keys are kept strictly in memory (persisted in their Firestore account, never localStorage).
+let activeAccountKeysPool: GeminiKeysPool = createEmptyGeminiKeysPool();
+
 function safeStorageGet(key: string): string | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -2009,13 +2242,6 @@ function safeStorageGet(key: string): string | null {
   } catch {
     return null;
   }
-}
-
-function safeStorageSet(key: string, value: string): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(key, value);
-  } catch {}
 }
 
 function safeStorageRemove(key: string): void {
@@ -2047,35 +2273,54 @@ function parseStoredKeysList(raw: string | null): string[] {
   return [];
 }
 
-export function getGeminiKeysPool(): GeminiKeysPool {
-  if (typeof window === 'undefined') return { primary: '', backup1: '', backup2: '', backup3: '', backup4: '' };
+export function purgeLegacyLocalStorageApiKeys(): void {
+  if (typeof window === 'undefined') return;
+  for (const k of LEGACY_API_KEY_STORAGE_KEYS) {
+    safeStorageRemove(k);
+  }
+}
+
+export function consumeLegacyLocalStorageApiKeys(): GeminiKeysPool {
+  if (typeof window === 'undefined') return createEmptyGeminiKeysPool();
+  let migrated: GeminiKeysPool = createEmptyGeminiKeysPool();
   try {
-    const raw = safeStorageGet(KEYS_POOL_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        primary: String(parsed.primary || ''),
-        backup1: String(parsed.backup1 || ''),
-        backup2: String(parsed.backup2 || ''),
-        backup3: String(parsed.backup3 || ''),
-        backup4: String(parsed.backup4 || ''),
+    const rawPool = safeStorageGet(KEYS_POOL_STORAGE_KEY);
+    if (rawPool) {
+      const parsed = JSON.parse(rawPool);
+      migrated = {
+        primary: String(parsed?.primary || '').trim(),
+        backup1: String(parsed?.backup1 || '').trim(),
+        backup2: String(parsed?.backup2 || '').trim(),
+        backup3: String(parsed?.backup3 || '').trim(),
+        backup4: String(parsed?.backup4 || '').trim(),
       };
     }
   } catch {}
 
   const kevinKeysArr = parseStoredKeysList(safeStorageGet(KEYS_ARRAY_STORAGE_KEY));
-  const legacy = getUserCustomApiKey();
-  return {
-    primary: legacy || kevinKeysArr[0] || '',
-    backup1: safeStorageGet('kevin_ai_key_backup1') || kevinKeysArr[1] || '',
-    backup2: safeStorageGet('kevin_ai_key_backup2') || kevinKeysArr[2] || '',
-    backup3: safeStorageGet('kevin_ai_key_backup3') || kevinKeysArr[3] || '',
-    backup4: safeStorageGet('kevin_ai_key_backup4') || kevinKeysArr[4] || '',
+  const legacyPrimary =
+    safeStorageGet('kevin_ai_key')?.trim() ||
+    safeStorageGet('gemini_api_key')?.trim() ||
+    safeStorageGet('apiKey')?.trim() ||
+    '';
+
+  migrated = {
+    primary: migrated.primary || legacyPrimary || kevinKeysArr[0] || '',
+    backup1: migrated.backup1 || safeStorageGet('kevin_ai_key_backup1')?.trim() || kevinKeysArr[1] || '',
+    backup2: migrated.backup2 || safeStorageGet('kevin_ai_key_backup2')?.trim() || kevinKeysArr[2] || '',
+    backup3: migrated.backup3 || safeStorageGet('kevin_ai_key_backup3')?.trim() || kevinKeysArr[3] || '',
+    backup4: migrated.backup4 || safeStorageGet('kevin_ai_key_backup4')?.trim() || kevinKeysArr[4] || '',
   };
+
+  purgeLegacyLocalStorageApiKeys();
+  return migrated;
+}
+
+export function getGeminiKeysPool(): GeminiKeysPool {
+  return { ...activeAccountKeysPool };
 }
 
 export function setGeminiKeysPool(pool: GeminiKeysPool): void {
-  if (typeof window === 'undefined') return;
   const cleaned: GeminiKeysPool = {
     primary: (pool.primary || '').trim(),
     backup1: (pool.backup1 || '').trim(),
@@ -2083,72 +2328,9 @@ export function setGeminiKeysPool(pool: GeminiKeysPool): void {
     backup3: (pool.backup3 || '').trim(),
     backup4: (pool.backup4 || '').trim(),
   };
-  safeStorageSet(KEYS_POOL_STORAGE_KEY, JSON.stringify(cleaned));
-  const nonEmptyArray = [
-    cleaned.primary,
-    cleaned.backup1,
-    cleaned.backup2,
-    cleaned.backup3,
-    cleaned.backup4,
-  ].filter(Boolean);
-  if (nonEmptyArray.length > 0) {
-    safeStorageSet(KEYS_ARRAY_STORAGE_KEY, JSON.stringify(Array.from(new Set(nonEmptyArray))));
-  } else {
-    safeStorageRemove(KEYS_ARRAY_STORAGE_KEY);
-  }
-  setUserCustomApiKey(cleaned.primary);
-  const backupEntries: Array<[string, string]> = [
-    ['kevin_ai_key_backup1', cleaned.backup1],
-    ['kevin_ai_key_backup2', cleaned.backup2],
-    ['kevin_ai_key_backup3', cleaned.backup3],
-    ['kevin_ai_key_backup4', cleaned.backup4],
-  ];
-  for (const [storageKey, val] of backupEntries) {
-    if (val) {
-      safeStorageSet(storageKey, val);
-    } else {
-      safeStorageRemove(storageKey);
-    }
-  }
-}
-
-export function getGeminiApiKeysArray(): string[] {
-  const pool = getGeminiKeysPool();
-  const kevinKeysArr = parseStoredKeysList(safeStorageGet(KEYS_ARRAY_STORAGE_KEY));
-  const keys = [
-    pool.primary,
-    pool.backup1,
-    pool.backup2,
-    pool.backup3,
-    pool.backup4,
-    ...kevinKeysArr,
-    getUserCustomApiKey(),
-  ];
-  return Array.from(new Set(
-    keys.filter((k): k is string => typeof k === 'string' && k.trim().length > 0).map(k => k.trim())
-  ));
-}
-
-export function getUserCustomApiKey(): string {
-  if (typeof window === 'undefined') return '';
-  return safeStorageGet('kevin_ai_key')?.trim()
-    || safeStorageGet('gemini_api_key')?.trim()
-    || safeStorageGet('apiKey')?.trim()
-    || '';
-}
-
-export function setUserCustomApiKey(key: string): void {
+  activeAccountKeysPool = cleaned;
   if (typeof window !== 'undefined') {
-    const trimmed = key.trim();
-    if (trimmed.length > 0) {
-      safeStorageSet('kevin_ai_key', trimmed);
-      safeStorageSet('gemini_api_key', trimmed);
-      safeStorageSet('apiKey', trimmed);
-    } else {
-      safeStorageRemove('kevin_ai_key');
-      safeStorageRemove('gemini_api_key');
-      safeStorageRemove('apiKey');
-    }
+    purgeLegacyLocalStorageApiKeys();
     try {
       const bridge = (window as any).KevinAgentBridge;
       bridge?.setAgentApiKeys?.(JSON.stringify(getGeminiApiKeysArray()));
@@ -2158,22 +2340,35 @@ export function setUserCustomApiKey(key: string): void {
   }
 }
 
-export function clearAllGeminiApiKeys(): void {
-  if (typeof window === 'undefined') return;
-  const keysToRemove = [
-    KEYS_POOL_STORAGE_KEY,
-    KEYS_ARRAY_STORAGE_KEY,
-    'kevin_ai_key',
-    'gemini_api_key',
-    'apiKey',
-    'kevin_ai_key_backup1',
-    'kevin_ai_key_backup2',
-    'kevin_ai_key_backup3',
-    'kevin_ai_key_backup4',
+export function getGeminiApiKeysArray(): string[] {
+  const pool = activeAccountKeysPool;
+  const keys = [
+    pool.primary,
+    pool.backup1,
+    pool.backup2,
+    pool.backup3,
+    pool.backup4,
   ];
-  for (const k of keysToRemove) {
-    safeStorageRemove(k);
-  }
+  return Array.from(new Set(
+    keys.filter((k): k is string => typeof k === 'string' && k.trim().length > 0).map(k => k.trim())
+  ));
+}
+
+export function getUserCustomApiKey(): string {
+  return activeAccountKeysPool.primary.trim() || getGeminiApiKeysArray()[0] || '';
+}
+
+export function setUserCustomApiKey(key: string): void {
+  setGeminiKeysPool({
+    ...activeAccountKeysPool,
+    primary: key.trim(),
+  });
+}
+
+export function clearAllGeminiApiKeys(): void {
+  activeAccountKeysPool = createEmptyGeminiKeysPool();
+  if (typeof window === 'undefined') return;
+  purgeLegacyLocalStorageApiKeys();
   try {
     const bridge = (window as any).KevinAgentBridge;
     bridge?.setAgentApiKeys?.('[]');
@@ -2302,11 +2497,11 @@ const APK_DEVICE_ACTION_DECLARATIONS = [
         query: { type: 'STRING', description: 'Song title, artist, album, playlist name, or search query for Lark Player.' },
         song_title: { type: 'STRING', description: 'Exact song title to play or add.' },
         artist: { type: 'STRING', description: 'Artist name of the song or playlist.' },
-        playlist_name: { type: 'STRING', description: 'Playlist name to create, update, play, or delete.' },
+        playlist_name: { type: 'STRING', description: 'Exact playlist name ONLY (never include "muri Lark Player" or the song names inside playlist_name).' },
         songs: {
           type: 'ARRAY',
           items: { type: 'STRING' },
-          description: 'Optional list of song titles/queries to include when creating or updating a playlist.',
+          description: 'CRITICAL: When the user specifies song titles/names to add to the playlist, pass ONLY those exact song names verbatim here. NEVER substitute, guess, pad, or add other unrequested songs.',
         },
         tab: { type: 'STRING', description: 'Optional Lark Player tab to open (songs, playlists, artists, albums, folders, videos, downloads, settings).' },
         volume_percent: { type: 'NUMBER', description: 'Volume percentage (0-100) when action is set_volume.' },
@@ -2892,7 +3087,7 @@ The user sent a recorded voice message in audio format (most commonly spoken in 
       : '',
     contactsList.length > 0 ? `[SAVED CONTACTS (${contactsList.length}): ${contactsList.join(' | ')}]` : '',
     footballContext,
-    `[AGENT PERMISSIONS & FULL AUTONOMOUS LARK PLAYER + AUDIOMACK + EQUALIZER + DIRECT AUTOPLAY ACCESS: autoSend=${Boolean(perms.autoSend)}, autoCall=${perms.autoCall !== false}, autoPlayYouTube=${perms.autoPlayYouTube !== false}, whatsappAutoReply=${Boolean(perms.whatsappAutoReply)}, whatsappAutoReplyPaused=${Boolean(perms.whatsappAutoReply && perms.whatsappAutoReplyPausedUntil && perms.whatsappAutoReplyPausedUntil > Date.now())}. You have 100% full autonomous access to BOTH Lark Player (local phone audio) AND Audiomack (online/offline streaming), plus YouTube and opening any installed app via open_app. DIRECT AUTOPLAY RULE: Whenever the user asks to play a song on Lark Player, Audiomack, or YouTube, ALWAYS pass action='play' (never 'search' unless they explicitly asked only to search without playing) so every audio player immediately autoplays directly! AUTONOMOUS EQUALIZER CONTROL: You can open and automatically configure the Equalizer INSIDE Lark Player (or Audiomack + system AudioFX) without manual user clicks — use action='equalizer' (or 'set_equalizer' / 'toggle_equalizer' / 'bass_boost') with eq_enabled (true/false), eq_preset (Normal, Classical, Dance, Flat, Folk, Heavy Metal, Hip Hop, Jazz, Pop, Rock, Custom, Bass Boost, Vocal, Acoustic, Electronic, R&B), bass_boost (0-100), virtualizer (0-100), reverb (None, Small Room, Medium Room, Large Room, Medium Hall, Large Hall, Plate), loudness (0-100), and eq_bands ([60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz] in 0-100% or -15..+15 dB). If the user asks to adjust equalizer, bass boost, 3D surround, reverb, or EQ presets without naming an app, default to open_lark_player(..., action='equalizer'). CRITICAL TOOL CALL RULE: Whenever the user tells you to open Lark Player or Audiomack (even written as "audio mack"), play/search a song, adjust the equalizer, create/play/manage a playlist, or open any app, you MUST ALWAYS emit the matching functionCall tool immediately (open_audiomack, open_lark_player, query_device_music, open_app, open_youtube, open_camera, make_call, send_sms, open_whatsapp) — NEVER just reply in text claiming you opened or configured it without calling the tool! When asked to list local songs, call query_device_music(query) or open_lark_player(..., action='list_songs'). When sending WhatsApp messages to Rwandan numbers, always use country code +250 (e.g. +250788123456 or 250788123456) so WhatsApp delivers immediately. For WhatsApp messages, write ONLY ONE single natural human message matching the recipient's language — NEVER include dates, timestamps, sender names (like 'Kevin:'), or multiple repeated versions. When asked to check all WhatsApp chats or reply to unread/unreplied messages, ALWAYS call scan_whatsapp_chats(). When asked to pause WhatsApp auto-reply for X minutes, turn it off, or turn it back on, ALWAYS call configure_whatsapp_autoreply(). Execute device tool calls ONLY when explicitly requested by the user.]`,
+    `[AGENT PERMISSIONS & FULL AUTONOMOUS LARK PLAYER + AUDIOMACK + EQUALIZER + DIRECT AUTOPLAY ACCESS: autoSend=${Boolean(perms.autoSend)}, autoCall=${perms.autoCall !== false}, autoPlayYouTube=${perms.autoPlayYouTube !== false}, whatsappAutoReply=${Boolean(perms.whatsappAutoReply)}, whatsappAutoReplyPaused=${Boolean(perms.whatsappAutoReply && perms.whatsappAutoReplyPausedUntil && perms.whatsappAutoReplyPausedUntil > Date.now())}. You have 100% full autonomous access to BOTH Lark Player (local phone audio) AND Audiomack (online/offline streaming), plus YouTube and opening any installed app via open_app. DIRECT AUTOPLAY RULE: Whenever the user asks to play a song on Lark Player, Audiomack, or YouTube, ALWAYS pass action='play' (never 'search' unless they explicitly asked only to search without playing) so every audio player immediately autoplays directly! STRICT PLAYLIST SONG RULE (CRITICAL): When the user asks to create a playlist or add specific songs to a playlist in Lark Player (or Audiomack), pass action='create_playlist' (or 'add_to_playlist'), playlist_name as ONLY the requested playlist name, and songs=[...] containing ONLY the EXACT song names the user gave you verbatim — NEVER invent, substitute, pad, or replace them with any other songs! AUTONOMOUS EQUALIZER CONTROL: You can open and automatically configure the Equalizer INSIDE Lark Player (or Audiomack + system AudioFX) without manual user clicks — use action='equalizer' (or 'set_equalizer' / 'toggle_equalizer' / 'bass_boost') with eq_enabled (true/false), eq_preset (Normal, Classical, Dance, Flat, Folk, Heavy Metal, Hip Hop, Jazz, Pop, Rock, Custom, Bass Boost, Vocal, Acoustic, Electronic, R&B), bass_boost (0-100), virtualizer (0-100), reverb (None, Small Room, Medium Room, Large Room, Medium Hall, Large Hall, Plate), loudness (0-100), and eq_bands ([60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz] in 0-100% or -15..+15 dB). If the user asks to adjust equalizer, bass boost, 3D surround, reverb, or EQ presets without naming an app, default to open_lark_player(..., action='equalizer'). CRITICAL TOOL CALL RULE: Whenever the user tells you to open Lark Player or Audiomack (even written as "audio mack"), play/search a song, adjust the equalizer, create/play/manage a playlist, or open any app, you MUST ALWAYS emit the matching functionCall tool immediately (open_audiomack, open_lark_player, query_device_music, open_app, open_youtube, open_camera, make_call, send_sms, open_whatsapp) — NEVER just reply in text claiming you opened or configured it without calling the tool! When asked to list local songs, call query_device_music(query) or open_lark_player(..., action='list_songs'). When sending WhatsApp messages to Rwandan numbers, always use country code +250 (e.g. +250788123456 or 250788123456) so WhatsApp delivers immediately. For WhatsApp messages, write ONLY ONE single natural human message matching the recipient's language — NEVER include dates, timestamps, sender names (like 'Kevin:'), or multiple repeated versions. When asked to check all WhatsApp chats or reply to unread/unreplied messages, ALWAYS call scan_whatsapp_chats(). When asked to pause WhatsApp auto-reply for X minutes, turn it off, or turn it back on, ALWAYS call configure_whatsapp_autoreply(). Execute device tool calls ONLY when explicitly requested by the user.]`,
     realTimeContext,
     perTurnLanguageDirective,
   ].filter(Boolean).join('\n\n');
@@ -3438,17 +3633,90 @@ function inferFallbackDeviceAction(rawInput: string): { name: string; args: Reco
     return cleaned.replace(/["'“”?!.,]+/g, ' ').replace(/\s+/g, ' ').trim();
   };
 
+  const trimTrailingPlaylistClauses = (rawName: string): string =>
+    rawName
+      .replace(/\b(?:kuri|muri|on|in|audiomack|audio\s*mack|lark\s*player|larkplayer|lark|ushyiremo|ushyireho|shyiramo|shyiremo|ongeramo|irimo|harimo|ufitemo|ikubiyemo|zishyiremo|with\s+songs?|with\s+tracks?|containing|including|songs?\s*:|indirimbo\s*:|tracks?\s*:)\b[\s\S]*$/i, '')
+      .replace(/["'“”:.!?]+$/g, '')
+      .trim();
+
   const extractPlaylistName = (src: string): string => {
-    const named = src.match(/(?:yitwa|named|called|name\s*is)\s+["']?([^"'\n,.!?]{2,40})["']?/i);
-    if (named?.[1]) return named[1].trim();
-    const quoted = src.match(/["']([^"']{2,40})["']/);
-    if (quoted?.[1]) return quoted[1].trim();
-    const afterPlaylist = src.match(/playlist\s+(?:ya|za|of|for)?\s*([^.!?\n]{2,35})/i);
-    if (afterPlaylist?.[1]) {
-      const cleaned = afterPlaylist[1].replace(/\b(?:kuri|muri|on|in|audiomack|audio\s*mack|lark\s*player|larkplayer|lark)\b.*$/i, '').trim();
+    const named = src.match(/(?:playlist\b[^\n]{0,30}?\b)?(?:yitwa|named|called|name\s*is)\s+["']?([^"'\n,.!?]{2,60})["']?/i);
+    if (named?.[1]) {
+      const cleaned = trimTrailingPlaylistClauses(named[1]);
       if (cleaned.length >= 2) return cleaned;
     }
+    const afterPlaylist = src.match(/playlist\s+(?:ya|za|of|for|is)?\s*["']?([^"'.!?\n:]{2,50})["']?/i);
+    if (afterPlaylist?.[1]) {
+      const cleaned = trimTrailingPlaylistClauses(afterPlaylist[1]);
+      if (cleaned.length >= 2 && !/^(?:yitwa|named|called|nshya|new)$/i.test(cleaned)) return cleaned;
+    }
+    const quoted = src.match(/["']([^"']{2,40})["']/);
+    if (quoted?.[1]) return trimTrailingPlaylistClauses(quoted[1]) || quoted[1].trim();
     return 'Kevin Mix';
+  };
+
+  const splitSongListSegment = (rawSegment: string): string[] => {
+    const cleanedSeg = rawSegment
+      .replace(/\b(?:muri|kuri|on|in)\s+(?:lark\s*player|larkplayer|lark|audiomack|audio\s*mack)\b/gi, ' ')
+      .replace(/\b(?:please|nyamuneka|mu\s+izina\s+rya|izina\s+rya)\b/gi, ' ')
+      .trim();
+    if (!cleanedSeg) return [];
+
+    // Split primary separators first (newlines, semicolons, commas, bullet numbers)
+    const normalizedBullets = cleanedSeg
+      .replace(/(?:^|\s)(?:\d+[\.\)]\s+|[-•*]\s+)/g, '\n')
+      .trim();
+    const rawParts = normalizedBullets.split(/[\n,;]+/);
+    const songsOut: string[] = [];
+    const seen = new Set<string>();
+
+    const pushSong = (candidate: string) => {
+      const clean = candidate
+        .replace(/^\s*(?:indirimbo\s*(?:zitwa|zose|ya|za)?|songs?\s*(?:called|named|like|such\s+as)?|tracks?|izi\s+ndirimbo|nka|nk')\s*:?\s*/i, '')
+        .replace(/^["'“”`]+|["'“”`.!?]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!clean || clean.length < 2) return;
+      if (/^(?:playlist|lark\s*player|audiomack|indirimbo|songs?|tracks?)$/i.test(clean)) return;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        songsOut.push(clean);
+      }
+    };
+
+    for (const part of rawParts) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      // Split final conjunction like "Uwiteka na Ndaje" or "Agape and Grace"
+      const subParts = trimmed.split(/\s+(?:and|na|cyangwa|hamwe\s+na|plus)\s+|(?:\s*&\s*)/i);
+      for (const sp of subParts) {
+        pushSong(sp);
+      }
+    }
+    return songsOut;
+  };
+
+  const extractPlaylistSongs = (src: string): string[] => {
+    // Pattern 1: "ushyiremo / shyiramo / irimo / harimo / with songs / containing ... <song list>"
+    const clauseMatch = src.match(/(?:ushyiremo|ushyireho|shyiramo|shyiremo|ongeramo|zishyiremo|irimo|harimo|ufitemo|ikubiyemo|with\s+(?:the\s+)?songs?|with\s+tracks?|containing|including|songs?\s*(?:are|called|named|:)|tracks?\s*(?:are|called|named|:)|indirimbo\s*(?:zitwa|zose|nk'|za|:))\s*:?\s*([\s\S]+)$/i);
+    if (clauseMatch?.[1]) {
+      const extracted = splitSongListSegment(clauseMatch[1]);
+      if (extracted.length > 0) return extracted;
+    }
+    // Pattern 2: "add/ongera/shyira <songs> to/muri/kuri playlist <name>"
+    const addToMatch = src.match(/\b(?:add|ongera|shyira)\s+(?:songs?|indirimbo\s+)?([\s\S]+?)\s+(?:to|into|muri|kuri)\s+(?:the\s+)?playlist\b/i);
+    if (addToMatch?.[1]) {
+      const extracted = splitSongListSegment(addToMatch[1]);
+      if (extracted.length > 0) return extracted;
+    }
+    // Pattern 3: colon followed by song list after playlist mention
+    const colonMatch = src.match(/playlist[\s\S]*?:\s*([\s\S]+)$/i);
+    if (colonMatch?.[1]) {
+      const extracted = splitSongListSegment(colonMatch[1]);
+      if (extracted.length > 0) return extracted;
+    }
+    return [];
   };
 
   const detectMusicSubAction = (srcLower: string, hasQuery: boolean): string => {
@@ -3485,11 +3753,19 @@ function inferFallbackDeviceAction(rawInput: string): { name: string; args: Reco
     let act = detectMusicSubAction(lower, q.length > 0);
     if (act === 'play_all') act = 'play';
     const args: Record<string, any> = { action: act, ...(eqParsed || {}) };
-    if (q) args.query = q;
     if (act === 'create_playlist' || act === 'add_to_playlist' || act === 'play_playlist') {
       args.playlist_name = extractPlaylistName(text);
-    } else if (q && (act === 'play' || act === 'search' || act === 'download' || act === 'favorite')) {
-      args.song_title = q;
+      const parsedSongs = extractPlaylistSongs(text);
+      if (parsedSongs.length > 0) {
+        args.songs = parsedSongs;
+      } else if (q && act === 'play_playlist') {
+        args.query = q;
+      }
+    } else {
+      if (q) args.query = q;
+      if (q && (act === 'play' || act === 'search' || act === 'download' || act === 'favorite')) {
+        args.song_title = q;
+      }
     }
     return { name: 'open_audiomack', args };
   }
@@ -3498,11 +3774,19 @@ function inferFallbackDeviceAction(rawInput: string): { name: string; args: Reco
     const q = eqParsed ? '' : cleanMusicQuery(text);
     const act = detectMusicSubAction(lower, q.length > 0);
     const args: Record<string, any> = { action: act, ...(eqParsed || {}) };
-    if (q) args.query = q;
     if (act === 'create_playlist' || act === 'add_to_playlist' || act === 'play_playlist' || act === 'delete_playlist') {
       args.playlist_name = extractPlaylistName(text);
-    } else if (q && (act === 'play' || act === 'search')) {
-      args.song_title = q;
+      const parsedSongs = (act === 'create_playlist' || act === 'add_to_playlist') ? extractPlaylistSongs(text) : [];
+      if (parsedSongs.length > 0) {
+        args.songs = parsedSongs;
+      } else if (q && act === 'play_playlist') {
+        args.query = q;
+      }
+    } else {
+      if (q) args.query = q;
+      if (q && (act === 'play' || act === 'search')) {
+        args.song_title = q;
+      }
     }
     return { name: 'open_lark_player', args };
   }
@@ -3518,13 +3802,14 @@ function inferFallbackDeviceAction(rawInput: string): { name: string; args: Reco
   }
 
   if (/(?:kora|tangira|\bcreate\b|\bmake\b)\s+(?:a\s+|new\s+)?playlist\b/i.test(lower) && !/\b(?:youtube|spotify)\b/i.test(lower)) {
-    const q = cleanMusicQuery(text);
+    const parsedSongs = extractPlaylistSongs(text);
+    const pName = extractPlaylistName(text);
     return {
       name: 'open_lark_player',
       args: {
         action: 'create_playlist',
-        playlist_name: extractPlaylistName(text),
-        ...(q ? { query: q } : {}),
+        playlist_name: pName,
+        ...(parsedSongs.length > 0 ? { songs: parsedSongs } : {}),
       },
     };
   }

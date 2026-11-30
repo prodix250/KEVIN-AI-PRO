@@ -20,9 +20,11 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -853,6 +855,7 @@ public class KevinAgentAccessibilityService extends AccessibilityService {
                                     }
                                 }
                             }, 280L);
+                            scheduleActiveWindowPoll(pkg, 700L);
                             return;
                         }
                     }
@@ -865,39 +868,72 @@ public class KevinAgentAccessibilityService extends AccessibilityService {
                         task.put("_openedAddSongs", true);
                         KevinAgentPrefs.updatePendingLarkActionJson(this, task.toString());
                         lastNavigationAt = now;
+                        scheduleActiveWindowPoll(pkg, 680L);
                         return;
                     }
+
                     org.json.JSONArray songTitles = task.optJSONArray("songTitles");
-                    int clicked = 0;
-                    if (songTitles != null && songTitles.length() > 0) {
-                        for (int i = 0; i < Math.min(songTitles.length(), 8); i++) {
-                            String title = songTitles.optString(i, "");
-                            if (!TextUtils.isEmpty(title) && clickBestMatchingSongNode(root, title, "")) {
-                                clicked++;
+                    org.json.JSONArray selectedArr = task.optJSONArray("_selectedSongs");
+                    if (selectedArr == null) selectedArr = new org.json.JSONArray();
+                    Set<String> alreadySelected = new LinkedHashSet<>();
+                    for (int i = 0; i < selectedArr.length(); i++) {
+                        String val = selectedArr.optString(i, "").trim().toLowerCase(Locale.ROOT);
+                        if (!TextUtils.isEmpty(val)) alreadySelected.add(val);
+                    }
+
+                    int clickedNow = 0;
+                    int totalRequested = songTitles != null ? songTitles.length() : 0;
+                    if (songTitles != null && totalRequested > 0) {
+                        for (int i = 0; i < totalRequested; i++) {
+                            String title = songTitles.optString(i, "").trim();
+                            if (TextUtils.isEmpty(title)) continue;
+                            String titleKey = title.toLowerCase(Locale.ROOT);
+                            if (alreadySelected.contains(titleKey)) continue;
+
+                            int pickStatus = selectStrictChecklistSongNode(root, title, "");
+                            if (pickStatus == 1) {
+                                alreadySelected.add(titleKey);
+                                selectedArr.put(title);
+                                clickedNow++;
+                            } else if (pickStatus == 2) {
+                                // Already checked on screen
+                                alreadySelected.add(titleKey);
+                                selectedArr.put(title);
                             }
                         }
                     }
-                    if (clicked > 0) {
-                        task.put("_playlistCreated", true);
+
+                    task.put("_selectedSongs", selectedArr);
+                    int scrollAttempts = task.optInt("_scrollAttempts", 0);
+                    boolean allDone = totalRequested == 0 || alreadySelected.size() >= totalRequested;
+
+                    if (clickedNow > 0 && !allDone) {
                         KevinAgentPrefs.updatePendingLarkActionJson(this, task.toString());
                         lastNavigationAt = now;
-                        mainHandler.postDelayed(() -> {
-                            AccessibilityNodeInfo fresh = getRootInActiveWindow();
-                            if (fresh != null) {
-                                try {
-                                    clickNodeByKeywords(fresh, new String[] { "done", "save", "ok", "confirm", "add" }, false);
-                                } finally {
-                                    fresh.recycle();
-                                }
-                            }
-                        }, 260L);
+                        scheduleActiveWindowPoll(pkg, 580L);
                         return;
                     }
-                    if (clickNodeByKeywords(root, new String[] { "done", "save", "ok", "confirm", "create" }, false)) {
+
+                    if (!allDone && scrollAttempts < 8) {
+                        AccessibilityNodeInfo scrollable = findScrollableSongList(root);
+                        if (scrollable != null && scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+                            task.put("_scrollAttempts", scrollAttempts + 1);
+                            KevinAgentPrefs.updatePendingLarkActionJson(this, task.toString());
+                            lastNavigationAt = now;
+                            scheduleActiveWindowPoll(pkg, 620L);
+                            return;
+                        }
+                    }
+
+                    if (allDone || scrollAttempts >= 8 || step >= 18 || totalRequested == 0) {
                         task.put("_playlistCreated", true);
                         KevinAgentPrefs.updatePendingLarkActionJson(this, task.toString());
-                        KevinAgentPrefs.clearPendingLarkAction(this);
                         lastNavigationAt = now;
+                        if (clickNodeByKeywords(root, new String[] { "done", "save", "ok", "confirm", "add", "create" }, false)) {
+                            KevinAgentPrefs.clearPendingLarkAction(this);
+                        } else {
+                            scheduleActiveWindowPoll(pkg, 550L);
+                        }
                         return;
                     }
                 }
@@ -921,12 +957,15 @@ public class KevinAgentAccessibilityService extends AccessibilityService {
                 // Step D: Click New Playlist / Create / + button, or navigate to Playlists tab first
                 if (clickNodeByKeywords(root, new String[] { "new playlist", "create playlist", "create new", "add playlist", "iv_add", "btn_add", "fab", "+" }, true)) {
                     lastNavigationAt = now;
+                    scheduleActiveWindowPoll(pkg, 650L);
                     return;
                 }
                 if (clickNodeByKeywords(root, new String[] { "playlists", "playlist" }, false)) {
                     lastNavigationAt = now;
+                    scheduleActiveWindowPoll(pkg, 650L);
                     return;
                 }
+                scheduleActiveWindowPoll(pkg, 650L);
                 return;
             }
 
@@ -1442,7 +1481,58 @@ public class KevinAgentAccessibilityService extends AccessibilityService {
     }
 
     private boolean clickBestMatchingSongNode(AccessibilityNodeInfo root, String queryOrTitle, String artist) {
-        if (root == null || TextUtils.isEmpty(queryOrTitle)) return false;
+        return findAndHandleStrictSongNode(root, queryOrTitle, artist, false, false) == 1;
+    }
+
+    // Returns 0 = not found, 1 = clicked, 2 = already checked/selected
+    private int selectStrictChecklistSongNode(AccessibilityNodeInfo root, String queryOrTitle, String artist) {
+        return findAndHandleStrictSongNode(root, queryOrTitle, artist, true, true);
+    }
+
+    private AccessibilityNodeInfo findScrollableSongList(AccessibilityNodeInfo root) {
+        if (root == null) return null;
+        java.util.ArrayDeque<AccessibilityNodeInfo> queue = new java.util.ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        while (!queue.isEmpty() && visited < 250) {
+            AccessibilityNodeInfo node = queue.poll();
+            visited++;
+            if (node == null) continue;
+            CharSequence cls = node.getClassName();
+            String clsStr = cls != null ? cls.toString() : "";
+            if (node.isScrollable() && (clsStr.contains("RecyclerView") || clsStr.contains("ListView") || clsStr.contains("ScrollView"))) {
+                return node;
+            }
+            int count = node.getChildCount();
+            for (int i = 0; i < count; i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) queue.add(child);
+            }
+        }
+        return null;
+    }
+
+    private boolean isRowOrDescendantChecked(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 4) return false;
+        if (node.isCheckable() && node.isChecked()) return true;
+        int count = node.getChildCount();
+        for (int i = 0; i < count; i++) {
+            if (isRowOrDescendantChecked(node.getChild(i), depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int findAndHandleStrictSongNode(
+            AccessibilityNodeInfo root,
+            String queryOrTitle,
+            String artist,
+            boolean strictThreshold,
+            boolean skipIfChecked
+    ) {
+        if (root == null || TextUtils.isEmpty(queryOrTitle)) return 0;
+        String cleanQueryLower = queryOrTitle.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
         String combined = (queryOrTitle + " " + (artist != null ? artist : "")).trim().toLowerCase(Locale.ROOT);
         String[] rawTokens = combined.split("\\s+");
         List<String> tokens = new ArrayList<>();
@@ -1452,6 +1542,8 @@ public class KevinAgentAccessibilityService extends AccessibilityService {
                     && !clean.equals("by")
                     && !clean.equals("ya")
                     && !clean.equals("za")
+                    && !clean.equals("na")
+                    && !clean.equals("the")
                     && !clean.equals("indirimbo")
                     && !clean.equals("song")
                     && !clean.equals("curanga")
@@ -1461,14 +1553,14 @@ public class KevinAgentAccessibilityService extends AccessibilityService {
                 tokens.add(clean);
             }
         }
-        if (tokens.isEmpty()) return false;
+        if (tokens.isEmpty() && TextUtils.isEmpty(cleanQueryLower)) return 0;
 
         AccessibilityNodeInfo bestNode = null;
         int bestScore = 0;
         java.util.ArrayDeque<AccessibilityNodeInfo> queue = new java.util.ArrayDeque<>();
         queue.add(root);
         int visited = 0;
-        while (!queue.isEmpty() && visited < 450) {
+        while (!queue.isEmpty() && visited < 480) {
             AccessibilityNodeInfo node = queue.poll();
             visited++;
             if (node == null) continue;
@@ -1477,15 +1569,48 @@ public class KevinAgentAccessibilityService extends AccessibilityService {
             if (!isEdit) {
                 String txt = node.getText() != null ? node.getText().toString().trim().toLowerCase(Locale.ROOT) : "";
                 String desc = node.getContentDescription() != null ? node.getContentDescription().toString().trim().toLowerCase(Locale.ROOT) : "";
-                String checkStr = !TextUtils.isEmpty(txt) ? txt : desc;
+                String checkStr = (!TextUtils.isEmpty(txt) ? txt : desc).replaceAll("\\s+", " ");
                 if (!TextUtils.isEmpty(checkStr) && checkStr.length() >= 2 && checkStr.length() <= 180
                         && !isSkippedTabOrUiLabel(checkStr)) {
+                    String[] nodeWords = checkStr.replaceAll("[^\\p{L}\\p{N}\\s]", " ").trim().split("\\s+");
+                    java.util.Set<String> nodeWordSet = new java.util.HashSet<>(java.util.Arrays.asList(nodeWords));
+
                     int score = 0;
+                    int matchedTokens = 0;
+                    int exactWordMatches = 0;
                     for (String tok : tokens) {
-                        if (checkStr.contains(tok)) score += 2;
+                        if (nodeWordSet.contains(tok)) {
+                            score += 6;
+                            matchedTokens++;
+                            exactWordMatches++;
+                        } else if (checkStr.contains(tok) && (!strictThreshold || tok.length() >= 4)) {
+                            score += 3;
+                            matchedTokens++;
+                        }
                     }
-                    if (checkStr.contains(queryOrTitle.toLowerCase(Locale.ROOT))) score += 5;
-                    if (score > bestScore) {
+
+                    boolean exactEq = checkStr.equals(cleanQueryLower);
+                    boolean fullContains = cleanQueryLower.length() >= 3 && checkStr.contains(cleanQueryLower);
+                    if (exactEq) {
+                        score += 30;
+                    } else if (fullContains) {
+                        score += 14;
+                    }
+
+                    boolean passesStrict = !strictThreshold;
+                    if (strictThreshold) {
+                        if (exactEq || fullContains) {
+                            passesStrict = true;
+                        } else if (tokens.size() == 1) {
+                            String single = tokens.get(0);
+                            passesStrict = exactWordMatches > 0 || checkStr.startsWith(single);
+                        } else if (tokens.size() >= 2) {
+                            int minNeeded = Math.max(2, (int) Math.ceil(tokens.size() * 0.65));
+                            passesStrict = matchedTokens >= minNeeded;
+                        }
+                    }
+
+                    if (passesStrict && score > bestScore) {
                         AccessibilityNodeInfo clickable = climbToClickableParent(node, 5);
                         if (clickable != null) {
                             Rect cb = new Rect();
@@ -1505,10 +1630,13 @@ public class KevinAgentAccessibilityService extends AccessibilityService {
             }
         }
 
-        if (bestNode != null && bestScore >= 2) {
-            return bestNode.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        if (bestNode != null && bestScore >= (strictThreshold ? 6 : 3)) {
+            if (skipIfChecked && isRowOrDescendantChecked(bestNode, 0)) {
+                return 2;
+            }
+            return bestNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) ? 1 : 0;
         }
-        return false;
+        return 0;
     }
 
     private boolean clickFirstPlayableResult(AccessibilityNodeInfo root, String queryHint) {

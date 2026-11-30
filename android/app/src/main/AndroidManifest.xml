@@ -171,12 +171,6 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
-        <!-- "Hi Kevin" Voice Wake Word Service -->
-        <service
-            android:name=".KevinWakeWordService"
-            android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="microphone" />
 
         <!-- Kevin AI Full Agent Accessibility Service -->
         <service

@@ -32,6 +32,7 @@ export interface UserCloudSettings {
   whatsappReplyStyle: string;
   favoriteMatches: string[];
   favoriteTeams: string[];
+  favoriteLeagues: string[];
 }
 
 export interface CloudChatMessage {
@@ -60,6 +61,8 @@ export interface CloudChatSession {
   messages: CloudChatMessage[];
   timestamp: number;
   isNewsChannel?: boolean;
+  isPinned?: boolean;
+  pinnedAt?: number;
 }
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
@@ -100,6 +103,7 @@ export function normalizeCloudSettings(input: Partial<UserCloudSettings>): UserC
     whatsappReplyStyle: String(input.whatsappReplyStyle || '').slice(0, 500),
     favoriteMatches: sanitizeFavoritesList(input.favoriteMatches),
     favoriteTeams: sanitizeFavoritesList(input.favoriteTeams),
+    favoriteLeagues: sanitizeFavoritesList(input.favoriteLeagues),
   };
 }
 
@@ -179,6 +183,7 @@ export async function saveUserSettingsToCloud(
     whatsappReplyStyle: settings.permissions?.whatsappReplyStyle ?? settings.whatsappReplyStyle,
     favoriteMatches: settings.favorites?.matches ?? settings.favoriteMatches,
     favoriteTeams: settings.favorites?.teams ?? settings.favoriteTeams,
+    favoriteLeagues: settings.favorites?.leagues ?? settings.favoriteLeagues,
   });
 
   const nextSig = JSON.stringify(normalized);
@@ -257,6 +262,17 @@ export function normalizeCloudApiKeysPool(pool: Partial<GeminiKeysPool>): Gemini
     backup3: String(pool.backup3 || '').trim().slice(0, 256),
     backup4: String(pool.backup4 || '').trim().slice(0, 256),
   };
+}
+
+export function hasAnyApiKeys(pool: Partial<GeminiKeysPool> | null | undefined): boolean {
+  if (!pool) return false;
+  return Boolean(
+    String(pool.primary || '').trim() ||
+    String(pool.backup1 || '').trim() ||
+    String(pool.backup2 || '').trim() ||
+    String(pool.backup3 || '').trim() ||
+    String(pool.backup4 || '').trim()
+  );
 }
 
 export async function fetchUserApiKeysFromCloud(uid: string): Promise<GeminiKeysPool | null> {
@@ -401,6 +417,8 @@ export async function fetchUserChatsFromCloud(uid: string): Promise<CloudChatSes
         title?: string;
         timestamp?: number;
         isNewsChannel?: boolean;
+        isPinned?: boolean;
+        pinnedAt?: number;
       };
       const chatIdStr = chatDoc.id;
       const numericId = Number(cData.chatId || chatIdStr);
@@ -408,10 +426,12 @@ export async function fetchUserChatsFromCloud(uid: string): Promise<CloudChatSes
       const title = String(cData.title || 'New Chat');
       const timestamp = Number(cData.timestamp || sessionId);
       const isNewsChannel = Boolean(cData.isNewsChannel);
+      const isPinned = Boolean(cData.isPinned);
+      const pinnedAt = isPinned ? Math.max(0, Number(cData.pinnedAt || 0)) : 0;
 
       syncedChatSignatures.set(
         chatIdStr,
-        JSON.stringify({ title: title.slice(0, 200), timestamp: Math.max(0, timestamp), isNewsChannel })
+        JSON.stringify({ title: title.slice(0, 200), timestamp: Math.max(0, timestamp), isNewsChannel, isPinned, pinnedAt })
       );
 
       const msgsPath = `chats/${chatIdStr}/messages`;
@@ -478,6 +498,7 @@ export async function fetchUserChatsFromCloud(uid: string): Promise<CloudChatSes
         messages,
         timestamp,
         ...(isNewsChannel ? { isNewsChannel: true } : {}),
+        ...(isPinned ? { isPinned: true, pinnedAt } : {}),
       };
     })
   );
@@ -531,14 +552,22 @@ export async function syncChatSessionsToCloud(
     const isKnownChat = syncedChatSignatures.has(chatIdStr);
 
     // Avoid storing untouched empty "New Chat" drafts in Firestore until the user sends a message
-    if (!isKnownChat && session.messages.length === 0) {
+    if (!isKnownChat && session.messages.length === 0 && !session.isPinned) {
       continue;
     }
 
     const safeTitle = String(session.title || 'New Chat').slice(0, 200);
     const safeTimestamp = Math.max(0, Number(session.timestamp || session.id) || Date.now());
     const isNewsChannel = Boolean(session.isNewsChannel);
-    const chatSig = JSON.stringify({ title: safeTitle, timestamp: safeTimestamp, isNewsChannel });
+    const isPinned = Boolean(session.isPinned);
+    const safePinnedAt = isPinned ? Math.max(0, Number(session.pinnedAt) || safeTimestamp) : 0;
+    const chatSig = JSON.stringify({
+      title: safeTitle,
+      timestamp: safeTimestamp,
+      isNewsChannel,
+      isPinned,
+      pinnedAt: safePinnedAt,
+    });
     const chatRef = doc(db, 'chats', chatIdStr);
 
     if (!isKnownChat) {
@@ -551,6 +580,8 @@ export async function syncChatSessionsToCloud(
           title: safeTitle,
           timestamp: safeTimestamp,
           isNewsChannel,
+          isPinned,
+          pinnedAt: safePinnedAt,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         },
@@ -564,6 +595,8 @@ export async function syncChatSessionsToCloud(
           title: safeTitle,
           timestamp: safeTimestamp,
           isNewsChannel,
+          isPinned,
+          pinnedAt: safePinnedAt,
           updatedAt: serverTimestamp(),
         },
         onSuccess: () => syncedChatSignatures.set(chatIdStr, chatSig),

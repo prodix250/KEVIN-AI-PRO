@@ -745,7 +745,7 @@ export default function EmailReplyModal({
                       onClick={() => setShowSendConfirm(false)}
                       className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-[#2a3942] cursor-pointer"
                     >
-                      Reka (Cancel)
+                      Cancel
                     </button>
                     <button
                       type="button"

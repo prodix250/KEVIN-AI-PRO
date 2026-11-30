@@ -154,76 +154,45 @@ public class KevinWakeWordService extends Service {
     }
 
     public static void syncWithPreferences(Context context) {
-        if (context == null) return;
-        Context app = context.getApplicationContext();
-        boolean hasMic = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO)
-                == PackageManager.PERMISSION_GRANTED;
-        if (KevinAgentPrefs.isWakeWordEnabled(app) && hasMic) {
-            startService(app);
-        } else {
-            stopService(app);
-        }
+        stopService(context);
     }
 
     public static void startService(Context context) {
-        if (context == null) return;
-        Context app = context.getApplicationContext();
-        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
-            lastDiagnostic = "Ikeneye uruhushya rwa Microphone";
-            return;
-        }
-        try {
-            Intent intent = new Intent(app, KevinWakeWordService.class).setAction(ACTION_START);
-            ContextCompat.startForegroundService(app, intent);
-        } catch (Throwable t) {
-            lastDiagnostic = "Service launch error: " + t.getClass().getSimpleName();
-        }
+        stopService(context);
     }
 
     public static void stopService(Context context) {
         if (context == null) return;
         Context app = context.getApplicationContext();
+        isRunning = false;
+        activeEngine = "Stopped";
+        lastDiagnostic = "";
         KevinWakeWordService inst = activeInstance;
         if (inst != null) {
             inst.stopAudioCaptureSync();
         }
+        try {
+            NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(NOTIFICATION_ID);
+                nm.cancel(TRIGGER_NOTIFICATION_ID);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    nm.deleteNotificationChannel(CHANNEL_ID);
+                    nm.deleteNotificationChannel(TRIGGER_CHANNEL_ID);
+                }
+            }
+        } catch (Throwable ignored) {}
         try {
             app.stopService(new Intent(app, KevinWakeWordService.class));
         } catch (Throwable ignored) {}
     }
 
     public static void pauseListening(Context context) {
-        KevinWakeWordService inst = activeInstance;
-        if (inst != null) {
-            inst.isPaused = true;
-            inst.stopAudioCaptureSync();
-        }
-        if (context == null || !isRunning) return;
-        try {
-            Intent intent = new Intent(context.getApplicationContext(), KevinWakeWordService.class)
-                    .setAction(ACTION_PAUSE);
-            context.getApplicationContext().startService(intent);
-        } catch (Throwable ignored) {}
+        stopService(context);
     }
 
     public static void resumeListening(Context context) {
-        if (context == null || isOverlayVisible) return;
-        Context app = context.getApplicationContext();
-        if (!KevinAgentPrefs.isWakeWordEnabled(app)) return;
-        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
-            return;
-        }
-        try {
-            if (isRunning) {
-                Intent intent = new Intent(app, KevinWakeWordService.class).setAction(ACTION_RESUME);
-                app.startService(intent);
-            } else {
-                Intent intent = new Intent(app, KevinWakeWordService.class).setAction(ACTION_START);
-                ContextCompat.startForegroundService(app, intent);
-            }
-        } catch (Throwable ignored) {}
+        stopService(context);
     }
 
     @Override
@@ -235,50 +204,9 @@ public class KevinWakeWordService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         activeInstance = this;
-        String action = intent != null ? intent.getAction() : ACTION_START;
-
-        if (ACTION_STOP.equals(action)) {
-            stopWakeWordService();
-            return START_NOT_STICKY;
-        }
-
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED
-                || !KevinAgentPrefs.isWakeWordEnabled(this)) {
-            stopWakeWordService();
-            return START_NOT_STICKY;
-        }
-
-        ensureForegroundStarted();
-        DailyNewsManager.checkAndDeliverNewsAsync(this);
-
-        if (ACTION_PAUSE.equals(action)) {
-            isPaused = true;
-            activeEngine = "Paused";
-            mainHandler.removeCallbacks(launchVerifyRunnable);
-            stopAudioCaptureSync();
-            mainHandler.post(this::destroyRecognizer);
-            return START_STICKY;
-        }
-
-        if (ACTION_RESUME.equals(action)) {
-            if (isOverlayVisible) {
-                return START_STICKY;
-            }
-            isPaused = false;
-            mainHandler.removeCallbacks(launchVerifyRunnable);
-            if (!audioLoopActive.get() && !isSpeechRecognizerListening && !restartScheduled) {
-                scheduleRestart(250L);
-            }
-            return START_STICKY;
-        }
-
-        isPaused = false;
-        mainHandler.removeCallbacks(launchVerifyRunnable);
-        if (!audioLoopActive.get() && !isSpeechRecognizerListening && !restartScheduled) {
-            scheduleRestart(180L);
-        }
-        return START_STICKY;
+        stopService(this);
+        stopWakeWordService();
+        return START_NOT_STICKY;
     }
 
     private void ensureForegroundStarted() {

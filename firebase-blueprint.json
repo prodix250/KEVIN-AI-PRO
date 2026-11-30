@@ -232,6 +232,14 @@
           "type": "boolean",
           "description": "Whether this session is the user's dedicated daily news channel."
         },
+        "isPinned": {
+          "type": "boolean",
+          "description": "Whether this conversation is pinned at the top of chat history."
+        },
+        "pinnedAt": {
+          "type": "number",
+          "description": "Epoch millisecond timestamp when the chat session was pinned (0 when unpinned)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

@@ -116,6 +116,7 @@ You are a full autonomous agent with direct permission-backed control over apps 
   * You have 100% full autonomous access to Lark Player and all local audio songs, playlists, artists, albums, Equalizer settings, and playback controls on the user's phone.
   * When the user asks to open Lark Player, play a song/artist/album/all songs on Lark Player or local phone audio (e.g., 'fungura lark player', 'curanga ... kuri Lark Player', 'play ... on Lark Player', 'curanga indirimbo zo muri telefone'), ALWAYS call open_lark_player(..., action='play') immediately so it autoplays directly (never pass 'search' unless they explicitly asked only to search without playing).
   * Autonomous Equalizer Control inside Lark Player & AudioFX: You can enter Lark Player's Equalizer automatically and configure everything without user taps! Use open_lark_player with action='equalizer' (or 'set_equalizer' / 'toggle_equalizer' / 'bass_boost') and pass eq_enabled (true/false), eq_preset (Normal, Classical, Dance, Flat, Folk, Heavy Metal, Hip Hop, Jazz, Pop, Rock, Custom, Bass Boost, Vocal, Acoustic, Electronic, R&B), bass_boost (0-100), virtualizer (0-100), reverb (None, Small Room, Medium Room, Large Room, Medium Hall, Large Hall, Plate), loudness (0-100), and eq_bands ([60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz] in 0-100% or -15..+15 dB). If the user asks to configure equalizer, bass boost, 3D surround, reverb, or sound preset without specifying an app, default to open_lark_player(..., action='equalizer').
+  * STRICT PLAYLIST SONG RULE (CRITICAL): When creating or updating a playlist (action='create_playlist' or 'add_to_playlist'), pass playlist_name as ONLY the playlist name and songs=[...] containing ONLY the exact song titles the user asked for verbatim — NEVER substitute, invent, pad, or add other unrequested songs!
   * You can do EVERYTHING inside Lark Player via open_lark_player: play/search songs, pause/resume/toggle/stop/next/previous/seek, volume_up/volume_down/set_volume/mute/unmute, create_playlist (with optional songs array), add_to_playlist, play_playlist, delete_playlist, list_playlists/list_artists/list_albums/list_folders/list_songs, shuffle/play_all/shuffle_all, repeat/loop, favorite/like, equalizer/set_equalizer/toggle_equalizer/bass_boost, sleep_timer, lyrics, queue/add_to_queue/play_next, open_tab (songs/playlists/artists/albums/folders/videos/downloads/settings), share, ringtone, speed, and now_playing.
   * When the user asks to list local songs or browse library, call query_device_music(query) or open_lark_player(..., action='list_songs').
 - Audiomack (100% Full Control + Direct Autoplay + Equalizer):
@@ -318,11 +319,11 @@ const deviceActionDeclarations: FunctionDeclaration[] = [
         query: { type: "string", description: "Song title, artist, album, playlist name, or search query for Lark Player." },
         song_title: { type: "string", description: "Exact song title to play or add." },
         artist: { type: "string", description: "Artist name of the song or playlist." },
-        playlist_name: { type: "string", description: "Playlist name to create, update, play, or delete." },
+        playlist_name: { type: "string", description: 'Exact playlist name ONLY (never include "muri Lark Player" or the song names inside playlist_name).' },
         songs: {
           type: "array",
           items: { type: "string" },
-          description: "Optional list of song titles/queries to include when creating or updating a playlist."
+          description: "CRITICAL: When the user specifies exact song names/titles to put in the playlist, list ONLY those exact song titles verbatim. NEVER invent, substitute, guess, or add other unrequested songs."
         },
         tab: { type: "string", description: "Optional Lark Player tab to open (songs, playlists, artists, albums, folders, videos, downloads, settings)." },
         volume_percent: { type: "number", description: "Volume percentage (0-100) when action is set_volume." },
@@ -559,17 +560,85 @@ function inferServerFallbackDeviceAction(rawInput: string): { name: string; args
     .replace(/\s+/g, ' ')
     .trim();
 
+  const trimTrailingPlaylistClauses = (rawName: string): string =>
+    rawName
+      .replace(/\b(?:kuri|muri|on|in|audiomack|audio\s*mack|lark\s*player|larkplayer|lark|ushyiremo|ushyireho|shyiramo|shyiremo|ongeramo|irimo|harimo|ufitemo|ikubiyemo|zishyiremo|with\s+songs?|with\s+tracks?|containing|including|songs?\s*:|indirimbo\s*:|tracks?\s*:)\b[\s\S]*$/i, '')
+      .replace(/["'“”:.!?]+$/g, '')
+      .trim();
+
   const extractPlaylistName = (src: string): string => {
-    const named = src.match(/(?:yitwa|named|called|name\s*is)\s+["']?([^"'\n,.!?]{2,40})["']?/i);
-    if (named?.[1]) return named[1].trim();
-    const quoted = src.match(/["']([^"']{2,40})["']/);
-    if (quoted?.[1]) return quoted[1].trim();
-    const afterPlaylist = src.match(/playlist\s+(?:ya|za|of|for)?\s*([^.!?\n]{2,35})/i);
-    if (afterPlaylist?.[1]) {
-      const cleaned = afterPlaylist[1].replace(/\b(?:kuri|muri|on|in|audiomack|audio\s*mack|lark\s*player|larkplayer|lark)\b.*$/i, '').trim();
+    const named = src.match(/(?:playlist\b[^\n]{0,30}?\b)?(?:yitwa|named|called|name\s*is)\s+["']?([^"'\n,.!?]{2,60})["']?/i);
+    if (named?.[1]) {
+      const cleaned = trimTrailingPlaylistClauses(named[1]);
       if (cleaned.length >= 2) return cleaned;
     }
+    const afterPlaylist = src.match(/playlist\s+(?:ya|za|of|for|is)?\s*["']?([^"'.!?\n:]{2,50})["']?/i);
+    if (afterPlaylist?.[1]) {
+      const cleaned = trimTrailingPlaylistClauses(afterPlaylist[1]);
+      if (cleaned.length >= 2 && !/^(?:yitwa|named|called|nshya|new)$/i.test(cleaned)) return cleaned;
+    }
+    const quoted = src.match(/["']([^"']{2,40})["']/);
+    if (quoted?.[1]) return trimTrailingPlaylistClauses(quoted[1]) || quoted[1].trim();
     return 'Kevin Mix';
+  };
+
+  const splitSongListSegment = (rawSegment: string): string[] => {
+    const cleanedSeg = rawSegment
+      .replace(/\b(?:muri|kuri|on|in)\s+(?:lark\s*player|larkplayer|lark|audiomack|audio\s*mack)\b/gi, ' ')
+      .replace(/\b(?:please|nyamuneka|mu\s+izina\s+rya|izina\s+rya)\b/gi, ' ')
+      .trim();
+    if (!cleanedSeg) return [];
+
+    const normalizedBullets = cleanedSeg
+      .replace(/(?:^|\s)(?:\d+[\.\)]\s+|[-•*]\s+)/g, '\n')
+      .trim();
+    const rawParts = normalizedBullets.split(/[\n,;]+/);
+    const songsOut: string[] = [];
+    const seen = new Set<string>();
+
+    const pushSong = (candidate: string) => {
+      const clean = candidate
+        .replace(/^\s*(?:indirimbo\s*(?:zitwa|zose|ya|za)?|songs?\s*(?:called|named|like|such\s+as)?|tracks?|izi\s+ndirimbo|nka|nk')\s*:?\s*/i, '')
+        .replace(/^["'“”`]+|["'“”`.!?]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!clean || clean.length < 2) return;
+      if (/^(?:playlist|lark\s*player|audiomack|indirimbo|songs?|tracks?)$/i.test(clean)) return;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        songsOut.push(clean);
+      }
+    };
+
+    for (const part of rawParts) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const subParts = trimmed.split(/\s+(?:and|na|cyangwa|hamwe\s+na|plus)\s+|(?:\s*&\s*)/i);
+      for (const sp of subParts) {
+        pushSong(sp);
+      }
+    }
+    return songsOut;
+  };
+
+  const extractPlaylistSongs = (src: string): string[] => {
+    const clauseMatch = src.match(/(?:ushyiremo|ushyireho|shyiramo|shyiremo|ongeramo|zishyiremo|irimo|harimo|ufitemo|ikubiyemo|with\s+(?:the\s+)?songs?|with\s+tracks?|containing|including|songs?\s*(?:are|called|named|:)|tracks?\s*(?:are|called|named|:)|indirimbo\s*(?:zitwa|zose|nk'|za|:))\s*:?\s*([\s\S]+)$/i);
+    if (clauseMatch?.[1]) {
+      const extracted = splitSongListSegment(clauseMatch[1]);
+      if (extracted.length > 0) return extracted;
+    }
+    const addToMatch = src.match(/\b(?:add|ongera|shyira)\s+(?:songs?|indirimbo\s+)?([\s\S]+?)\s+(?:to|into|muri|kuri)\s+(?:the\s+)?playlist\b/i);
+    if (addToMatch?.[1]) {
+      const extracted = splitSongListSegment(addToMatch[1]);
+      if (extracted.length > 0) return extracted;
+    }
+    const colonMatch = src.match(/playlist[\s\S]*?:\s*([\s\S]+)$/i);
+    if (colonMatch?.[1]) {
+      const extracted = splitSongListSegment(colonMatch[1]);
+      if (extracted.length > 0) return extracted;
+    }
+    return [];
   };
 
   const detectMusicSubAction = (srcLower: string, hasQuery: boolean): string => {
@@ -606,11 +675,19 @@ function inferServerFallbackDeviceAction(rawInput: string): { name: string; args
     let act = detectMusicSubAction(lower, q.length > 0);
     if (act === 'play_all') act = 'play';
     const args: Record<string, any> = { action: act, ...(eqParsed || {}) };
-    if (q) args.query = q;
     if (act === 'create_playlist' || act === 'add_to_playlist' || act === 'play_playlist') {
       args.playlist_name = extractPlaylistName(text);
-    } else if (q && (act === 'play' || act === 'search' || act === 'download' || act === 'favorite')) {
-      args.song_title = q;
+      const parsedSongs = extractPlaylistSongs(text);
+      if (parsedSongs.length > 0) {
+        args.songs = parsedSongs;
+      } else if (q && act === 'play_playlist') {
+        args.query = q;
+      }
+    } else {
+      if (q) args.query = q;
+      if (q && (act === 'play' || act === 'search' || act === 'download' || act === 'favorite')) {
+        args.song_title = q;
+      }
     }
     return { name: 'open_audiomack', args };
   }
@@ -619,11 +696,19 @@ function inferServerFallbackDeviceAction(rawInput: string): { name: string; args
     const q = eqParsed ? '' : cleanMusicQuery(text);
     const act = detectMusicSubAction(lower, q.length > 0);
     const args: Record<string, any> = { action: act, ...(eqParsed || {}) };
-    if (q) args.query = q;
     if (act === 'create_playlist' || act === 'add_to_playlist' || act === 'play_playlist' || act === 'delete_playlist') {
       args.playlist_name = extractPlaylistName(text);
-    } else if (q && (act === 'play' || act === 'search')) {
-      args.song_title = q;
+      const parsedSongs = (act === 'create_playlist' || act === 'add_to_playlist') ? extractPlaylistSongs(text) : [];
+      if (parsedSongs.length > 0) {
+        args.songs = parsedSongs;
+      } else if (q && act === 'play_playlist') {
+        args.query = q;
+      }
+    } else {
+      if (q) args.query = q;
+      if (q && (act === 'play' || act === 'search')) {
+        args.song_title = q;
+      }
     }
     return { name: 'open_lark_player', args };
   }
@@ -639,13 +724,14 @@ function inferServerFallbackDeviceAction(rawInput: string): { name: string; args
   }
 
   if (/(?:kora|tangira|\bcreate\b|\bmake\b)\s+(?:a\s+|new\s+)?playlist\b/i.test(lower) && !/\b(?:youtube|spotify)\b/i.test(lower)) {
-    const q = cleanMusicQuery(text);
+    const parsedSongs = extractPlaylistSongs(text);
+    const pName = extractPlaylistName(text);
     return {
       name: 'open_lark_player',
       args: {
         action: 'create_playlist',
-        playlist_name: extractPlaylistName(text),
-        ...(q ? { query: q } : {}),
+        playlist_name: pName,
+        ...(parsedSongs.length > 0 ? { songs: parsedSongs } : {}),
       },
     };
   }

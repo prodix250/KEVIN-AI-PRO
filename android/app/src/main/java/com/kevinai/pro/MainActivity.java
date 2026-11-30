@@ -113,6 +113,7 @@ public class MainActivity extends BridgeActivity {
         KevinWakeWordService.syncWithPreferences(this);
         DailyNewsManager.init(this);
         handleNewsIntent(getIntent());
+        handleLiveScoreIntent(getIntent());
     }
 
     @Override
@@ -120,6 +121,7 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleNewsIntent(intent);
+        handleLiveScoreIntent(intent);
     }
 
     @Override
@@ -299,6 +301,26 @@ public class MainActivity extends BridgeActivity {
                 dispatchPendingNativeBriefings();
             }
         }
+    }
+
+    private void handleLiveScoreIntent(Intent intent) {
+        if (intent == null) return;
+        boolean fromLiveScore = intent.getBooleanExtra("from_live_score", false);
+        String matchId = intent.getStringExtra("from_live_score_match_id");
+        if (!fromLiveScore && (matchId == null || matchId.isEmpty())) return;
+        if (getBridge() == null || getBridge().getWebView() == null) return;
+        try {
+            String safeMatchId = matchId != null ? matchId : "";
+            String quotedMatchId = JSONObject.quote(safeMatchId);
+            getBridge().getWebView().post(() ->
+                    getBridge().getWebView().evaluateJavascript(
+                            "try{window.__kevinPendingLiveScoreMatchId=" + quotedMatchId
+                                    + ";window.dispatchEvent(new CustomEvent('kevinLiveScoreNotificationTapped',{detail:{matchId:"
+                                    + quotedMatchId + "}}));}catch(e){}",
+                            null
+                    )
+            );
+        } catch (Exception ignored) {}
     }
 
     private void dispatchNewsBriefingDelivered(String briefingJson) {

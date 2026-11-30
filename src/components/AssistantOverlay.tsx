@@ -1063,6 +1063,7 @@ export default function AssistantOverlay({
                                 songTitle: action.songTitle,
                                 artist: action.artist,
                                 playlistName: action.playlistName,
+                                songs: action.args?.songs,
                                 tab: action.args?.tab,
                               });
                             } else {

@@ -4,11 +4,11 @@
  */
 
 import { useState, useEffect, useRef } from 'react';
-import { Send, Mic, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight } from 'lucide-react';
+import { Send, Mic, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, Pin } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { App as CapApp } from '@capacitor/app';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
-import { sendMessageToGemini, generateImagePrompt, generateAIImage, isImageGenerationRequest, cleanImagePrompt, cleanBase64, compressImageToAttachment, readNativeCompressedImage, playWhatsAppSound, AttachmentItem, DeviceAction, getUserCustomApiKey, setUserCustomApiKey, getGeminiKeysPool, setGeminiKeysPool, clearAllGeminiApiKeys, GeminiKeysPool, getGeminiApiKeysArray, isCapacitorApkRuntime, isKevinPhotoRequest, getKevinPhotoUrl, runDeviceAction, executeDeviceAction, loadChatHistory, saveChatHistory, getAgentPermissions, saveAgentPermissions, getWhatsAppAutoReplyState, formatRemainingPauseDuration, getNativeAgentStatus, getAgentOutbox, appendAgentOutbox, transcribeAudioWithSTT, generateWhatsAppAutoReply, getSavedContacts, saveContact, deleteSavedContact, importContactsFromVcfText, importContactsFromDevice, sanitizePhoneNumber, formatWhatsAppPhoneNumber, isLikelyPhoneNumber, AgentPermissions, NativeAgentStatus, AgentOutboxItem, SavedContact, GroundingSource, playSongInLarkPlayer, executeLarkPlayerCommand, executeAudiomackCommand, getDeviceSongs, DeviceSong } from './services/geminiService';
+import { sendMessageToGemini, generateImagePrompt, generateAIImage, isImageGenerationRequest, cleanImagePrompt, cleanBase64, compressImageToAttachment, readNativeCompressedImage, playWhatsAppSound, AttachmentItem, DeviceAction, getUserCustomApiKey, setUserCustomApiKey, getGeminiKeysPool, setGeminiKeysPool, clearAllGeminiApiKeys, consumeLegacyLocalStorageApiKeys, purgeLegacyLocalStorageApiKeys, GeminiKeysPool, getGeminiApiKeysArray, isCapacitorApkRuntime, isKevinPhotoRequest, getKevinPhotoUrl, runDeviceAction, executeDeviceAction, loadChatHistory, saveChatHistory, getAgentPermissions, saveAgentPermissions, getWhatsAppAutoReplyState, formatRemainingPauseDuration, getNativeAgentStatus, getAgentOutbox, appendAgentOutbox, clearAgentOutbox, transcribeAudioWithSTT, generateWhatsAppAutoReply, getSavedContacts, saveContact, deleteSavedContact, importContactsFromVcfText, importContactsFromDevice, sanitizePhoneNumber, formatWhatsAppPhoneNumber, isLikelyPhoneNumber, AgentPermissions, NativeAgentStatus, AgentOutboxItem, SavedContact, GroundingSource, playSongInLarkPlayer, executeLarkPlayerCommand, executeAudiomackCommand, getDeviceSongs, DeviceSong } from './services/geminiService';
 import { generatePdfBlobUrl, generateDocxBlobUrl, extractTextFromFile, generateDocument } from './services/documentService';
 import MarkdownRenderer from './components/MarkdownRenderer';
 import AssistantOverlay from './components/AssistantOverlay';
@@ -77,6 +77,7 @@ import {
   fetchUserApiKeysFromCloud,
   fetchUserChatsFromCloud,
   fetchUserSettingsFromCloud,
+  hasAnyApiKeys,
   resetCloudSyncCache,
   saveUserApiKeysToCloud,
   saveUserSettingsToCloud,
@@ -84,10 +85,27 @@ import {
   syncChatSessionsToCloud,
   updateCloudUserDisplayName,
 } from './services/cloudSyncService';
-import { getFavorites, saveFavorites, startFootballNotificationWatcher } from './services/footballNotificationService';
+import {
+  FavoritesState,
+  FOOTBALL_NOTIFICATION_EVENT,
+  FootballNotification,
+  getFavorites,
+  saveFavorites,
+  startFootballNotificationWatcher,
+} from './services/footballNotificationService';
+import { clearStoredWhatsAppChats } from './services/whatsappService';
 import loginBgImg from './assets/login_bg.png';
 
 const THEME_LIGHT_DEFAULT_MIGRATION_KEY = 'kevin_ai_theme_light_default_migrated';
+const LAST_AUTHENTICATED_UID_KEY = 'kevin_last_authenticated_uid';
+const DEFAULT_RESET_AGENT_PERMISSIONS: AgentPermissions = {
+  autoSend: true,
+  autoCall: true,
+  autoPlayYouTube: true,
+  whatsappAutoReply: false,
+  whatsappAutoReplyPausedUntil: 0,
+  whatsappReplyStyle: '',
+};
 
 declare global {
   interface Window {
@@ -135,16 +153,6 @@ const createVoiceRecordingSession = async (): Promise<VoiceRecordingSession> => 
       throw new Error('Audio recording is not supported on this device.');
     }
 
-    const agentBridge = (window as any).KevinAgentBridge;
-    if (agentBridge?.pauseWakeWord) {
-      try {
-        agentBridge.pauseWakeWord();
-        await new Promise((resolve) => setTimeout(resolve, 140));
-      } catch {
-        // ignore
-      }
-    }
-
     let stream: MediaStream;
     try {
       try {
@@ -160,7 +168,6 @@ const createVoiceRecordingSession = async (): Promise<VoiceRecordingSession> => 
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       }
     } catch (err) {
-      try { agentBridge?.resumeWakeWord?.(); } catch { /* ignore */ }
       throw err;
     }
     const supportedMimeType = [
@@ -173,7 +180,6 @@ const createVoiceRecordingSession = async (): Promise<VoiceRecordingSession> => 
     ].find(type => MediaRecorder.isTypeSupported(type)) || '';
     if (!supportedMimeType) {
       stream.getTracks().forEach(track => track.stop());
-      try { agentBridge?.resumeWakeWord?.(); } catch { /* ignore */ }
       throw new Error('This device cannot record audio.');
     }
     const recorder = new MediaRecorder(stream, supportedMimeType ? { mimeType: supportedMimeType } : undefined);
@@ -190,7 +196,6 @@ const createVoiceRecordingSession = async (): Promise<VoiceRecordingSession> => 
     const recorderMimeType = (recorder.mimeType || supportedMimeType || 'audio/webm').split(';')[0];
     const cleanup = () => {
       stream.getTracks().forEach(track => track.stop());
-      try { agentBridge?.resumeWakeWord?.(); } catch { /* ignore */ }
     };
 
     recorder.ondataavailable = event => {
@@ -358,6 +363,8 @@ type ChatSession = {
   messages: Message[];
   timestamp: number;
   isNewsChannel?: boolean;
+  isPinned?: boolean;
+  pinnedAt?: number;
 };
 
 const isNewsChannelSession = (s: ChatSession): boolean =>
@@ -389,6 +396,13 @@ export default function App() {
     if (localStorage.getItem(THEME_LIGHT_DEFAULT_MIGRATION_KEY) !== 'true') {
       localStorage.setItem(THEME_LIGHT_DEFAULT_MIGRATION_KEY, 'true');
       localStorage.setItem('kevin_ai_theme', 'light');
+      return 'light';
+    }
+    const hasLoggedInName = Boolean(
+      localStorage.getItem('kevin_user_name') || localStorage.getItem('kevin_ai_user_name')
+    );
+    if (!hasLoggedInName) {
+      localStorage.removeItem('kevin_ai_theme');
       return 'light';
     }
     return (localStorage.getItem('kevin_ai_theme') as 'light' | 'dark') || 'light';
@@ -458,12 +472,22 @@ export default function App() {
     Boolean((window as any).KevinOverlayBridge?.isOverlay?.())
   );
 
-  const toggleTheme = () => setTheme(prev => (prev === 'light' ? 'dark' : 'light'));
+  const toggleTheme = () => {
+    const nextTheme: 'light' | 'dark' = themeRef.current === 'light' ? 'dark' : 'light';
+    themeRef.current = nextTheme;
+    localStorage.setItem('kevin_ai_theme', nextTheme);
+    setTheme(nextTheme);
+    void flushCurrentSettingsToCloud({ theme: nextTheme }).catch((err) => {
+      console.warn('Immediate theme cloud sync warning:', err);
+    });
+  };
   const [showSplash, setShowSplash] = useState(() => !isDedicatedAssistantOverlay);
   const [splashFadeOut, setSplashFadeOut] = useState(false);
   const [progress, setProgress] = useState(0);
   const [showAssistantOverlay, setShowAssistantOverlay] = useState(false);
   const [activeNewsPopup, setActiveNewsPopup] = useState<DailyNewsBriefing | null>(null);
+  const [activeFootballPopup, setActiveFootballPopup] = useState<FootballNotification | null>(null);
+  const [focusedLiveScoreMatchId, setFocusedLiveScoreMatchId] = useState<string | null>(null);
   const [voiceMenuMsgId, setVoiceMenuMsgId] = useState<string | null>(null);
   const [ttsState, setTtsState] = useState<{
     messageId: string | null;
@@ -1062,10 +1086,19 @@ export default function App() {
   });
   const [showModelPicker, setShowModelPicker] = useState(false);
 
-  // Multi-Key Rotation Pool Settings State
+  // Multi-Key Rotation Pool Settings State (Account-bound via Firestore, never persisted in localStorage)
+  const EMPTY_KEYS_POOL: GeminiKeysPool = {
+    primary: '',
+    backup1: '',
+    backup2: '',
+    backup3: '',
+    backup4: '',
+  };
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
   const [keysPool, setKeysPool] = useState<GeminiKeysPool>(() => getGeminiKeysPool());
   const [savedApiKeyStatus, setSavedApiKeyStatus] = useState<string | null>(null);
+  const [isSavingApiKeys, setIsSavingApiKeys] = useState(false);
+  const [isLoadingApiKeys, setIsLoadingApiKeys] = useState(false);
   const [visibleApiKeys, setVisibleApiKeys] = useState<Record<keyof GeminiKeysPool, boolean>>({
     primary: false,
     backup1: false,
@@ -1075,56 +1108,148 @@ export default function App() {
   });
 
   const [pastedApiKeyField, setPastedApiKeyField] = useState<keyof GeminiKeysPool | null>(null);
+  const [apiKeyPasteFeedback, setApiKeyPasteFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const apiKeyInputRefs = useRef<Partial<Record<keyof GeminiKeysPool, HTMLInputElement | null>>>({});
 
   const toggleApiKeyVisibility = (field: keyof GeminiKeysPool) => {
     setVisibleApiKeys((prev) => ({ ...prev, [field]: !prev[field] }));
   };
 
-  const handlePasteApiKey = async (field: keyof GeminiKeysPool) => {
-    try {
-      let clipText = '';
-      const nativeClipboard = (window as any)?.Capacitor?.Plugins?.Clipboard;
-      if (isCapacitorApkRuntime() && nativeClipboard?.read) {
-        const res = await nativeClipboard.read();
-        clipText = typeof res?.value === 'string' ? res.value : '';
-      }
-      if (!clipText && navigator?.clipboard?.readText) {
-        clipText = await navigator.clipboard.readText();
-      }
-      const cleaned = clipText.trim().replace(/^["']|["']$/g, '');
-      if (!cleaned) {
-        showToastMessage('⚠️ Nta API Key wakoreye copy ibonetse muri clipboard.');
-        apiKeyInputRefs.current[field]?.focus();
-        return;
-      }
-      setKeysPool((prev) => ({ ...prev, [field]: cleaned }));
-      setPastedApiKeyField(field);
-      setTimeout(() => {
-        setPastedApiKeyField((curr) => (curr === field ? null : curr));
-      }, 1500);
-      showToastMessage('📋 API Key yashyizwemo neza!');
-    } catch {
-      apiKeyInputRefs.current[field]?.focus();
-      showToastMessage('⚠️ Browser yanze gusoma clipboard; kanda muri box ukore Paste.');
-    }
+  const applyPastedApiKey = (field: keyof GeminiKeysPool, rawText: string) => {
+    const cleaned = rawText.trim().replace(/^["']|["']$/g, '');
+    if (!cleaned) return false;
+    setKeysPool((prev) => ({ ...prev, [field]: cleaned }));
+    setPastedApiKeyField(field);
+    setApiKeyPasteFeedback({ type: 'success', message: 'API Key yashyizwemo neza!' });
+    setTimeout(() => {
+      setPastedApiKeyField((curr) => (curr === field ? null : curr));
+    }, 1600);
+    setTimeout(() => {
+      setApiKeyPasteFeedback((curr) => (curr?.type === 'success' ? null : curr));
+    }, 3000);
+    showToastMessage('📋 API Key yashyizwemo neza!');
+    return true;
   };
 
-  const handleSaveKeysPool = () => {
-    setGeminiKeysPool(keysPool);
-    const activeUid = auth.currentUser?.uid || authUid;
-    if (activeUid) {
-      void saveUserApiKeysToCloud(activeUid, keysPool).catch((err) => {
-        console.warn('Cloud API keys save warning:', err);
-      });
+  const handlePasteApiKey = async (field: keyof GeminiKeysPool) => {
+    setApiKeyPasteFeedback(null);
+    let clipText = '';
+    let permissionBlocked = false;
+
+    try {
+      const bridge = (window as any)?.KevinAgentBridge;
+      if (typeof bridge?.readClipboardText === 'function') {
+        const nativeText = bridge.readClipboardText();
+        if (typeof nativeText === 'string' && nativeText.trim()) {
+          clipText = nativeText;
+        }
+      }
+    } catch {
+      // Continue to Capacitor / Web clipboard fallbacks
     }
-    const hasAny = Boolean(keysPool.primary.trim() || keysPool.backup1.trim() || keysPool.backup2.trim() || keysPool.backup3.trim() || keysPool.backup4.trim());
-    setSavedApiKeyStatus(hasAny ? "API Keys pool yabitswe neza!" : "Keys zose zakuwemo.");
-    showToastMessage(hasAny ? "✅ IZI API Key yabitswe neza!" : "ℹ️ Keys zakuwemo");
-    setTimeout(() => {
-      closeModalStep('apiKey');
-      setSavedApiKeyStatus(null);
-    }, 1200);
+
+    if (!clipText) {
+      try {
+        const nativeClipboard = (window as any)?.Capacitor?.Plugins?.Clipboard;
+        if (isCapacitorApkRuntime() && nativeClipboard?.read) {
+          const res = await nativeClipboard.read();
+          if (typeof res?.value === 'string') {
+            clipText = res.value;
+          }
+        }
+      } catch {
+        // Continue to Web clipboard fallbacks
+      }
+    }
+
+    if (!clipText && navigator?.clipboard?.readText) {
+      try {
+        clipText = await navigator.clipboard.readText();
+      } catch {
+        permissionBlocked = true;
+      }
+    }
+
+    if (!clipText && typeof document !== 'undefined') {
+      try {
+        const tempArea = document.createElement('textarea');
+        tempArea.setAttribute('aria-hidden', 'true');
+        tempArea.style.position = 'fixed';
+        tempArea.style.opacity = '0';
+        tempArea.style.pointerEvents = 'none';
+        tempArea.style.left = '-9999px';
+        document.body.appendChild(tempArea);
+        tempArea.focus();
+        document.execCommand('paste');
+        if (tempArea.value) {
+          clipText = tempArea.value;
+        }
+        document.body.removeChild(tempArea);
+      } catch {
+        // Legacy execCommand paste unavailable
+      }
+    }
+
+    if (applyPastedApiKey(field, clipText)) {
+      return;
+    }
+
+    const inputEl = apiKeyInputRefs.current[field];
+    if (inputEl) {
+      inputEl.focus();
+      inputEl.select?.();
+    }
+
+    const msg = permissionBlocked
+      ? 'Browser yanze gufungura clipboard hano (iframe). Kanda Ctrl+V cyangwa ukande umwanya munini muri box ukore Paste.'
+      : 'Nta API Key wakoreye copy ibonetse muri clipboard.';
+    setApiKeyPasteFeedback({ type: 'error', message: msg });
+    showToastMessage(`⚠️ ${msg}`);
+  };
+
+  const handleSaveKeysPool = async () => {
+    const cleanedPool: GeminiKeysPool = {
+      primary: String(keysPool.primary || '').trim(),
+      backup1: String(keysPool.backup1 || '').trim(),
+      backup2: String(keysPool.backup2 || '').trim(),
+      backup3: String(keysPool.backup3 || '').trim(),
+      backup4: String(keysPool.backup4 || '').trim(),
+    };
+    const activeUid = auth.currentUser?.uid || authUid;
+    if (!activeUid) {
+      const msg = 'Nyamuneka banza winjire muri konti yawe (Login) kugira ngo API Keys zibikwe muri konti.';
+      setApiKeyPasteFeedback({ type: 'error', message: msg });
+      showToastMessage(`⚠️ ${msg}`);
+      return;
+    }
+
+    setIsSavingApiKeys(true);
+    setApiKeyPasteFeedback(null);
+    setSavedApiKeyStatus(null);
+    try {
+      await saveUserApiKeysToCloud(activeUid, cleanedPool);
+      setGeminiKeysPool(cleanedPool);
+      setKeysPool(cleanedPool);
+      activeApiKeysUidRef.current = activeUid;
+      apiKeysHydratedUidRef.current = activeUid;
+      const hasAny = hasAnyApiKeys(cleanedPool);
+      setSavedApiKeyStatus(hasAny ? "API Keys zabitswe muri konti yawe neza!" : "API Keys zose zakuwe muri konti yawe.");
+      showToastMessage(hasAny ? "✅ IZI API Keys zabitswe muri konti yawe!" : "ℹ️ API Keys zakuwe muri konti yawe.");
+      setTimeout(() => {
+        closeModalStep('apiKey');
+        setSavedApiKeyStatus(null);
+      }, 1000);
+    } catch (err) {
+      console.warn('Cloud API keys save failed:', err);
+      const errMsg = 'Habaye ikibazo mu kubika API Keys muri konti yawe. Genzura internet maze wongere ugerageze.';
+      setApiKeyPasteFeedback({ type: 'error', message: errMsg });
+      showToastMessage(`⚠️ ${errMsg}`);
+    } finally {
+      setIsSavingApiKeys(false);
+    }
   };
 
   // Full Agent Permissions, WhatsApp Auto-Reply & STT State
@@ -1160,7 +1285,11 @@ export default function App() {
       case 'settings': setShowSettingsModal(open); break;
       case 'customInstructions': setShowCustomInstructionsModal(open); break;
       case 'newsInstructions': setShowNewsInstructionsModal(open); break;
-      case 'apiKey': setShowApiKeyModal(open); break;
+      case 'apiKey':
+        setShowApiKeyModal(open);
+        setApiKeyPasteFeedback(null);
+        setPastedApiKeyField(null);
+        break;
       case 'agent': setShowAgentModal(open); break;
       case 'email': setShowEmailModal(open); break;
       case 'whatsapp': setShowWhatsAppModal(open); break;
@@ -1387,6 +1516,14 @@ export default function App() {
   }, [activeNewsPopup]);
 
   useEffect(() => {
+    if (!activeFootballPopup) return;
+    const timer = setTimeout(() => {
+      setActiveFootballPopup(null);
+    }, 4500);
+    return () => clearTimeout(timer);
+  }, [activeFootballPopup]);
+
+  useEffect(() => {
     if (!showAgentModal || !nativeAgentStatus.isAndroid) return;
     setNativeAgentStatus(getNativeAgentStatus());
     const id = setInterval(() => {
@@ -1396,11 +1533,20 @@ export default function App() {
   }, [showAgentModal, nativeAgentStatus.isAndroid]);
 
   const updateAgentPerms = (patch: Partial<AgentPermissions>) => {
-    const next = { ...agentPermissions, ...patch };
+    const next = { ...agentPermissionsRef.current, ...patch };
+    agentPermissionsRef.current = next;
     setAgentPermissions(next);
     saveAgentPermissions(next);
     setPauseNowTick(Date.now());
     setNativeAgentStatus(getNativeAgentStatus());
+    const isPureStyleTyping =
+      Object.keys(patch).length === 1 &&
+      Object.prototype.hasOwnProperty.call(patch, 'whatsappReplyStyle');
+    if (!isPureStyleTyping) {
+      void flushCurrentSettingsToCloud({ permissions: next }).catch((err) => {
+        console.warn('Immediate agent permissions cloud sync warning:', err);
+      });
+    }
   };
 
   const waAutoReplyState = (() => {
@@ -2056,19 +2202,89 @@ export default function App() {
 
   // Live football favorite notifications watcher (goals, penalties, red cards, kickoff, fulltime)
   useEffect(() => {
+    if (isDedicatedAssistantOverlay) return;
+
     const unsubscribe = startFootballNotificationWatcher((notif) => {
-      showToastMessage(`${notif.title}\n${notif.message}`);
+      setActiveFootballPopup(notif);
     });
+
+    const onFootballEvent = (e: Event) => {
+      const notif = (e as CustomEvent<FootballNotification>).detail;
+      if (notif) {
+        setActiveFootballPopup(notif);
+      }
+    };
+
+    const openFromNotification = (matchId?: string | null) => {
+      setActiveFootballPopup(null);
+      if (matchId) {
+        setFocusedLiveScoreMatchId(matchId);
+      }
+      navigateModalStep(null, 'liveScore');
+    };
+
+    const onNotificationTap = (e: Event) => {
+      const detail = (e as CustomEvent<{ matchId?: string }>).detail;
+      openFromNotification(detail?.matchId || null);
+    };
+
+    window.addEventListener(FOOTBALL_NOTIFICATION_EVENT, onFootballEvent);
+    window.addEventListener('kevinLiveScoreNotificationTapped', onNotificationTap);
+
+    const pendingMatchId = (window as any).__kevinPendingLiveScoreMatchId;
+    if (typeof pendingMatchId === 'string' && pendingMatchId.length > 0) {
+      delete (window as any).__kevinPendingLiveScoreMatchId;
+      openFromNotification(pendingMatchId);
+    }
+
     return () => {
       unsubscribe();
+      window.removeEventListener(FOOTBALL_NOTIFICATION_EVENT, onFootballEvent);
+      window.removeEventListener('kevinLiveScoreNotificationTapped', onNotificationTap);
     };
-  }, []);
+  }, [isDedicatedAssistantOverlay]);
 
   // --- Cloud Firestore Chat History & User Settings Sync (tied to user.uid) ---
   const [authUid, setAuthUid] = useState<string | null>(() => auth.currentUser?.uid || null);
   const cloudHydratedUidRef = useRef<string | null>(null);
   const settingsHydratedUidRef = useRef<string | null>(null);
+  const activeApiKeysUidRef = useRef<string | null>(auth.currentUser?.uid || null);
+  const apiKeysHydratedUidRef = useRef<string | null>(null);
+  const apiKeysHydrationPromiseRef = useRef<Promise<void> | null>(null);
   const isApplyingCloudSettingsRef = useRef<boolean>(false);
+
+  const openApiKeyModal = (fromStep: ModalStepId | null) => {
+    setApiKeyPasteFeedback(null);
+    setSavedApiKeyStatus(null);
+    const activeUid = auth.currentUser?.uid || authUid;
+    if (!activeUid) {
+      clearAllGeminiApiKeys();
+      setKeysPool({ ...EMPTY_KEYS_POOL });
+      navigateModalStep(fromStep, 'apiKey');
+      return;
+    }
+
+    setKeysPool(getGeminiKeysPool());
+    navigateModalStep(fromStep, 'apiKey');
+    if (apiKeysHydratedUidRef.current !== activeUid || !hasAnyApiKeys(getGeminiKeysPool())) {
+      setIsLoadingApiKeys(true);
+      void fetchUserApiKeysFromCloud(activeUid)
+        .then((cloudKeys) => {
+          if ((auth.currentUser?.uid || activeApiKeysUidRef.current) !== activeUid) return;
+          if (cloudKeys) {
+            setGeminiKeysPool(cloudKeys);
+            setKeysPool(cloudKeys);
+          }
+          apiKeysHydratedUidRef.current = activeUid;
+        })
+        .catch((err) => {
+          console.warn('Cloud API keys fetch warning:', err);
+        })
+        .finally(() => {
+          setIsLoadingApiKeys(false);
+        });
+    }
+  };
   const userNameRef = useRef(userName);
   userNameRef.current = userName;
   const customInstructionsRef = useRef(customInstructions);
@@ -2082,14 +2298,106 @@ export default function App() {
   const agentPermissionsRef = useRef(agentPermissions);
   agentPermissionsRef.current = agentPermissions;
 
+  const flushCurrentSettingsToCloud = async (
+    overrides?: Partial<{
+      theme: 'light' | 'dark';
+      permissions: AgentPermissions;
+      favorites: FavoritesState;
+    }>
+  ): Promise<void> => {
+    const targetUid = auth.currentUser?.uid || authUid;
+    if (
+      !targetUid ||
+      auth.currentUser?.uid !== targetUid ||
+      settingsHydratedUidRef.current !== targetUid ||
+      isApplyingCloudSettingsRef.current
+    ) {
+      return;
+    }
+    await saveUserSettingsToCloud(targetUid, {
+      displayName: userNameRef.current,
+      customInstructions: customInstructionsRef.current,
+      newsCustomInstructions: newsCustomInstructionsRef.current,
+      theme: overrides?.theme ?? themeRef.current,
+      selectedModel: selectedModelRef.current,
+      permissions: overrides?.permissions ?? agentPermissionsRef.current,
+      favorites: overrides?.favorites ?? getFavorites(),
+    });
+  };
+
+  const resetAccountEphemeralState = () => {
+    localStorage.removeItem('kevin_ai_theme');
+    localStorage.removeItem('kevin_ai_chat_history');
+    localStorage.removeItem('kevin_ai_chats');
+    localStorage.removeItem('kevin_current_session_id');
+    localStorage.removeItem('kevin_custom_instructions');
+    localStorage.removeItem('kevin_ai_custom_instructions');
+    localStorage.removeItem('kevin_news_custom_instructions');
+    localStorage.removeItem('kevin_ai_news_custom_instructions');
+    localStorage.removeItem('kevin_ai_selected_model');
+    localStorage.removeItem('kevin_ai_agent_permissions');
+    localStorage.removeItem('izi_ai_football_favorites_v2');
+
+    activeApiKeysUidRef.current = null;
+    apiKeysHydratedUidRef.current = null;
+    apiKeysHydrationPromiseRef.current = null;
+    cloudHydratedUidRef.current = null;
+    settingsHydratedUidRef.current = null;
+    purgeLegacyLocalStorageApiKeys();
+    clearAllGeminiApiKeys();
+    setKeysPool({ ...EMPTY_KEYS_POOL });
+    resetCloudSyncCache();
+
+    themeRef.current = 'light';
+    setTheme('light');
+
+    customInstructionsRef.current = '';
+    setCustomInstructions('');
+    setTempCustomInstructions('');
+
+    newsCustomInstructionsRef.current = '';
+    setNewsCustomInstructions('');
+    setTempNewsCustomInstructions('');
+
+    selectedModelRef.current = 'Kevin pro';
+    setSelectedModel('Kevin pro');
+
+    const cleanPerms: AgentPermissions = { ...DEFAULT_RESET_AGENT_PERMISSIONS };
+    agentPermissionsRef.current = cleanPerms;
+    setAgentPermissions(cleanPerms);
+    saveAgentPermissions(cleanPerms);
+    setNativeAgentStatus(getNativeAgentStatus());
+
+    clearStoredWhatsAppChats();
+    clearAgentOutbox();
+    setAgentOutbox([]);
+
+    saveFavorites({ matches: [], teams: [], leagues: [] }, { silent: true });
+
+    const freshId = Date.now();
+    const freshSession: ChatSession = {
+      id: freshId,
+      title: 'New Chat',
+      messages: [],
+      timestamp: freshId,
+    };
+    setSessions([freshSession]);
+    setCurrentSessionId(freshId);
+    setMessages([]);
+    setActiveNewsPopup(null);
+    setActiveFootballPopup(null);
+    setFocusedLiveScoreMatchId(null);
+  };
+
   useEffect(() => {
     let active = true;
 
     const hydrateForUser = async (uid: string) => {
       try {
         const previousMigratedUid = localStorage.getItem('kevin_cloud_migrated_uid');
+        const lastKnownUid = localStorage.getItem(LAST_AUTHENTICATED_UID_KEY) || previousMigratedUid;
         const alreadyMigratedSameUser = previousMigratedUid === uid;
-        const isSwitchingAccounts = Boolean(previousMigratedUid && previousMigratedUid !== uid);
+        const isSwitchingAccounts = Boolean(lastKnownUid && lastKnownUid !== uid);
         const hadLocalAccountName = Boolean(
           localStorage.getItem('kevin_user_name') || localStorage.getItem('kevin_ai_user_name')
         );
@@ -2129,17 +2437,21 @@ export default function App() {
                 localStorage.removeItem('kevin_custom_instructions');
                 localStorage.removeItem('kevin_ai_custom_instructions');
               }
+              customInstructionsRef.current = cloudSettings.customInstructions;
               setCustomInstructions(cloudSettings.customInstructions);
               setTempCustomInstructions(cloudSettings.customInstructions);
 
               const savedNews = saveNewsCustomInstructions(cloudSettings.newsCustomInstructions);
+              newsCustomInstructionsRef.current = savedNews;
               setNewsCustomInstructions(savedNews);
               setTempNewsCustomInstructions(savedNews);
 
+              themeRef.current = cloudSettings.theme;
               setTheme(cloudSettings.theme);
               localStorage.setItem('kevin_ai_theme', cloudSettings.theme);
               localStorage.setItem(THEME_LIGHT_DEFAULT_MIGRATION_KEY, 'true');
 
+              selectedModelRef.current = cloudSettings.selectedModel;
               setSelectedModel(cloudSettings.selectedModel);
               localStorage.setItem('kevin_ai_selected_model', cloudSettings.selectedModel);
 
@@ -2151,6 +2463,7 @@ export default function App() {
                 whatsappAutoReplyPausedUntil: cloudSettings.whatsappAutoReplyPausedUntil,
                 whatsappReplyStyle: cloudSettings.whatsappReplyStyle,
               };
+              agentPermissionsRef.current = restoredPerms;
               setAgentPermissions(restoredPerms);
               saveAgentPermissions(restoredPerms);
               setNativeAgentStatus(getNativeAgentStatus());
@@ -2159,6 +2472,7 @@ export default function App() {
                 {
                   matches: cloudSettings.favoriteMatches,
                   teams: cloudSettings.favoriteTeams,
+                  leagues: cloudSettings.favoriteLeagues,
                 },
                 { silent: true }
               );
@@ -2166,11 +2480,11 @@ export default function App() {
               settingsHydratedUidRef.current = uid;
               window.setTimeout(() => {
                 isApplyingCloudSettingsRef.current = false;
-              }, 60);
+              }, 200);
             }
           } else {
             settingsHydratedUidRef.current = uid;
-            if (isSwitchingAccounts) {
+            if (isSwitchingAccounts || !hadLocalAccountName) {
               isApplyingCloudSettingsRef.current = true;
               try {
                 const defaultName = auth.currentUser?.displayName || userNameRef.current || '';
@@ -2182,30 +2496,28 @@ export default function App() {
                 }
                 localStorage.removeItem('kevin_custom_instructions');
                 localStorage.removeItem('kevin_ai_custom_instructions');
+                customInstructionsRef.current = '';
                 setCustomInstructions('');
                 setTempCustomInstructions('');
 
                 const clearedNews = saveNewsCustomInstructions('');
+                newsCustomInstructionsRef.current = clearedNews;
                 setNewsCustomInstructions(clearedNews);
                 setTempNewsCustomInstructions(clearedNews);
 
+                themeRef.current = 'light';
                 setTheme('light');
                 localStorage.setItem('kevin_ai_theme', 'light');
+                selectedModelRef.current = 'Kevin pro';
                 setSelectedModel('Kevin pro');
                 localStorage.setItem('kevin_ai_selected_model', 'Kevin pro');
 
-                const defaultPerms: AgentPermissions = {
-                  autoSend: true,
-                  autoCall: true,
-                  autoPlayYouTube: true,
-                  whatsappAutoReply: false,
-                  whatsappAutoReplyPausedUntil: 0,
-                  whatsappReplyStyle: '',
-                };
+                const defaultPerms: AgentPermissions = { ...DEFAULT_RESET_AGENT_PERMISSIONS };
+                agentPermissionsRef.current = defaultPerms;
                 setAgentPermissions(defaultPerms);
                 saveAgentPermissions(defaultPerms);
                 setNativeAgentStatus(getNativeAgentStatus());
-                saveFavorites({ matches: [], teams: [] }, { silent: true });
+                saveFavorites({ matches: [], teams: [], leagues: [] }, { silent: true });
 
                 void saveUserSettingsToCloud(uid, {
                   displayName: defaultName,
@@ -2214,14 +2526,14 @@ export default function App() {
                   theme: 'light',
                   selectedModel: 'Kevin pro',
                   permissions: defaultPerms,
-                  favorites: { matches: [], teams: [] },
+                  favorites: { matches: [], teams: [], leagues: [] },
                 }).catch((err) => {
                   console.warn('Initial switched cloud settings save warning:', err);
                 });
               } finally {
                 window.setTimeout(() => {
                   isApplyingCloudSettingsRef.current = false;
-                }, 60);
+                }, 200);
               }
             } else {
               void saveUserSettingsToCloud(uid, {
@@ -2239,31 +2551,24 @@ export default function App() {
           }
         }
 
-        // 1b. Restore or isolate Per-User Gemini API Keys Pool from Firestore
+        // 1b. Restore Per-User Gemini API Keys Pool exclusively from Firestore Account (never keep in localStorage)
+        const legacyLocalKeys = consumeLegacyLocalStorageApiKeys();
         if (apiKeysResult.status === 'fulfilled') {
           const cloudApiKeys = apiKeysResult.value;
           if (cloudApiKeys) {
             setGeminiKeysPool(cloudApiKeys);
             setKeysPool(cloudApiKeys);
+          } else if (!isSwitchingAccounts && hasAnyApiKeys(legacyLocalKeys)) {
+            setGeminiKeysPool(legacyLocalKeys);
+            setKeysPool(legacyLocalKeys);
+            void saveUserApiKeysToCloud(uid, legacyLocalKeys).catch((err) => {
+              console.warn('Initial cloud API keys migration warning:', err);
+            });
           } else {
-            const localKeys = getGeminiKeysPool();
-            const hasLocalKeys = Object.values(localKeys).some((v) => v.trim().length > 0);
-            if (!alreadyMigratedSameUser && hadLocalAccountName && !isSwitchingAccounts && hasLocalKeys) {
-              setKeysPool(localKeys);
-              void saveUserApiKeysToCloud(uid, localKeys).catch((err) => {
-                console.warn('Initial cloud API keys migration warning:', err);
-              });
-            } else {
-              clearAllGeminiApiKeys();
-              setKeysPool({
-                primary: '',
-                backup1: '',
-                backup2: '',
-                backup3: '',
-                backup4: '',
-              });
-            }
+            clearAllGeminiApiKeys();
+            setKeysPool({ ...EMPTY_KEYS_POOL });
           }
+          apiKeysHydratedUidRef.current = uid;
         }
 
         // 2. Restore Cloud Chat History for this exact userId
@@ -2314,6 +2619,11 @@ export default function App() {
             });
           }
         }
+
+        if (active && auth.currentUser?.uid === uid) {
+          localStorage.setItem('kevin_cloud_migrated_uid', uid);
+          localStorage.setItem(LAST_AUTHENTICATED_UID_KEY, uid);
+        }
       } catch (err) {
         console.warn('Cloud hydration warning:', err);
       }
@@ -2322,6 +2632,12 @@ export default function App() {
     const unsubscribeAuth = onAuthStateChanged(auth, (firebaseUser) => {
       if (!active) return;
       if (firebaseUser?.uid) {
+        const previousUid =
+          activeApiKeysUidRef.current || localStorage.getItem(LAST_AUTHENTICATED_UID_KEY);
+        if (previousUid && previousUid !== firebaseUser.uid) {
+          resetAccountEphemeralState();
+        }
+        activeApiKeysUidRef.current = firebaseUser.uid;
         setAuthUid(firebaseUser.uid);
         const providerIds = (firebaseUser.providerData || []).map((p) => p.providerId);
         const inferredMethod: AuthAccountMethod = providerIds.includes('google.com')
@@ -2347,12 +2663,19 @@ export default function App() {
             photoURL: firebaseUser.photoURL || null,
           })
         );
-        void hydrateForUser(firebaseUser.uid);
+        const hydrationPromise = hydrateForUser(firebaseUser.uid);
+        apiKeysHydrationPromiseRef.current = hydrationPromise;
+        void hydrationPromise;
       } else {
         setAuthUid(null);
-        cloudHydratedUidRef.current = null;
-        settingsHydratedUidRef.current = null;
-        resetCloudSyncCache();
+        if (
+          activeApiKeysUidRef.current !== null ||
+          cloudHydratedUidRef.current !== null ||
+          settingsHydratedUidRef.current !== null ||
+          (!localStorage.getItem('kevin_user_name') && !localStorage.getItem('kevin_ai_user_name'))
+        ) {
+          resetAccountEphemeralState();
+        }
       }
     });
 
@@ -2373,16 +2696,39 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [sessions, isGenerating, authUid]);
 
-  // Flush pending cloud chat sync on pagehide
+  // Flush pending cloud chat & settings sync on pagehide / background
   useEffect(() => {
-    const flushCloudChats = () => {
+    const flushCloudState = () => {
       if (authUid && cloudHydratedUidRef.current === authUid && auth.currentUser?.uid === authUid) {
         void syncChatSessionsToCloud(authUid, latestSessionsRef.current).catch(() => undefined);
       }
+      if (
+        authUid &&
+        settingsHydratedUidRef.current === authUid &&
+        auth.currentUser?.uid === authUid &&
+        !isApplyingCloudSettingsRef.current
+      ) {
+        void saveUserSettingsToCloud(authUid, {
+          displayName: userNameRef.current,
+          customInstructions: customInstructionsRef.current,
+          newsCustomInstructions: newsCustomInstructionsRef.current,
+          theme: themeRef.current,
+          selectedModel: selectedModelRef.current,
+          permissions: agentPermissionsRef.current,
+          favorites: getFavorites(),
+        }).catch(() => undefined);
+      }
     };
-    window.addEventListener('pagehide', flushCloudChats);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushCloudState();
+      }
+    };
+    window.addEventListener('pagehide', flushCloudState);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
-      window.removeEventListener('pagehide', flushCloudChats);
+      window.removeEventListener('pagehide', flushCloudState);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [authUid]);
 
@@ -2429,7 +2775,7 @@ export default function App() {
       ) {
         return;
       }
-      const detail = (ev as CustomEvent<{ matches: string[]; teams: string[] }>).detail || getFavorites();
+      const detail = (ev as CustomEvent<FavoritesState>).detail || getFavorites();
       void saveUserSettingsToCloud(authUid, {
         displayName: userNameRef.current,
         customInstructions: customInstructionsRef.current,
@@ -2469,6 +2815,27 @@ export default function App() {
   const renameSession = (id: number, newTitle: string) => {
     if (!newTitle.trim()) return;
     setSessions(prev => prev.map(s => s.id === id ? { ...s, title: newTitle.trim() } : s));
+  };
+
+  const togglePinSession = (id: number, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    let nowPinned = false;
+    setSessions(prev =>
+      prev.map(s => {
+        if (s.id !== id) return s;
+        nowPinned = !s.isPinned;
+        return {
+          ...s,
+          isPinned: nowPinned,
+          pinnedAt: nowPinned ? Date.now() : 0,
+        };
+      })
+    );
+    showToastMessage(
+      nowPinned
+        ? "📌 Ikiganiro cyashyizwe hejuru (Pinned)!"
+        : "Ikiganiro cyakuwe muri Pinned."
+    );
   };
   
   const openNewsChannel = () => {
@@ -2566,6 +2933,13 @@ export default function App() {
       return matchTitle || matchMsg;
     });
 
+    const pinnedItems = filtered
+      .filter(s => Boolean(s.isPinned))
+      .sort((a, b) => (b.pinnedAt || b.timestamp || b.id) - (a.pinnedAt || a.timestamp || a.id));
+    const unpinnedItems = filtered
+      .filter(s => !s.isPinned)
+      .sort((a, b) => (b.timestamp || b.id) - (a.timestamp || a.id));
+
     const now = new Date();
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     const yesterdayStart = todayStart - 24 * 60 * 60 * 1000;
@@ -2573,20 +2947,24 @@ export default function App() {
     const last30DaysStart = todayStart - 30 * 24 * 60 * 60 * 1000;
 
     const groups: { label: string; items: ChatSession[] }[] = [];
-    const todayItems = filtered.filter(s => (s.timestamp || s.id) >= todayStart);
-    const yesterdayItems = filtered.filter(s => {
+    if (pinnedItems.length > 0) {
+      groups.push({ label: 'Pinned', items: pinnedItems });
+    }
+
+    const todayItems = unpinnedItems.filter(s => (s.timestamp || s.id) >= todayStart);
+    const yesterdayItems = unpinnedItems.filter(s => {
       const t = s.timestamp || s.id;
       return t < todayStart && t >= yesterdayStart;
     });
-    const past7DaysItems = filtered.filter(s => {
+    const past7DaysItems = unpinnedItems.filter(s => {
       const t = s.timestamp || s.id;
       return t < yesterdayStart && t >= last7DaysStart;
     });
-    const past30DaysItems = filtered.filter(s => {
+    const past30DaysItems = unpinnedItems.filter(s => {
       const t = s.timestamp || s.id;
       return t < last7DaysStart && t >= last30DaysStart;
     });
-    const olderItems = filtered.filter(s => (s.timestamp || s.id) < last30DaysStart);
+    const olderItems = unpinnedItems.filter(s => (s.timestamp || s.id) < last30DaysStart);
 
     if (todayItems.length > 0) groups.push({ label: 'Today', items: todayItems });
     if (yesterdayItems.length > 0) groups.push({ label: 'Yesterday', items: yesterdayItems });
@@ -2771,6 +3149,15 @@ export default function App() {
       
       let aiReplyText = "";
       const aiMessageId = (Date.now() + 1).toString();
+
+      const currentSignedInUid = auth.currentUser?.uid || authUid;
+      if (currentSignedInUid && apiKeysHydratedUidRef.current !== currentSignedInUid && apiKeysHydrationPromiseRef.current) {
+        try {
+          await apiKeysHydrationPromiseRef.current;
+        } catch {
+          // Proceed cleanly if hydration fails transiently
+        }
+      }
       
       await sendMessageToGemini(messages, textToSend, (chunk) => {
         setIsTyping(false);
@@ -2916,9 +3303,8 @@ export default function App() {
       const isAuthError = errMsg.includes('API key not valid') || errMsg.includes('401') || errMsg.includes('UNAUTHENTICATED') || errMsg.includes('Secrets') || errMsg.includes('Nta Gemini API key');
       let displayMsg = "Mbabarira, habaye ikibazo cyo kohereza ubutumwa. Ongera ugerageze.";
       if (isApkMissingKey) {
-        displayMsg = "🔑 Nta IZI API Key irashyirwaho kuri iyi porogaramu. Nyamuneka jya muri Settings > IZI API Key ushyiremo API Key yawe kugira ngo Izi AI ikore neza.";
-        setKeysPool(getGeminiKeysPool());
-        navigateModalStep(null, 'apiKey');
+        displayMsg = "🔑 Nta IZI API Key irashyirwaho muri konti yawe. Nyamuneka jya muri Settings > IZI API Key ushyiremo API Key yawe kugira ngo Izi AI ikore neza.";
+        openApiKeyModal(null);
       } else if (isQuotaError) {
         displayMsg = "⚠️ Umubare w'ubutumwa wemerewe muri aka kanya wuzuye (Rate Limit / Quota). Nyamuneka ongera ugerageze nyuma y'iminota mike cyangwa ushyiremo izindi IZI API Keys muri Settings.";
       } else if (isHighDemandError) {
@@ -3258,7 +3644,7 @@ export default function App() {
                     </div>
                     <div
                       className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center justify-between gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200"
-                      onClick={() => { setKeysPool(getGeminiKeysPool()); setMenuOpen(false); navigateModalStep(null, 'apiKey'); }}
+                      onClick={() => { setMenuOpen(false); openApiKeyModal(null); }}
                     >
                       <div className="flex items-center gap-2.5">
                         <Key size={16} className="text-amber-500" />
@@ -3472,6 +3858,99 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {/* Heads-up Pop-up Notification for Live Score Favorite Teams & Matches */}
+      <AnimatePresence>
+        {activeFootballPopup && (
+          <motion.div
+            initial={{ opacity: 0, y: -40, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -30, scale: 0.96 }}
+            transition={{ type: 'spring', damping: 20, stiffness: 260 }}
+            className={`fixed ${activeNewsPopup ? 'top-44' : 'top-16'} left-3 right-3 sm:left-auto sm:right-4 sm:w-96 z-50 p-3.5 rounded-2xl bg-white/95 dark:bg-[#1f2c34]/95 backdrop-blur-md border ${
+              activeFootballPopup.type === 'red_card'
+                ? 'border-red-500/50'
+                : 'border-[#25D366]/45 dark:border-[#00a884]/45'
+            } shadow-2xl flex items-start gap-3`}
+          >
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center text-lg shrink-0 shadow-md overflow-hidden ${
+                activeFootballPopup.type === 'red_card'
+                  ? 'bg-gradient-to-br from-red-600 to-rose-500 text-white'
+                  : 'bg-gradient-to-br from-[#075E54] to-[#25D366] text-white'
+              }`}
+            >
+              {activeFootballPopup.homeLogo ? (
+                <img
+                  src={activeFootballPopup.homeLogo}
+                  alt=""
+                  className="w-7 h-7 object-contain drop-shadow"
+                />
+              ) : (
+                <span>
+                  {activeFootballPopup.type === 'red_card'
+                    ? '🟥'
+                    : activeFootballPopup.type === 'fulltime'
+                      ? '🏁'
+                      : activeFootballPopup.type === 'halftime'
+                        ? '⏱️'
+                        : '⚽'}
+                </span>
+              )}
+            </div>
+            <div className="flex-1 min-w-0 pr-1">
+              <div className="flex items-center justify-between gap-1">
+                <span
+                  className={`text-[10px] font-bold uppercase tracking-wider truncate ${
+                    activeFootballPopup.type === 'red_card'
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-[#075E54] dark:text-[#00FF88]'
+                  }`}
+                >
+                  Live Score{activeFootballPopup.leagueName ? ` • ${activeFootballPopup.leagueName}` : ' • Favorite'}
+                </span>
+                <span className="text-[10px] text-gray-400 shrink-0">ubu</span>
+              </div>
+              <h4 className="font-bold text-xs text-gray-900 dark:text-white truncate mt-0.5">
+                {activeFootballPopup.title}
+              </h4>
+              <p className="text-[11px] text-gray-600 dark:text-[#8696a0] line-clamp-2 mt-0.5 leading-snug">
+                {activeFootballPopup.message}
+              </p>
+              <div className="flex items-center gap-2 mt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetId = activeFootballPopup.matchId;
+                    setActiveFootballPopup(null);
+                    setFocusedLiveScoreMatchId(targetId);
+                    navigateModalStep(null, 'liveScore');
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[#00a884] hover:bg-[#008f6f] text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-xs"
+                >
+                  <span>Reba Live Score</span>
+                  <ChevronRight size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveFootballPopup(null)}
+                  className="px-2 py-1 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 text-[11px] cursor-pointer transition-colors"
+                >
+                  Funga
+                </button>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveFootballPopup(null)}
+              className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 p-1 rounded-lg shrink-0 cursor-pointer"
+              aria-label="Funga notification"
+            >
+              <X size={15} />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Drawer */}
       <AnimatePresence>
         {drawerOpen && (
@@ -3615,8 +4094,13 @@ export default function App() {
                   return groups.map((group, gIdx) => (
                     <div key={gIdx} className="space-y-1">
                       <div className="flex items-center justify-between px-2 py-1">
-                        <h4 className="text-[10px] font-bold text-gray-400 dark:text-[#8696a0] tracking-wider uppercase">
-                          {group.label}
+                        <h4 className={`text-[10px] font-bold tracking-wider uppercase flex items-center gap-1 ${
+                          group.label === 'Pinned'
+                            ? 'text-[#075E54] dark:text-[#00FF88]'
+                            : 'text-gray-400 dark:text-[#8696a0]'
+                        }`}>
+                          {group.label === 'Pinned' && <Pin size={10} className="fill-current" />}
+                          <span>{group.label}</span>
                         </h4>
                         <span className="text-[10px] text-gray-400 dark:text-[#8696a0] font-mono">
                           {group.items.length}
@@ -3627,6 +4111,7 @@ export default function App() {
                         {group.items.map(s => {
                           const isActive = currentSessionId === s.id;
                           const isEditing = editingSessionId === s.id;
+                          const isPinned = Boolean(s.isPinned);
 
                           return (
                             <div 
@@ -3634,7 +4119,9 @@ export default function App() {
                               className={`group relative flex items-center justify-between px-2.5 py-2 rounded-xl cursor-pointer transition-all duration-150 ${
                                 isActive 
                                   ? 'bg-[#E1FFC7]/80 dark:bg-[#005c4b]/40 border border-[#25D366]/40 dark:border-[#00a884]/40 shadow-xs' 
-                                  : 'hover:bg-gray-100 dark:hover:bg-[#222222] border border-transparent'
+                                  : isPinned
+                                    ? 'bg-emerald-50/45 dark:bg-[#1e2a24]/60 hover:bg-emerald-100/60 dark:hover:bg-[#23332b] border border-[#075E54]/15 dark:border-[#00FF88]/15'
+                                    : 'hover:bg-gray-100 dark:hover:bg-[#222222] border border-transparent'
                               }`} 
                               onClick={() => { 
                                 if (!isEditing) {
@@ -3644,13 +4131,15 @@ export default function App() {
                                 }
                               }}
                             >
-                              <div className="flex items-center gap-2.5 min-w-0 flex-1 pr-2">
+                              <div className="flex items-center gap-2 min-w-0 flex-1 pr-1.5">
                                 <MessageSquare 
                                   size={15} 
                                   className={`shrink-0 ${
                                     isActive 
                                       ? 'text-[#075E54] dark:text-[#00FF88]' 
-                                      : 'text-gray-400 dark:text-[#8696a0] group-hover:text-gray-600 dark:group-hover:text-gray-300'
+                                      : isPinned
+                                        ? 'text-[#00a884]'
+                                        : 'text-gray-400 dark:text-[#8696a0] group-hover:text-gray-600 dark:group-hover:text-gray-300'
                                   }`} 
                                 />
 
@@ -3679,7 +4168,9 @@ export default function App() {
                                   <span className={`truncate text-xs ${
                                     isActive 
                                       ? 'text-[#075E54] dark:text-[#e9edef] font-semibold' 
-                                      : 'text-gray-700 dark:text-[#8696a0] group-hover:text-gray-900 dark:group-hover:text-gray-200'
+                                      : isPinned
+                                        ? 'text-gray-800 dark:text-gray-100 font-medium'
+                                        : 'text-gray-700 dark:text-[#8696a0] group-hover:text-gray-900 dark:group-hover:text-gray-200'
                                   }`}>
                                     {s.title || "Chat"}
                                   </span>
@@ -3688,9 +4179,29 @@ export default function App() {
 
                               {/* Action Buttons (Always visible) */}
                               {!isEditing && (
-                                <div className="flex items-center gap-1 shrink-0">
+                                <div className="flex items-center gap-0.5 shrink-0">
                                   <button
+                                    type="button"
+                                    title={isPinned ? "Unpin chat" : "Pin chat"}
+                                    aria-label={isPinned ? "Unpin chat" : "Pin chat"}
+                                    onClick={(e) => togglePinSession(s.id, e)}
+                                    className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                                      isPinned
+                                        ? 'text-[#075E54] dark:text-[#00FF88] bg-[#075E54]/10 dark:bg-[#00FF88]/15 hover:bg-amber-500/15 hover:text-amber-600 dark:hover:text-amber-400'
+                                        : 'text-gray-400 hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-200/60 dark:hover:bg-white/10'
+                                    }`}
+                                  >
+                                    {isPinned ? (
+                                      <Pin size={13} className="fill-current" />
+                                    ) : (
+                                      <Pin size={13} />
+                                    )}
+                                  </button>
+
+                                  <button
+                                    type="button"
                                     title="Rename chat"
+                                    aria-label="Rename chat"
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setEditingSessionId(s.id);
@@ -3702,7 +4213,9 @@ export default function App() {
                                   </button>
 
                                   <button
+                                    type="button"
                                     title="Delete chat"
+                                    aria-label="Delete chat"
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setSessionToDelete(s.id);
@@ -4029,66 +4542,40 @@ export default function App() {
                   onClick={() => setShowLogoutConfirm(false)}
                   className="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
                 >
-                  Reka (Cancel)
+                  Cancel
                 </button>
                 <button 
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
+                    const logoutFlushTasks: Promise<unknown>[] = [];
+                    const currentUid = auth.currentUser?.uid || authUid;
+                    if (currentUid && auth.currentUser?.uid === currentUid) {
+                      logoutFlushTasks.push(flushCurrentSettingsToCloud().catch(() => undefined));
+                      if (cloudHydratedUidRef.current === currentUid) {
+                        logoutFlushTasks.push(
+                          syncChatSessionsToCloud(currentUid, latestSessionsRef.current).catch(() => undefined)
+                        );
+                      }
+                    }
+                    if (logoutFlushTasks.length > 0) {
+                      await Promise.race([
+                        Promise.allSettled(logoutFlushTasks),
+                        new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+                      ]);
+                    }
+
                     localStorage.removeItem('kevin_user_name');
                     localStorage.removeItem('kevin_ai_user_name');
                     localStorage.removeItem('kevin_user_account');
                     localStorage.removeItem('kevin_cloud_migrated_uid');
-                    localStorage.removeItem('kevin_ai_chat_history');
-                    localStorage.removeItem('kevin_ai_chats');
-                    localStorage.removeItem('kevin_current_session_id');
-                    localStorage.removeItem('kevin_custom_instructions');
-                    localStorage.removeItem('kevin_ai_custom_instructions');
-                    localStorage.removeItem('kevin_news_custom_instructions');
-                    localStorage.removeItem('kevin_ai_news_custom_instructions');
-                    localStorage.removeItem('kevin_ai_selected_model');
-                    localStorage.removeItem('kevin_ai_agent_permissions');
-                    localStorage.removeItem('izi_ai_football_favorites_v2');
-                    clearAllGeminiApiKeys();
-                    setKeysPool({
-                      primary: '',
-                      backup1: '',
-                      backup2: '',
-                      backup3: '',
-                      backup4: '',
-                    });
-                    cloudHydratedUidRef.current = null;
-                    settingsHydratedUidRef.current = null;
-                    resetCloudSyncCache();
                     setAuthUid(null);
-                    const freshId = Date.now();
-                    const freshSession: ChatSession = {
-                      id: freshId,
-                      title: 'New Chat',
-                      messages: [],
-                      timestamp: freshId,
-                    };
-                    setSessions([freshSession]);
-                    setCurrentSessionId(freshId);
-                    setMessages([]);
+                    resetAccountEphemeralState();
                     setChatSearchQuery('');
                     setDrawerOpen(false);
-                    setActiveNewsPopup(null);
-                    setCustomInstructions('');
-                    setTempCustomInstructions('');
-                    setNewsCustomInstructions('');
-                    setTempNewsCustomInstructions('');
-                    setSelectedModel('Kevin pro');
-                    const resetPerms: AgentPermissions = {
-                      autoSend: true,
-                      autoCall: true,
-                      autoPlayYouTube: true,
-                      whatsappAutoReply: false,
-                      whatsappAutoReplyPausedUntil: 0,
-                      whatsappReplyStyle: '',
-                    };
-                    setAgentPermissions(resetPerms);
-                    saveAgentPermissions(resetPerms);
-                    saveFavorites({ matches: [], teams: [] }, { silent: true });
+                    setShowWhatsAppModal(false);
+                    setShowLiveScoreModal(false);
+                    setShowAgentModal(false);
+                    setShowSettingsModal(false);
                     setUserName('');
                     setUserAccountLabel('');
                     setTempUserName('');
@@ -4099,13 +4586,13 @@ export default function App() {
                     setAuthMode('login');
                     setShowLogoutConfirm(false);
                     setShowProfileModal(true);
-                    void signOutFirebaseAuth();
+                    await signOutFirebaseAuth();
                     showToastMessage("⚠️ Wasohotse muri konti yawe.");
                   }}
                   className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-700 text-white shadow-sm transition-colors cursor-pointer flex items-center gap-1.5"
                 >
                   <User size={13} />
-                  <span>Sohoka (Logout)</span>
+                  <span>Logout</span>
                 </button>
               </div>
             </motion.div>
@@ -4157,7 +4644,9 @@ export default function App() {
                 Happy {new Date().toLocaleDateString('en-US', { weekday: 'long' })} {userName || localStorage.getItem('kevin_user_name') || localStorage.getItem('kevin_ai_user_name') || 'Kevin'}!
               </h1>
             </motion.div>
-            <p className="text-gray-600 dark:text-[#8696a0] mb-6 max-w-md leading-relaxed" dangerouslySetInnerHTML={{ __html: "<span class='text-amber-600 dark:text-amber-500 font-bold'>Uwumukiza Kevin</span> ni we wandemye. Ubu ushobora kumbaza ikibazo icyo ari cyose, niteguye guhita nkugufasha?" }}></p>
+            <p className="text-gray-600 dark:text-[#8696a0] mb-6 max-w-md leading-relaxed">
+              Ubu ushobora kumbaza ikibazo icyo ari cyose, niteguye guhita nkugufasha?
+            </p>
 
             <div className="grid grid-cols-2 gap-2.5 sm:gap-3 w-full max-w-md mx-auto">
               {[
@@ -4344,6 +4833,7 @@ export default function App() {
                                     songTitle: message.action!.songTitle,
                                     artist: message.action!.artist,
                                     playlistName: message.action!.playlistName,
+                                    songs: message.action!.args?.songs,
                                     tab: message.action!.args?.tab,
                                   });
                                 } else {
@@ -4790,7 +5280,7 @@ export default function App() {
         />
         <AnimatePresence>
           {toastMsg && (
-            <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="absolute -top-12 left-1/2 -translate-x-1/2 bg-gray-800 dark:bg-[#111b21] dark:border dark:border-[#222e35] text-white text-sm py-2 px-4 rounded-full shadow-lg z-50 whitespace-nowrap">
+            <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="fixed bottom-24 left-1/2 -translate-x-1/2 max-w-[92vw] text-center bg-gray-800 dark:bg-[#111b21] dark:border dark:border-[#222e35] text-white text-sm py-2 px-4 rounded-full shadow-lg z-[120]">
               {toastMsg}
             </motion.div>
           )}
@@ -5004,18 +5494,6 @@ export default function App() {
                 } 
               }}/>
             </label>
-            <div 
-              className="flex flex-col items-center gap-1 cursor-pointer group" 
-              onClick={() => {
-                setAttachmentPopupOpen(false);
-                setInput("Nkorera ifoto ya ");
-              }}
-            >
-              <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-amber-400 to-rose-500 flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
-                <Sparkles className="w-5 h-5 text-white" />
-              </div>
-              <span className="text-white font-medium text-[10px]">Kora Ifoto</span>
-            </div>
           </div>
         )}
       </footer>
@@ -5700,7 +6178,7 @@ export default function App() {
                 </div>
 
                 <div
-                  onClick={() => { setKeysPool(getGeminiKeysPool()); navigateModalStep('settings', 'apiKey'); }}
+                  onClick={() => openApiKeyModal('settings')}
                   className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#111b21] cursor-pointer transition-colors"
                 >
                   <div className="flex items-center gap-2.5">
@@ -5836,7 +6314,17 @@ export default function App() {
                         }}
                         type={visibleApiKeys[field] ? 'text' : 'password'}
                         value={keysPool[field]}
-                        onChange={(e) => setKeysPool(prev => ({ ...prev, [field]: e.target.value }))}
+                        onChange={(e) => {
+                          setKeysPool(prev => ({ ...prev, [field]: e.target.value }));
+                          setApiKeyPasteFeedback(null);
+                        }}
+                        onPaste={(e) => {
+                          const text = e.clipboardData?.getData('text');
+                          if (typeof text === 'string' && text.trim()) {
+                            e.preventDefault();
+                            applyPastedApiKey(field, text);
+                          }
+                        }}
                         placeholder={placeholder}
                         className="w-full bg-gray-50 dark:bg-[#111b21] text-gray-900 dark:text-[#e9edef] pl-3.5 pr-24 py-2 rounded-xl border border-gray-300 dark:border-[#2f3b43] focus:border-[#00a884] focus:outline-none text-xs font-mono tracking-wider transition-all placeholder:font-sans placeholder:tracking-normal"
                       />
@@ -5866,7 +6354,7 @@ export default function App() {
                 ))}
 
                 <p className="text-[11px] text-gray-500 dark:text-[#8696a0] flex items-center justify-between">
-                  <span>Keys zibikwa muri localStorage yawe gusa.</span>
+                  <span>Keys zibikwa muri konti yawe (Account).</span>
                   <a 
                     href="https://aistudio.google.com/app/apikey" 
                     target="_blank" 
@@ -5876,6 +6364,32 @@ export default function App() {
                     Fata Key Hano <ExternalLink size={10} />
                   </a>
                 </p>
+
+                {isLoadingApiKeys && (
+                  <div className="p-2.5 rounded-xl bg-gray-100 dark:bg-[#111b21] text-gray-600 dark:text-gray-300 text-xs font-medium flex items-center gap-2">
+                    <Loader2 size={14} className="animate-spin text-[#00a884]" />
+                    <span>Birimo gufungura API Keys zo muri konti yawe...</span>
+                  </div>
+                )}
+
+                {apiKeyPasteFeedback && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className={`p-2.5 rounded-xl text-xs font-semibold flex items-start gap-2 border ${
+                      apiKeyPasteFeedback.type === 'success'
+                        ? 'bg-[#00a884]/15 border-[#00a884]/40 text-[#00a884]'
+                        : 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    {apiKeyPasteFeedback.type === 'success' ? (
+                      <Check size={15} className="shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                    )}
+                    <span>{apiKeyPasteFeedback.message}</span>
+                  </motion.div>
+                )}
 
                 {savedApiKeyStatus && (
                   <motion.div 
@@ -5891,16 +6405,18 @@ export default function App() {
                 <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100 dark:border-[#282828]">
                   <button 
                     onClick={() => closeModalStep('apiKey')}
-                    className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                    disabled={isSavingApiKeys}
+                    className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer disabled:opacity-50"
                   >
                     Reka
                   </button>
                   <button 
-                    onClick={handleSaveKeysPool}
-                    className="px-5 py-2 rounded-xl text-xs font-bold bg-[#00a884] hover:bg-[#075E54] text-white shadow-sm transition-colors flex items-center gap-1.5"
+                    onClick={() => { void handleSaveKeysPool(); }}
+                    disabled={isSavingApiKeys}
+                    className="px-5 py-2 rounded-xl text-xs font-bold bg-[#00a884] hover:bg-[#075E54] disabled:opacity-60 text-white shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Check size={14} />
-                    <span>Bika Keys Pool</span>
+                    {isSavingApiKeys ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+                    <span>{isSavingApiKeys ? 'Birimo kubikwa...' : 'Bika Keys Pool'}</span>
                   </button>
                 </div>
               </div>
@@ -6019,78 +6535,6 @@ export default function App() {
                       <div className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${agentPermissions.autoSend ? 'translate-x-5' : 'translate-x-0'}`} />
                     </button>
                   </div>
-
-                  {nativeAgentStatus.isAndroid && (
-                    <div className="p-3 rounded-xl bg-gray-50 dark:bg-[#111b21] border border-gray-200 dark:border-[#2a3942] space-y-2">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <p className="text-sm font-bold text-gray-900 dark:text-[#e9edef]">🎙️ &ldquo;Hi Kevin&rdquo; Voice Wake Word</p>
-                            {nativeAgentStatus.wakeWordEnabled && (
-                              <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                                  nativeAgentStatus.wakeWordActive
-                                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
-                                    : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
-                                }`}
-                              >
-                                {nativeAgentStatus.wakeWordActive
-                                  ? `Irumva (${nativeAgentStatus.wakeWordEngine || 'Active'})`
-                                  : 'Ikeneye Mic'}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-gray-500 dark:text-[#8696a0]">
-                            Iyo uvuze &ldquo;Hi Kevin&rdquo;, Assistant AI ihita ifunguka igahita yumva icyo uyisaba.
-                          </p>
-                          {nativeAgentStatus.wakeWordEnabled && nativeAgentStatus.wakeWordDiag && (
-                            <p className="text-[11px] font-medium text-[#075E54] dark:text-[#00a884] mt-1 truncate">
-                              • {nativeAgentStatus.wakeWordDiag}
-                            </p>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={Boolean(nativeAgentStatus.wakeWordEnabled)}
-                          onClick={() => {
-                            const next = !nativeAgentStatus.wakeWordEnabled;
-                            (window as any).KevinAgentBridge?.setWakeWordEnabled?.(next);
-                            setTimeout(() => {
-                              const updatedStatus = getNativeAgentStatus();
-                              setNativeAgentStatus(updatedStatus);
-                              if (next && updatedStatus.hasOverlayPermission === false) {
-                                showToastMessage('Emerera "Display over other apps" hasi kugira ngo Hi Kevin ifunguke muri apps zose.');
-                              }
-                            }, 250);
-                          }}
-                          className={`w-11 h-6 rounded-full transition-colors p-0.5 shrink-0 cursor-pointer ${
-                            nativeAgentStatus.wakeWordEnabled ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-gray-700'
-                          }`}
-                        >
-                          <div className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${nativeAgentStatus.wakeWordEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
-                        </button>
-                      </div>
-                      {nativeAgentStatus.wakeWordEnabled && nativeAgentStatus.hasOverlayPermission === false && (
-                        <button
-                          type="button"
-                          onClick={() => (window as any).KevinAgentBridge?.openOverlayPermissionSettings?.()}
-                          className="w-full py-1.5 px-3 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-[11px] font-bold text-left cursor-pointer"
-                        >
-                          🪟 Kanda hano wemerere &ldquo;Display over other apps&rdquo; kugira ngo Hi Kevin ihite ifunguka hejuru ya apps zose
-                        </button>
-                      )}
-                      {nativeAgentStatus.wakeWordEnabled && nativeAgentStatus.hasNotificationPermission === false && (
-                        <button
-                          type="button"
-                          onClick={() => (window as any).KevinAgentBridge?.requestAgentPermissions?.()}
-                          className="w-full py-1.5 px-3 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-[11px] font-bold text-left cursor-pointer"
-                        >
-                          🔔 Kanda hano wemerere Notifications kugira ngo &ldquo;Hi Kevin&rdquo; igaragare mu kirahure cyo hejuru
-                        </button>
-                      )}
-                    </div>
-                  )}
 
                   <div className="p-3 rounded-xl bg-gray-50 dark:bg-[#111b21] border border-gray-200 dark:border-[#2a3942] space-y-2.5">
                     <div className="flex items-center justify-between gap-3">
@@ -6496,7 +6940,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => {
-                          localStorage.removeItem('kevin_ai_agent_outbox');
+                          clearAgentOutbox();
                           setAgentOutbox([]);
                         }}
                         className="text-[11px] font-semibold text-red-500 hover:underline cursor-pointer flex items-center gap-1"
@@ -6619,7 +7063,12 @@ export default function App() {
 
       <LiveScoreModal
         isOpen={showLiveScoreModal}
-        onClose={() => closeModalStep('liveScore')}
+        onClose={() => {
+          setFocusedLiveScoreMatchId(null);
+          closeModalStep('liveScore');
+        }}
+        focusedMatchId={focusedLiveScoreMatchId}
+        onClearFocusedMatchId={() => setFocusedLiveScoreMatchId(null)}
       />
 
       <AssistantOverlay

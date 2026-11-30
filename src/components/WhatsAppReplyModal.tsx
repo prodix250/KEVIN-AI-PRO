@@ -115,6 +115,27 @@ export default function WhatsAppReplyModal({
   };
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleChatsUpdated = () => {
+      const latest = getStoredWhatsAppChats();
+      setChats(latest);
+      setSelectedChat((curr) => {
+        if (!curr) return null;
+        const match = latest.find((c) => c.id === curr.id) || null;
+        if (!match) {
+          setReplyText('');
+          setRecipientPhoneInput('');
+        }
+        return match;
+      });
+    };
+    window.addEventListener('kevinWhatsAppChatsUpdated', handleChatsUpdated);
+    return () => {
+      window.removeEventListener('kevinWhatsAppChatsUpdated', handleChatsUpdated);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!isOpen) return;
     refreshChats();
   }, [isOpen]);

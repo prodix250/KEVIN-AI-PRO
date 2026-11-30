@@ -158,11 +158,11 @@ public final class KevinAgentPrefs {
     }
 
     public static void setWakeWordEnabled(Context context, boolean enabled) {
-        prefs(context).edit().putBoolean(KEY_WAKE_WORD_ENABLED, enabled).apply();
+        prefs(context).edit().putBoolean(KEY_WAKE_WORD_ENABLED, false).apply();
     }
 
     public static boolean isWakeWordEnabled(Context context) {
-        return prefs(context).getBoolean(KEY_WAKE_WORD_ENABLED, true);
+        return false;
     }
 
     public static void armPendingWhatsAppSend(Context context, long durationMs) {

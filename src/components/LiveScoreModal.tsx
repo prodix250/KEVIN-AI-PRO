@@ -49,12 +49,16 @@ import {
   saveFavorites,
   toggleFavoriteMatch as notifToggleMatch,
   toggleFavoriteTeam as notifToggleTeam,
+  toggleFavoriteLeague,
+  notifyFootballScoresSnapshot,
   requestNotificationPermission,
 } from '../services/footballNotificationService';
 
 interface LiveScoreModalProps {
   isOpen: boolean;
   onClose: () => void;
+  focusedMatchId?: string | null;
+  onClearFocusedMatchId?: () => void;
 }
 
 type RegionFilter = 'all' | FootballRegion;
@@ -1144,7 +1148,12 @@ function TacticalPitchLineup({
   );
 }
 
-export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps) {
+export default function LiveScoreModal({
+  isOpen,
+  onClose,
+  focusedMatchId,
+  onClearFocusedMatchId,
+}: LiveScoreModalProps) {
   const initialCache = useMemo(() => getCachedFootballScores(), []);
   const [matches, setMatches] = useState<LiveMatchItem[]>(() => initialCache?.matches || []);
   const [updatedAt, setUpdatedAt] = useState<number>(() => initialCache?.updatedAt || 0);
@@ -1164,6 +1173,15 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
       setFavorites(getFavorites());
     }
   }, [isOpen]);
+  useEffect(() => {
+    const syncFavs = () => setFavorites(getFavorites());
+    window.addEventListener('iziFootballFavoritesApplied', syncFavs);
+    window.addEventListener('iziFootballFavoritesUpdated', syncFavs);
+    return () => {
+      window.removeEventListener('iziFootballFavoritesApplied', syncFavs);
+      window.removeEventListener('iziFootballFavoritesUpdated', syncFavs);
+    };
+  }, []);
 
   // Standings state
   const [leagueStandings, setLeagueStandings] = useState<Record<string, StandingRow[]>>({});
@@ -1207,6 +1225,9 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
         if (res.matches.length > 0) return res.matches;
         return prev;
       });
+      if (res.matches.length > 0) {
+        notifyFootballScoresSnapshot(res.matches);
+      }
       if (res.matches.length > 0 && res.updatedAt) {
         setUpdatedAt(res.updatedAt);
       } else if (res.matches.length === 0 && matches.length === 0) {
@@ -1260,7 +1281,12 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
       if (m.statusState === 'in') live++;
       else if (m.statusState === 'pre') upcoming++;
       else finished++;
-      if (favorites.matches.includes(m.id) || favorites.teams.includes(m.homeTeam.id) || favorites.teams.includes(m.awayTeam.id)) {
+      if (
+        favorites.matches.includes(m.id) ||
+        favorites.teams.includes(m.homeTeam.id) ||
+        favorites.teams.includes(m.awayTeam.id) ||
+        favorites.leagues.includes(m.leagueSlug)
+      ) {
         favs++;
       }
     }
@@ -1290,7 +1316,8 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
         const isMatchFav = favorites.matches.includes(m.id);
         const isHomeFav = favorites.teams.includes(m.homeTeam.id);
         const isAwayFav = favorites.teams.includes(m.awayTeam.id);
-        if (!isMatchFav && !isHomeFav && !isAwayFav) return false;
+        const isLeagueFav = favorites.leagues.includes(m.leagueSlug);
+        if (!isMatchFav && !isHomeFav && !isAwayFav && !isLeagueFav) return false;
       } else if (statusFilter !== 'all' && statusFilter !== 'standings' && m.statusState !== statusFilter) {
         return false;
       }
@@ -1403,6 +1430,17 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
     setRightPanel({ kind: 'match', match });
     setMobileShowDetail(true);
   };
+
+  useEffect(() => {
+    if (!isOpen || !focusedMatchId) return;
+    const found = matches.find(
+      (m) => m.id === focusedMatchId || m.eventId === focusedMatchId
+    );
+    if (found) {
+      openMatchDetail(found);
+      onClearFocusedMatchId?.();
+    }
+  }, [isOpen, focusedMatchId, matches]);
 
   const openTeamProfile = (
     leagueSlug: string,
@@ -1787,28 +1825,48 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
                       )}
                     </div>
                   ) : (
-                    groupedByLeague.map((group) => (
-                      <section key={group.leagueSlug} className="space-y-1.5">
+                    groupedByLeague.map((group) => {
+                      const isLeagueFav = favorites.leagues.includes(group.leagueSlug);
+                      return (
+                        <section key={group.leagueSlug} className="space-y-1.5">
                         {/* Competition Heading */}
                         <div className="flex items-center justify-between gap-2 px-1 py-0.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setStatusFilter('standings');
-                              setRightPanel({ kind: 'standings', leagueSlug: group.leagueSlug });
-                              setMobileShowDetail(true);
-                            }}
-                            className="flex items-center gap-2 min-w-0 text-left group cursor-pointer"
-                            title="Reba urutonde rwa shampiyona"
-                          >
-                            <LeagueCrest name={group.leagueName} logo={group.leagueLogo} />
-                            <h3 className="text-xs font-bold text-slate-900 dark:text-white truncate group-hover:underline group-hover:text-[#075E54] dark:group-hover:text-[#00FF88]">
-                              {group.leagueName}
-                            </h3>
-                            <span className="text-[11px] text-slate-500 dark:text-[#8696a0] whitespace-nowrap shrink-0">
-                              · {group.countryLabel} (Standings 📊)
-                            </span>
-                          </button>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const nextFavs = toggleFavoriteLeague(group.leagueSlug);
+                                setFavorites(nextFavs);
+                              }}
+                              className={`p-1 rounded-lg cursor-pointer transition-colors ${
+                                isLeagueFav
+                                  ? 'text-amber-500 fill-amber-500 bg-amber-500/10'
+                                  : 'text-slate-400 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-[#2a3942]'
+                              }`}
+                              title={isLeagueFav ? 'Kura muri Favourites' : 'Shyira League yose muri Favourites'}
+                            >
+                              <Star size={14} className={isLeagueFav ? 'fill-current' : ''} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStatusFilter('standings');
+                                setRightPanel({ kind: 'standings', leagueSlug: group.leagueSlug });
+                                setMobileShowDetail(true);
+                              }}
+                              className="flex items-center gap-2 min-w-0 text-left group cursor-pointer"
+                              title="Reba urutonde rwa shampiyona"
+                            >
+                              <LeagueCrest name={group.leagueName} logo={group.leagueLogo} />
+                              <h3 className="text-xs font-bold text-slate-900 dark:text-white truncate group-hover:underline group-hover:text-[#075E54] dark:group-hover:text-[#00FF88]">
+                                {group.leagueName}
+                              </h3>
+                              <span className="text-[11px] text-slate-500 dark:text-[#8696a0] whitespace-nowrap shrink-0">
+                                · {group.countryLabel} (Standings 📊)
+                              </span>
+                            </button>
+                          </div>
                           <span className="text-[11px] text-slate-400 dark:text-[#8696a0] font-mono tabular-nums shrink-0">
                             {group.items.length}
                           </span>
@@ -1821,7 +1879,7 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
                             const isPost = match.statusState === 'post';
                             const isSelected =
                               rightPanel?.kind === 'match' && rightPanel.match.id === match.id;
-                            const isFavMatch = favorites.matches.includes(match.id);
+                            const isFavMatch = favorites.matches.includes(match.id) || favorites.leagues.includes(match.leagueSlug);
                             const homeWon =
                               isPost &&
                               match.homeTeam.score !== null &&
@@ -1985,8 +2043,9 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
                           })}
                         </div>
                       </section>
-                    ))
-                  )}
+                    );
+                  })
+                )}
                 </div>
               </div>
 
@@ -2015,6 +2074,7 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
                       slug: curStandingsSlug,
                       name: curStandingsSlug.toUpperCase(),
                     };
+                    const isLeagueFav = favorites.leagues.includes(curStandingsSlug);
 
                     return (
                       <div className="flex-1 min-h-0 flex flex-col">
@@ -2032,21 +2092,39 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
                               </p>
                             </div>
                           </div>
-                          <select
-                            value={curStandingsSlug}
-                            onChange={(e) => {
-                              const slug = e.target.value;
-                              setLeagueFilter(slug);
-                              setRightPanel({ kind: 'standings', leagueSlug: slug });
-                            }}
-                            className="min-h-[38px] max-w-[200px] bg-white dark:bg-[#202c33] text-slate-800 dark:text-[#e9edef] px-3 rounded-xl text-xs font-bold border border-slate-200 dark:border-[#2f3b43] cursor-pointer truncate shadow-xs"
-                          >
-                            {availableLeagues.map((lg) => (
-                              <option key={lg.slug} value={lg.slug}>
-                                {lg.name}
-                              </option>
-                            ))}
-                          </select>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextFavs = toggleFavoriteLeague(curStandingsSlug);
+                                setFavorites(nextFavs);
+                              }}
+                              className={`min-h-[38px] px-3 rounded-xl border flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors shadow-xs ${
+                                isLeagueFav
+                                  ? 'bg-amber-500/15 border-amber-500/30 text-amber-600 dark:text-amber-400'
+                                  : 'bg-white dark:bg-[#202c33] border-slate-200 dark:border-[#2f3b43] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#2a3942]'
+                              }`}
+                              title={isLeagueFav ? 'Kura league muri favorites' : 'Shyira league muri favorites'}
+                            >
+                              <Star size={14} className={isLeagueFav ? 'fill-amber-400 text-amber-500' : 'text-slate-400'} />
+                              <span className="hidden sm:inline">{isLeagueFav ? 'Favourite' : 'Star League'}</span>
+                            </button>
+                            <select
+                              value={curStandingsSlug}
+                              onChange={(e) => {
+                                const slug = e.target.value;
+                                setLeagueFilter(slug);
+                                setRightPanel({ kind: 'standings', leagueSlug: slug });
+                              }}
+                              className="min-h-[38px] max-w-[200px] bg-white dark:bg-[#202c33] text-slate-800 dark:text-[#e9edef] px-3 rounded-xl text-xs font-bold border border-slate-200 dark:border-[#2f3b43] cursor-pointer truncate shadow-xs"
+                            >
+                              {availableLeagues.map((lg) => (
+                                <option key={lg.slug} value={lg.slug}>
+                                  {lg.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                         </div>
 
                         <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 space-y-4">
@@ -2574,7 +2652,7 @@ export default function LiveScoreModal({ isOpen, onClose }: LiveScoreModalProps)
                     const match = rightPanel.match;
                     const isLive = match.statusState === 'in';
                     const isPost = match.statusState === 'post';
-                    const isFavMatch = favorites.matches.includes(match.id);
+                    const isFavMatch = favorites.matches.includes(match.id) || favorites.leagues.includes(match.leagueSlug);
 
                     return (
                       <div className="flex-1 min-h-0 flex flex-col">

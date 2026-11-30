@@ -182,7 +182,7 @@ service cloud.firestore {
 
     function isValidChatSession(data, chatId) {
       return data.keys().hasAll(['chatId', 'userId', 'title', 'timestamp', 'isNewsChannel', 'createdAt', 'updatedAt']) &&
-             data.keys().hasOnly(['chatId', 'userId', 'title', 'timestamp', 'isNewsChannel', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['chatId', 'userId', 'title', 'timestamp', 'isNewsChannel', 'isPinned', 'pinnedAt', 'createdAt', 'updatedAt']) &&
              data.chatId is string &&
              isValidId(data.chatId) &&
              data.chatId == chatId &&
@@ -194,6 +194,8 @@ service cloud.firestore {
              data.timestamp is number &&
              data.timestamp >= 0 &&
              data.isNewsChannel is bool &&
+             (!('isPinned' in data) || data.isPinned is bool) &&
+             (!('pinnedAt' in data) || (data.pinnedAt is number && data.pinnedAt >= 0)) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -446,7 +448,7 @@ service cloud.firestore {
         incoming().chatId == existing().chatId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'timestamp', 'isNewsChannel', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'timestamp', 'isNewsChannel', 'isPinned', 'pinnedAt', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(chatId) && existing().userId == request.auth.uid;
 
