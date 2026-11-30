@@ -145,6 +145,7 @@ service cloud.firestore {
                'favoriteTeams',
                'favoriteLeagues',
                'aiMemoryEnabled',
+               'newsEnabled',
                'createdAt',
                'updatedAt'
              ]) &&
@@ -180,6 +181,7 @@ service cloud.firestore {
              (data.favoriteTeams.size() == 0 || (data.favoriteTeams[0] is string && data.favoriteTeams[0].size() <= 128)) &&
              (!('favoriteLeagues' in data) || (data.favoriteLeagues is list && data.favoriteLeagues.size() <= 100 && (data.favoriteLeagues.size() == 0 || (data.favoriteLeagues[0] is string && data.favoriteLeagues[0].size() <= 128)))) &&
              (!('aiMemoryEnabled' in data) || data.aiMemoryEnabled is bool) &&
+             (!('newsEnabled' in data) || data.newsEnabled is bool) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -450,6 +452,7 @@ service cloud.firestore {
           'favoriteTeams',
           'favoriteLeagues',
           'aiMemoryEnabled',
+          'newsEnabled',
           'updatedAt'
         ]);
 

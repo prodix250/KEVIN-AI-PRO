@@ -36,6 +36,7 @@ export interface UserCloudSettings {
   favoriteTeams: string[];
   favoriteLeagues: string[];
   aiMemoryEnabled: boolean;
+  newsEnabled: boolean;
 }
 
 export interface CloudChatMessage {
@@ -108,6 +109,7 @@ export function normalizeCloudSettings(input: Partial<UserCloudSettings>): UserC
     favoriteTeams: sanitizeFavoritesList(input.favoriteTeams),
     favoriteLeagues: sanitizeFavoritesList(input.favoriteLeagues),
     aiMemoryEnabled: input.aiMemoryEnabled === true,
+    newsEnabled: input.newsEnabled === true,
   };
 }
 
@@ -190,6 +192,7 @@ export async function saveUserSettingsToCloud(
     favoriteTeams: settings.favorites?.teams ?? settings.favoriteTeams,
     favoriteLeagues: settings.favorites?.leagues ?? settings.favoriteLeagues,
     aiMemoryEnabled: settings.aiMemoryEnabled,
+    newsEnabled: settings.newsEnabled,
   });
 
   const nextSig = JSON.stringify(normalized);

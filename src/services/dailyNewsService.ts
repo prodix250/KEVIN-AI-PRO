@@ -17,6 +17,27 @@ export const DELIVERED_NEWS_SLOTS_KEY = 'kevin_ai_delivered_news_slots_v1';
 export const NEWS_PENDING_TOAST_EVENT = 'kevinNewsBriefingReceived';
 export const NEWS_CUSTOM_INSTRUCTIONS_KEY = 'kevin_news_custom_instructions';
 export const NEWS_CUSTOM_INSTRUCTIONS_LEGACY_KEY = 'kevin_ai_news_custom_instructions';
+export const NEWS_ENABLED_STORAGE_KEY = 'kevin_ai_news_enabled';
+
+export function isDailyNewsEnabled(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(NEWS_ENABLED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setDailyNewsEnabledLocal(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(NEWS_ENABLED_STORAGE_KEY, enabled ? 'true' : 'false');
+    const bridge = (window as any).KevinAgentBridge;
+    if (bridge?.setDailyNewsEnabled) {
+      bridge.setDailyNewsEnabled(Boolean(enabled));
+    }
+  } catch {}
+}
 
 export function getNewsCustomInstructions(): string {
   if (typeof window === 'undefined') return '';
@@ -179,7 +200,7 @@ function buildApkSlotSearchQueries(slotKey: DailyNewsSlotKey): string[] {
   ];
 }
 
-function parseRssXmlItems(xml: string): Array<{ title: string; url: string; sourceName: string }> {
+function parseRssXmlItems(xml: string): Array<{ title: string; description?: string; url: string; sourceName: string }> {
   if (!xml) return [];
   const decode = (s: string) =>
     s
@@ -193,13 +214,25 @@ function parseRssXmlItems(xml: string): Array<{ title: string; url: string; sour
       .trim();
 
   const matches = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 12);
-  const out: Array<{ title: string; url: string; sourceName: string }> = [];
+  const out: Array<{ title: string; description?: string; url: string; sourceName: string }> = [];
   for (const m of matches) {
     const block = m[1];
     const title = decode(block.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '');
+    const description = decode(block.match(/<description>([\s\S]*?)<\/description>/)?.[1] || '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 320);
     const url = decode(block.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '');
     const sourceName = decode(block.match(/<source[^>]*>([\s\S]*?)<\/source>/)?.[1] || '');
-    if (title && url) out.push({ title, url, sourceName });
+    if (title && url) {
+      out.push({
+        title,
+        ...(description && !description.startsWith(title.slice(0, 24)) ? { description } : {}),
+        url,
+        sourceName,
+      });
+    }
   }
   return out;
 }
@@ -211,7 +244,7 @@ async function generateBriefingDirectlyInApk(
 ): Promise<DailyNewsBriefing | null> {
   if (apiKeys.length === 0) return null;
   const bridge = (window as any).KevinAgentBridge;
-  const articles: Array<{ title: string; url: string; sourceName: string }> = [];
+  const articles: Array<{ title: string; description?: string; url: string; sourceName: string }> = [];
   const seenUrls = new Set<string>();
 
   if (bridge?.fetchWebNewsRss) {
@@ -231,7 +264,7 @@ async function generateBriefingDirectlyInApk(
   }
 
   const articlesBlock = articles.length > 0
-    ? articles.map((a, i) => `${i + 1}. "${a.title}"${a.sourceName ? ` (${a.sourceName})` : ''} — ${a.url}`).join('\n')
+    ? articles.map((a, i) => `${i + 1}. "${a.title}"${a.sourceName ? ` (${a.sourceName})` : ''}${a.description ? ` — Summary: ${a.description}` : ''} — ${a.url}`).join('\n')
     : '(Use verified live Google Search grounding for today’s breaking news only.)';
 
   const cleanCustom = (newsCustomInstructions || '').trim();
@@ -245,32 +278,35 @@ Write a scheduled daily news briefing in authentic, fluent Rwandan Kinyarwanda (
 STRICT FRESHNESS & TRUTHFULNESS RULE:
 - ONLY report genuinely fresh, real news from today / the last 12 to 18 hours. NEVER include old news.
 - ZERO HALLUCINATION / NTUKABESHYE: Base every fact strictly on the verified articles or live Google Search results. Never invent facts, scores, or quotes.
-- Format cleanly with 4 to 6 crisp bullet items (bold title + 1-2 short factual sentences) and friendly emojis.${customNote}`;
+- DEPTH & CLARITY RULE (UBUSOBANURO BURAMBUYE):
+  * Write 4 to 6 distinct, richly explained bullet items (NEVER split or repeat the same story twice).
+  * Each bullet MUST start with a bold title followed by 3 to 4 detailed, clear sentences in natural Kinyarwanda explaining WHO is involved, exact product/event/date names, WHAT happened, and WHY it matters so the reader understands thoroughly.
+  * End with "Niba wifuza, nshobora:" followed by 2 tailored follow-up suggestions.${customNote}`;
 
   const slotKey = due.meta.key;
   let userPrompt = '';
   if (slotKey === 'morning_tech') {
-    userPrompt = `Tangira uti: "Mwaramutse neza! ☀️💻 Dore amakuru mashya y'ikoranabuhanga na AI yavugwaga muri iri joro ku isi:"\nTanga inkuru 4-6 z'ukuri z'ikoranabuhanga na AI.`;
+    userPrompt = `Tangira uti: "Mwaramutse neza! ☀️💻 Dore amakuru mashya y'ikoranabuhanga na AI yavugwaga muri iri joro ku isi:"\nTanga inkuru 4-6 z'ukuri z'ikoranabuhanga na AI zisobanutse mu buryo burambuye (interuro 3-4 kuri buri ngingo), usoze na "Niba wifuza, nshobora:".`;
   } else if (slotKey === 'noon_world') {
-    userPrompt = `Tangira uti: "Mwiriwe neza! 🌍⚽ Dore amakuru mashya y'isi n'imikino (Sport) agezweho kuri uyu munsi saa sita:"\nHATARIMO ikoranabuhanga/AI; vuga imikino, ubukungu, politiki n'amakuru yo mu Rwanda, Afurika n'isi.`;
+    userPrompt = `Tangira uti: "Mwiriwe neza! 🌍⚽ Dore amakuru mashya y'isi n'imikino (Sport) agezweho kuri uyu munsi saa sita:"\nHATARIMO ikoranabuhanga/AI; vuga imikino, ubukungu, politiki n'amakuru yo mu Rwanda, Afurika n'isi mu buryo burambuye (interuro 3-4 kuri buri ngingo), usoze na "Niba wifuza, nshobora:".`;
   } else if (slotKey === 'afternoon_sports_analysis') {
-    userPrompt = `Tangira uti: "Mwiriwe neza! ⚽📊 Dore ubusesenguzi bwimbitse bw'amakipe n'imikino yo ku isi (by'umwihariko ku mugabane w'Uburayi) bwiriwe buvugwa uyu munsi:"\nTanga ubusesenguzi nyabwo bw'imikinire, ingamba z'abatoza n'isoko ry'abakinnyi cyane cyane i Burayi n'iyindi migabane.`;
+    userPrompt = `Tangira uti: "Mwiriwe neza! ⚽📊 Dore ubusesenguzi bwimbitse bw'amakipe n'imikino yo ku isi (by'umwihariko ku mugabane w'Uburayi) bwiriwe buvugwa uyu munsi:"\nTanga ubusesenguzi nyabwo burambuye (interuro 3-4 kuri buri ngingo) bw'imikinire, ingamba z'abatoza n'isoko ry'abakinnyi cyane cyane i Burayi n'iyindi migabane, usoze na "Niba wifuza, nshobora:".`;
   } else if (slotKey === 'evening_rwanda') {
-    userPrompt = `Tangira uti: "Mwiriwe neza! 🇷🇼📰 Dore amakuru mashya yo mu Rwanda hose n'uko byiriwe byifashe hirya no hino mu duce tw'igihugu uyu munsi:"\nIbanze ku makuru mashya y'ukuri yiriwe avugwa mu Mujyi wa Kigali no mu ntara zose z'u Rwanda.`;
+    userPrompt = `Tangira uti: "Mwiriwe neza! 🇷🇼📰 Dore amakuru mashya yo mu Rwanda hose n'uko byiriwe byifashe hirya no hino mu duce tw'igihugu uyu munsi:"\nIbanze ku makuru mashya y'ukuri yiriwe avugwa mu Mujyi wa Kigali no mu ntara zose z'u Rwanda mu buryo burambuye (interuro 3-4 kuri buri ngingo), usoze na "Niba wifuza, nshobora:".`;
   } else {
-    userPrompt = `Tangira uti: "Mwiriwe neza! 🌆🤖 Dore amakuru mashya y'ikoranabuhanga na AI yiriwe avugwa uyu munsi ku isi:"\nTanga inkuru 4-6 z'ukuri z'ibyiriwe bivugwa mu ikoranabuhanga na AI.`;
+    userPrompt = `Tangira uti: "Mwiriwe neza! 🌆🤖 Dore amakuru mashya y'ikoranabuhanga na AI yiriwe avugwa uyu munsi ku isi:"\nTanga inkuru 4-6 z'ukuri z'ibyiriwe bivugwa mu ikoranabuhanga na AI zisobanutse mu buryo burambuye (interuro 3-4 kuri buri ngingo), usoze na "Niba wifuza, nshobora:".`;
   }
 
   const effectivePrompt = `${userPrompt}\n\nAMAKURU MASHYA YABONETSE KURI INTERNET:\n${articlesBlock}`;
-  const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
-  const modes: Array<'search' | 'rss'> = articles.length < 3 ? ['search', 'rss'] : ['rss', 'search'];
+  const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+  const modes: Array<'search' | 'rss'> = ['search', 'rss'];
 
   for (const mode of modes) {
     if (mode === 'rss' && articles.length === 0) continue;
     for (const model of modelsToTry) {
       for (const key of apiKeys) {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 11000);
+        const timer = setTimeout(() => controller.abort(), 15000);
         try {
           const payload: Record<string, any> = {
             systemInstruction: { parts: [{ text: systemInstruction }] },
@@ -359,6 +395,7 @@ export async function fetchAndDeliverDueNewsBriefings(
   onDeliverBriefing: (briefing: DailyNewsBriefing) => void
 ): Promise<number> {
   if (typeof window === 'undefined') return 0;
+  if (!isDailyNewsEnabled()) return 0;
   if (isSyncing) return 0;
   const now = Date.now();
   if (now - lastSyncAt < 7000) return 0;
@@ -378,7 +415,7 @@ export async function fetchAndDeliverDueNewsBriefings(
     let briefings: DailyNewsBriefing[] = [];
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 26000);
+      const timeout = setTimeout(() => controller.abort(), 40000);
 
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -487,6 +524,7 @@ export function initDailyNewsDelivery(
   onDeliverBriefing: (briefing: DailyNewsBriefing) => void
 ): () => void {
   if (typeof window === 'undefined') return () => {};
+  if (!isDailyNewsEnabled()) return () => {};
 
   // Sync any slot IDs, API keys & Custom Instruction News to/from Android native prefs
   try {
@@ -498,6 +536,9 @@ export function initDailyNewsDelivery(
     const localNewsInstr = getNewsCustomInstructions();
     if (localNewsInstr && bridge?.setNewsCustomInstructions) {
       bridge.setNewsCustomInstructions(localNewsInstr);
+    }
+    if (bridge?.setDailyNewsEnabled) {
+      bridge.setDailyNewsEnabled(true);
     }
     if (bridge?.getDeliveredNewsSlotIdsJson) {
       const nativeDeliveredRaw = bridge.getDeliveredNewsSlotIdsJson();
@@ -512,6 +553,7 @@ export function initDailyNewsDelivery(
   consumeNativePendingBriefings(onDeliverBriefing);
 
   const executeSync = () => {
+    if (!isDailyNewsEnabled()) return;
     consumeNativePendingBriefings(onDeliverBriefing);
     void fetchAndDeliverDueNewsBriefings(onDeliverBriefing);
   };

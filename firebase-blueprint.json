@@ -178,6 +178,10 @@
           "type": "boolean",
           "description": "Whether persistent ChatGPT-style AI Memory is enabled by the user (defaults to false)."
         },
+        "newsEnabled": {
+          "type": "boolean",
+          "description": "Whether scheduled daily news briefings delivery is enabled by the user (defaults to false)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

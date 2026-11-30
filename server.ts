@@ -2767,7 +2767,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
       };
 
       const buildServerFootballContext = (text = ''): string => {
-        if (hasExternalCoachOrNewsIntent || !isFootballQuery) return '';
+        if (!isFootballQuery) return '';
         if (!liveScoresCache || !Array.isArray(liveScoresCache.matches) || liveScoresCache.matches.length === 0) {
           return '';
         }
@@ -2925,8 +2925,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
         && !hasAudioAttachment
         && !isExplicitDeviceCommand
         && !isAmakuruGreeting
-        && (!footballContext || hasExternalCoachOrNewsIntent)
-        && /\b(news|amakuru|agezweho|bigezweho|ibigezweho|mashya|masha|weather|iteganyagihe|forecast|meteo|météo|score|scores|match|matches|fixture|fixtures|schedule|lineup|epl|premier|bwongereza|wongereza|umukino|imikino|results|standings|table|ranking|amanota|shampiyona|champiyona|premier league|champions league|la liga|afcon|world cup|price|igiciro|ibiciro|dollar|idorari|rwf|exchange|rate|bitcoin|crypto|latest|recent|recently|update|updates|breaking|headlines|trending|tonight|last night|internet|google|search|shaka|online|live|president|perezida|minister|minisiteri|minisitiri|ceo|umuyobozi|uyobora|papa|pope|king|queen|winner|who is|who won|yatwaye|watsinze|yatsinze|batsinze|ninde|inde|mancity|man city|manutd|man utd|arsenal|chelsea|liverpool|real madrid|barcelona|bayern|psg|tottenham|spurs|newcastle|juventus|inter|milan|rayon|apr|kiyovu|mukura|amavubi|actualites|actualités|nouvelles|igihe|kigalitoday|rba|bbc|coach|manager|umutoza|abatoza|player|umukinnyi|abakinnyi|captain|kapiteni|transfer|transfers|gusohoka|kugura|kugurisha|ikipe|amakipe|current|today|uyumunsi|uyu\s*munsi|ubu|ubungubu|uyu mwaka|2025|2026|2027|how much|angahe|when is|ryari)\b/i.test(latestUserText)
+        && latestUserText.trim().length > 2
       );
       const modelsToTry = hasAudioAttachment
         ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']

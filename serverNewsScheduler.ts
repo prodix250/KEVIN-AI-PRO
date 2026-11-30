@@ -15,6 +15,7 @@ import {
 
 interface RssArticleItem {
   title: string;
+  description?: string;
   url: string;
   pubDate: string;
   pubMs: number;
@@ -26,7 +27,7 @@ type CachedDailyNewsBriefing = DailyNewsBriefing & {
   customSig?: string;
 };
 
-const CACHE_FILE_PATH = path.join(os.tmpdir(), 'kevin-ai-daily-news-cache-v1.json');
+const CACHE_FILE_PATH = path.join(os.tmpdir(), 'kevin-ai-daily-news-cache-v2.json');
 const briefingCache = new Map<string, CachedDailyNewsBriefing>();
 const inFlightGenerations = new Map<string, Promise<DailyNewsBriefing | null>>();
 const usedMorningUrlsByDate = new Map<string, Set<string>>();
@@ -39,7 +40,7 @@ function normalizeNewsCustomInstructions(raw?: string): string {
 
 function getNewsCustomSignature(cleanCustom: string): string {
   if (!cleanCustom) return 'default';
-  return crypto.createHash('sha256').update(`v3:${cleanCustom}`).digest('hex').slice(0, 12);
+  return crypto.createHash('sha256').update(`v4:${cleanCustom}`).digest('hex').slice(0, 12);
 }
 
 function makeBriefingCacheKey(slotId: string, customSig: string): string {
@@ -198,12 +199,18 @@ async function fetchRssUrl(rssUrl: string, timeoutMs = 4500): Promise<RssArticle
     for (const match of itemMatches) {
       const block = match[1];
       const rawTitle = block.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '';
+      const rawDesc = block.match(/<description>([\s\S]*?)<\/description>/)?.[1] || '';
       const rawLink = block.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '';
       const rawDate = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || '';
       const rawSource = block.match(/<source[^>]*>([\s\S]*?)<\/source>/)?.[1] || '';
       const sourceUrl = block.match(/<source[^>]*url="([^"]+)"/)?.[1] || '';
 
       const title = decodeXmlEntities(rawTitle);
+      const description = decodeXmlEntities(rawDesc)
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 320);
       const url = decodeXmlEntities(rawLink) || decodeXmlEntities(sourceUrl);
       const pubDate = decodeXmlEntities(rawDate);
       const sourceName = decodeXmlEntities(rawSource);
@@ -211,7 +218,14 @@ async function fetchRssUrl(rssUrl: string, timeoutMs = 4500): Promise<RssArticle
       const pubMs = Number.isFinite(parsedMs) ? parsedMs : Date.now();
 
       if (title && url) {
-        out.push({ title, url, pubDate, pubMs, sourceName });
+        out.push({
+          title,
+          ...(description && !description.startsWith(title.slice(0, 24)) ? { description } : {}),
+          url,
+          pubDate,
+          pubMs,
+          sourceName,
+        });
       }
     }
     return out;
@@ -337,7 +351,8 @@ function buildNewsGenerationPrompt(
             minute: '2-digit',
             hour12: false,
           });
-          return `${idx + 1}. "${it.title}"${it.sourceName ? ` (${it.sourceName})` : ''} [Published Kigali: ${kigaliPub}] — ${it.url}`;
+          const descSuffix = it.description ? ` — Summary: ${it.description}` : '';
+          return `${idx + 1}. "${it.title}"${it.sourceName ? ` (${it.sourceName})` : ''} [Published Kigali: ${kigaliPub}]${descSuffix} — ${it.url}`;
         })
         .join('\n')
     : '(No pre-fetched RSS rows; rely strictly on verified Google Search results from the last 14 hours only.)';
@@ -354,13 +369,17 @@ ${cleanCustomNews}
     : '';
 
   const systemInstruction = `You are Izi AI, Rwanda's intelligent WhatsApp-style assistant created by Uwumukiza Kevin.
-You are sending a scheduled daily news WhatsApp briefing in authentic, natural, grammatically fluent Rwandan Kinyarwanda (Ikinyarwanda cy'umwimerere).
+You are sending a scheduled daily news briefing in authentic, natural, grammatically fluent Rwandan Kinyarwanda (Ikinyarwanda cy'umwimerere).
 STRICT FRESHNESS & TRUTHFULNESS RULE (AMAKURU Y'UKURI AHAGAZEHO NEZA):
 - Current Rwanda time is ${displayDateRw} (${kigaliDate}) at ${nowKigaliTime} (Africa/Kigali).
 - ONLY report genuinely BREAKING / FRESH, REAL news from the last 12 to 16 hours. NEVER include old news from days, weeks, or years ago.
 - ZERO HALLUCINATION / NTUKABESHYE: Base EVERY single fact, name, score, figure, date, and claim STRICTLY on the verified live articles / Google Search grounding results provided. NEVER invent, guess, extrapolate, or fabricate any news, quotes, releases, or numbers. If a detail is not explicitly confirmed in the verified sources, DO NOT include it.
-- Give solid, accurate, well-grounded news only ("amakuru y'ukuri nyayo ahagazeho neza").
-- Format like a clean, scannable WhatsApp briefing with 4 to 6 crisp bullet items (bold headline + 1-2 short clear sentences explaining verified facts), friendly emojis, and warm Rwandan tone.${customInstructionsBlock}`;
+- DEPTH & CLARITY RULE (UBUSOBANURO BURAMBUYE KANDI BWUMVIKANA):
+  * Write 4 to 6 rich, thoroughly explained bullet points—NEVER write brief, vague 1-sentence bullets!
+  * Each bullet MUST begin with a clear bold headline (e.g., • **Umutwe w'inkuru usobanutse:** ) followed by 3 to 4 detailed, clear, informative sentences in fluent Rwandan Kinyarwanda.
+  * In every bullet, explain the full story clearly using confirmed details from the sources or live Google Search: WHO is involved (names of people, leaders, companies, clubs, or players), WHAT specific products, programs, decisions, scores, or numbers were announced, WHERE/WHEN it happened, and WHY it matters or the full context—so the reader genuinely understands each point completely.
+  * NO DUPLICATE BULLETS: Never split the same event/company into two overlapping bullets unless covering truly separate announcements; merge related facts into one strong, complete bullet and cover distinct stories in the others.
+  * End with "Niba wifuza, nshobora:" followed by 2 concrete follow-up bullet options tailored to the exact stories you just reported.${customInstructionsBlock}`;
 
   if (slotKey === 'morning_tech') {
     return {
@@ -368,9 +387,10 @@ STRICT FRESHNESS & TRUTHFULNESS RULE (AMAKURU Y'UKURI AHAGAZEHO NEZA):
       userPrompt: `Tegura ubutumwa bwa mugitondo saa kumi n'ebyiri (06:00 AM Rwanda) bw'amakuru mashya y'IKORANABUHANGA n'UBWENGE BUKORANO (AI) yavugwaga muri iri joro ku isi yose.
 Ibyo ubandikaho:
 - Tangira uti: "Mwaramutse neza! ☀️💻 Dore amakuru mashya y'ikoranabuhanga na AI yavugwaga muri iri joro ku isi:"
-- Garagaza gusa ibintu bishya byasohotse cyangwa byavugwaga muri iri joro: AI nshya zasohotse, ibishya byongewe muri AI zisanzwe (ChatGPT, Gemini, Claude, n'izindi), porogaramu nshya, ibikoresho by'ikoranabuhanga, cyangwa umutekano w'ikoranabuhanga.
-- NTUSHIRMO amakuru ashaje cyangwa ay'iminsi yashize.
-- Soza ubaza mu Kinyarwanda niba hari inkuru bifuza ko ubasobanurira birambuye.
+- Garagaza gusa inkuru 4-6 zitandukanye z'ibintu bishya byasohotse cyangwa byavugwaga muri iri joro: AI nshya zasohotse, ibishya byongewe muri AI zisanzwe (ChatGPT, Gemini, Claude, n'izindi), porogaramu nshya, ibikoresho by'ikoranabuhanga, cyangwa umutekano w'ikoranabuhanga.
+- Buri ngingo igomba kugira umutwe w'umukara (bold) n'interuro 3 kugeza kuri 4 zisobanura inkuru mu buryo burambuye kandi bwumvikana neza (amazina y'ibikoresho, abayobozi, ibigo, impamvu n'icyo bivuze).
+- NTUSHIRMO amakuru ashaje cyangwa gusubiramo inkuru imwe kabiri.
+- Soza uvuga uti "Niba wifuza, nshobora:" maze utange ibintu 2 wabasobanurira birambuye ku nkuru zivuzwe haruguru.
 
 AMAKURU MASHYA YABONETSE KURI INTERNET:
 ${articlesBlock}`,
@@ -384,9 +404,9 @@ ${articlesBlock}`,
 ITEGEKO RIKOMEYE:
 - HATARIMO IKORANABUHANGA NA BUSA (NO technology news, NO AI news, NO apps/phones/software/cyber news).
 - Tangira uti: "Mwiriwe neza! 🌍⚽ Dore amakuru mashya y'isi n'imikino (Sport) agezweho kuri uyu munsi saa sita:"
-- Vuga amakuru y'imikino (football, shampiyona, imikino y'uyu munsi/ijoro ryashize), ubukungu, politiki cyangwa amakuru akomeye yo mu Rwanda, Afurika n'ahandi ku isi.
-- NTUSHIRMO amakuru ashaje.
-- Soza ubaza niba hari inkuru bifuza gusobanuza byimbitse.
+- Vuga inkuru 4-6 zitandukanye z'imikino (football, shampiyona, imikino y'uyu munsi/ijoro ryashize), ubukungu, politiki cyangwa amakuru akomeye yo mu Rwanda, Afurika n'ahandi ku isi. Buri ngingo yisobanure mu buryo burambuye kandi bwumvikana (interuro 3-4 z'ukuri zirimo amazina, ahantu, amatariki n'icyo bivuze).
+- NTUSHIRMO amakuru ashaje cyangwa gusubiramo inkuru imwe.
+- Soza uvuga uti "Niba wifuza, nshobora:" maze utange ibintu 2 wabasobanurira birambuye ku nkuru zivuzwe.
 
 AMAKURU MASHYA YABONETSE KURI INTERNET:
 ${articlesBlock}`,
@@ -400,14 +420,14 @@ ${articlesBlock}`,
 ITEGEKO RIKOMEYE RY'UBUSESENGUZI NYABWO:
 - Iki ntabwo ari amakuru asanzwe gusa y'amanota cyangwa ibitego—ahubwo ni UBUSESENGUZI BUHAMYE ("Ubusesenguzi nyabwo bw'amakipe n'abatoza").
 - Ibanze cyane ku makipe yo ku mugabane w'Uburayi (Premier League mu Bwongereza, UEFA Champions League, La Liga muri Esipanye, Serie A mu Butaliyani, Bundesliga mu Budage, amakipe nka Real Madrid, Barcelona, Arsenal, Manchester City, Liverpool, Chelsea, Bayern Munich, PSG, n'ayandi), ariko uvanzemo n'ubusesenguzi bucye ku yandi makipe akomeye yo ku yindi migabane (Afurika nka CAF Champions League, Amerika y'Epfo, cyangwa Saudi Pro League) mu buryo buringaniye.
-- Tanga ubusesenguzi bw'ukuri ku byiriwe bivugwa uyu munsi mbere ya saa cyenda:
+- Tanga ubusesenguzi bw'ukuri burambuye (interuro 3-4 kuri buri ngingo zisobanutse neza) ku byiriwe bivugwa uyu munsi mbere ya saa cyenda:
   * Imyiteguro n'ingamba z'abatoza n'amakipe (tactical breakdown, formations, ibisubizo bya tekiniki mu kibuga).
   * Ubusesenguzi ku mikinire n'ubushobozi bw'abakinnyi, n'imvune z'ingenzi zizahindura imikinire y'ikipe.
   * Ubusesenguzi ku isoko ry'abakinnyi (transfers, amasezerano, cyangwa gahunda zo kubaka ikipe).
   * Uko amakipe ahagaze n'ubusesenguzi ku mikino ikomeye yegereje.
 - Tangira uti: "Mwiriwe neza! ⚽📊 Dore ubusesenguzi bwimbitse bw'amakipe n'imikino yo ku isi (by'umwihariko ku mugabane w'Uburayi) bwiriwe buvugwa uyu munsi:"
 - NTUSHIRMO amakuru ashaje cyangwa iby'ikoranabuhanga/AI.
-- Soza ubaza ikipe bifuza ko ubasobanurira cyangwa ubakorera ubusesenguzi bwayo bwihariye.
+- Soza uvuga uti "Niba wifuza, nshobora:" maze utange ibintu 2 wabasobanurira birambuye ku makipe cyangwa imikino yavuzwe.
 
 UBUSESENGUZI BUKOMEYE BWAVUZWE KURI INTERNET UYU MUNSI:
 ${articlesBlock}`,
@@ -420,10 +440,10 @@ ${articlesBlock}`,
       userPrompt: `Tegura ubutumwa bwa saa mbiri z'umugoroba (20:00 / 8:00 PM Rwanda) bw'AMAKURU MASHYA YO MU RWANDA HOSE N'UKO BYIRIWE BYIFASHE HIRYA NO HINO MU DUCE DUTANDUKANYE TW'IGIHUGU uyu munsi.
 Ibyo ubandikaho:
 - Tangira uti: "Mwiriwe neza! 🇷🇼📰 Dore amakuru mashya yo mu Rwanda hose n'uko byiriwe byifashe hirya no hino mu duce tw'igihugu uyu munsi:"
-- Ibanze ku makuru nyayo kandi mashya yiriwe avugwa uyu munsi mu Rwanda mbere ya saa mbiri: mu Mujyi wa Kigali no mu ntara zose (Amajyaruguru, Amajyepfo, Iburasirazuba, Iburengerazuba — uturere nka Musanze, Rubavu, Huye, Rusizi, Nyagatare, Muhanga, Rwamagana, Karongi, n'ahandi habonetse inkuru z'ukuri).
+- Ibanze ku makuru nyayo kandi mashya (ingingo 4-6 zitandukanye, buri yose ifite umutwe w'umukara n'interuro 3-4 zisobanutse neza) yiriwe avugwa uyu munsi mu Rwanda mbere ya saa mbiri: mu Mujyi wa Kigali no mu ntara zose (Amajyaruguru, Amajyepfo, Iburasirazuba, Iburengerazuba — uturere nka Musanze, Rubavu, Huye, Rusizi, Nyagatare, Muhanga, Rwamagana, Karongi, n'ahandi habonetse inkuru z'ukuri).
 - Vuga ibyiriwe bibera mu Rwanda mu bukungu, iterambere, ibikorwaremezo, ubuhinzi, uburezi, ubuzima, imibereho y'abaturage, umutekano, ibyemezo by'inzego cyangwa imikino/umuco mu Rwanda (uhereye ku makuru y'ukuri yiriwe avugwa uyu munsi gusa).
 - NTUKABESHYE, NTUKARANGAGE, kandi NTUSHIRMO amakuru ashaje y'iminsi yashize cyangwa ayo hanze atari ayo mu Rwanda.
-- Soza ubaza mu Kinyarwanda niba hari akarere cyangwa inkuru yo mu Rwanda bifuza ko ubasobanurira birambuye.
+- Soza uvuga uti "Niba wifuza, nshobora:" maze utange ibintu 2 wabasobanurira birambuye ku turere cyangwa inkuru zo mu Rwanda zavuzwe.
 
 AMAKURU MASHYA YO MU RWANDA YABONETSE KURI INTERNET:
 ${articlesBlock}`,
@@ -435,13 +455,43 @@ ${articlesBlock}`,
     userPrompt: `Tegura ubutumwa bwa nimugoroba saa kumi n'ebyiri (18:00 / 6:00 PM Rwanda) bw'amakuru mashya y'IBYIRIWE BIVUGWA MU IKORANABUHANGA n'UBWENGE BUKORANO (AI) uyu munsi ku isi yose.
 Ibyo ubandikaho:
 - Tangira uti: "Mwiriwe neza! 🌆🤖 Dore amakuru mashya y'ikoranabuhanga na AI yiriwe avugwa uyu munsi ku isi:"
-- Garagaza gusa ibiriwe bivugwa uyu munsi mu ikoranabuhanga na AI (ibishya byasohotse uyu munsi muri AI, amavugurura mashya, ibyabereye mu bigo bikomeye by'ikoranabuhanga, n'ibindi bishya).
-- NTUSHIRMO amakuru ashaje cyangwa ay'iminsi yashize.
-- Soza ubaza mu Kinyarwanda niba hari icyo bifuza ko ubasobanurira kurushaho.
+- Garagaza gusa inkuru 4-6 zitandukanye z'ibiriwe bivugwa uyu munsi mu ikoranabuhanga na AI (ibishya byasohotse uyu munsi muri AI, amavugurura mashya, ibyabereye mu bigo bikomeye by'ikoranabuhanga, n'ibindi bishya).
+- Buri ngingo igomba kugira umutwe w'umukara (bold) n'interuro 3 kugeza kuri 4 zisobanura inkuru mu buryo burambuye kandi bwumvikana neza (amazina y'ibikoresho/porogaramu, abayobozi, inama/amatariki n'impamvu zabyo).
+- NTUSHIRMO amakuru ashaje cyangwa gusubiramo inkuru imwe kabiri.
+- Soza uvuga uti "Niba wifuza, nshobora:" maze utange ibintu 2 wabasobanurira birambuye ku nkuru zivuzwe.
 
 AMAKURU MASHYA YABONETSE KURI INTERNET:
 ${articlesBlock}`,
   };
+}
+
+const NEWS_MODELS_TO_TRY = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+const modelKeyCooldownUntil = new Map<string, number>();
+const invalidNewsApiKeys = new Set<string>();
+const slotCooldownUntil = new Map<string, number>();
+let globalQuotaCooldownUntil = 0;
+
+function extractBriefingErrorDetails(err: unknown): {
+  statusCode: number;
+  message: string;
+  isQuota: boolean;
+  isNotFound: boolean;
+  isInvalidKey: boolean;
+} {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const lower = raw.toLowerCase();
+  const statusCode = Number((err as any)?.status || (err as any)?.code || 0) || 0;
+  const isQuota =
+    statusCode === 429 ||
+    /\b429\b|resource_exhausted|quota|rate[- ]?limit|too many requests/i.test(lower);
+  const isNotFound =
+    statusCode === 404 ||
+    /\b404\b|not_found|no longer available/i.test(lower);
+  const isInvalidKey =
+    statusCode === 400 ||
+    statusCode === 403 ||
+    /api_key_invalid|api key not valid|permission_denied|expired.*key/i.test(lower);
+  return { statusCode, message: raw, isQuota, isNotFound, isInvalidKey };
 }
 
 export async function generateOrGetBriefingForSlot(
@@ -462,6 +512,17 @@ export async function generateOrGetBriefingForSlot(
     return existing;
   }
 
+  const nowMs = Date.now();
+  if (!forceGenerate) {
+    if (nowMs < globalQuotaCooldownUntil) {
+      return null;
+    }
+    const slotWaitUntil = slotCooldownUntil.get(cacheKey) || 0;
+    if (nowMs < slotWaitUntil) {
+      return null;
+    }
+  }
+
   const pending = inFlightGenerations.get(cacheKey);
   if (pending) {
     return pending;
@@ -473,11 +534,12 @@ export async function generateOrGetBriefingForSlot(
   const displayDateRw = `${dy}/${mo}/${yr}`;
 
   const task = (async (): Promise<DailyNewsBriefing | null> => {
-    const rssItems = await fetchFreshRssForSlot(slotKey, kigaliDate, cleanCustomNews);
-    if (apiKeys.length === 0) {
+    const usableKeys = apiKeys.filter((k) => k && !invalidNewsApiKeys.has(k));
+    if (usableKeys.length === 0) {
       return null;
     }
 
+    const rssItems = await fetchFreshRssForSlot(slotKey, kigaliDate, cleanCustomNews);
     const { systemInstruction, userPrompt } = buildNewsGenerationPrompt(
       slotKey,
       kigaliDate,
@@ -494,14 +556,24 @@ export async function generateOrGetBriefingForSlot(
       url: it.url,
     }));
 
-    const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
-    const useSearchFirst = rssItems.length < 3;
-    const modes: Array<'search' | 'rss'> = useSearchFirst ? ['search', 'rss'] : ['rss', 'search'];
+    const modes: Array<'search' | 'rss'> = ['search', 'rss'];
+    let sawQuotaFailure = false;
+    let attemptedCount = 0;
 
     for (const mode of modes) {
       if (mode === 'rss' && rssItems.length === 0) continue;
-      for (const model of modelsToTry) {
-        for (const key of apiKeys) {
+      for (const model of NEWS_MODELS_TO_TRY) {
+        const modelCooldownKeyGlobal = `model:${model}`;
+        if (Date.now() < (modelKeyCooldownUntil.get(modelCooldownKeyGlobal) || 0)) {
+          continue;
+        }
+        for (const key of usableKeys) {
+          if (invalidNewsApiKeys.has(key)) continue;
+          const comboKey = `${key.slice(-8)}:${model}`;
+          if (Date.now() < (modelKeyCooldownUntil.get(comboKey) || 0)) {
+            continue;
+          }
+          attemptedCount++;
           try {
             const ai = new GoogleGenAI({
               apiKey: key,
@@ -518,8 +590,8 @@ export async function generateOrGetBriefingForSlot(
                 ...(mode === 'search' ? { tools: [{ googleSearch: {} }] } : {}),
                 ...(model === 'gemini-4-hydrogen'
                   ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                  : model.startsWith('gemini-2.5-')
-                    ? { thinkingConfig: { thinkingBudget: 0 } }
+                  : model === 'gemini-3.1-flash-lite'
+                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
                     : {}),
               },
             });
@@ -527,7 +599,7 @@ export async function generateOrGetBriefingForSlot(
 
             const res = await Promise.race([
               genPromise,
-              new Promise<never>((_, reject) => setTimeout(() => reject(new Error('News generation timeout')), 12000)),
+              new Promise<never>((_, reject) => setTimeout(() => reject(new Error('News generation timeout')), 15000)),
             ]);
 
             const text = (res.text || '').trim();
@@ -589,15 +661,32 @@ export async function generateOrGetBriefingForSlot(
               ...(customSig !== 'default' ? { customSig } : {}),
             };
             briefingCache.set(cacheKey, briefing);
+            slotCooldownUntil.delete(cacheKey);
             saveCacheToDisk();
             console.log(`[NewsScheduler] Generated fresh briefing for ${cacheKey} (${collectedSources.length} sources)`);
             const { customSig: _omitSig, ...publicBriefing } = briefing;
             return publicBriefing;
           } catch (err) {
-            console.warn(`[NewsScheduler] ${cacheKey} (${model}, ${mode}) attempt failed:`, err instanceof Error ? err.message : String(err));
+            const info = extractBriefingErrorDetails(err);
+            if (info.isInvalidKey) {
+              invalidNewsApiKeys.add(key);
+            } else if (info.isQuota) {
+              sawQuotaFailure = true;
+              modelKeyCooldownUntil.set(comboKey, Date.now() + 10 * 60 * 1000);
+            } else if (info.isNotFound) {
+              modelKeyCooldownUntil.set(modelCooldownKeyGlobal, Date.now() + 6 * 60 * 60 * 1000);
+            }
           }
         }
       }
+    }
+
+    if (sawQuotaFailure) {
+      globalQuotaCooldownUntil = Date.now() + 10 * 60 * 1000;
+      slotCooldownUntil.set(cacheKey, Date.now() + 15 * 60 * 1000);
+      console.log(`[NewsScheduler] Deferring ${cacheKey} for 10 minutes due to API quota limits.`);
+    } else if (attemptedCount > 0) {
+      slotCooldownUntil.set(cacheKey, Date.now() + 5 * 60 * 1000);
     }
 
     return null;
@@ -628,18 +717,31 @@ export async function syncDueNewsBriefings(params: {
   const deliveredSet = new Set(Array.isArray(params.deliveredIds) ? params.deliveredIds : []);
   const apiKeys = params.getServerApiKeys(params.customApiKeys);
 
+  const pendingSlots = dueSlots.filter((due) => !deliveredSet.has(due.slotId));
   const briefings: DailyNewsBriefing[] = [];
-  for (const due of dueSlots) {
-    if (deliveredSet.has(due.slotId)) continue;
-    const item = await generateOrGetBriefingForSlot(
+  for (const due of pendingSlots) {
+    if (Date.now() < globalQuotaCooldownUntil) {
+      const existingCached = briefingCache.get(
+        makeBriefingCacheKey(
+          due.slotId,
+          getNewsCustomSignature(normalizeNewsCustomInstructions(params.newsCustomInstructions))
+        )
+      );
+      if (existingCached) {
+        const { customSig: _omit, ...publicBriefing } = existingCached;
+        briefings.push(publicBriefing);
+      }
+      continue;
+    }
+    const result = await generateOrGetBriefingForSlot(
       due.meta.key,
       due.kigaliDate,
       apiKeys,
       false,
       params.newsCustomInstructions || ''
-    );
-    if (item) {
-      briefings.push(item);
+    ).catch(() => null);
+    if (result) {
+      briefings.push(result);
     }
   }
 
@@ -658,12 +760,16 @@ export function startDailyNewsScheduler(getServerApiKeys: () => string[]): void 
 
   const tick = async () => {
     try {
+      if (Date.now() < globalQuotaCooldownUntil) return;
       const apiKeys = getServerApiKeys();
       if (apiKeys.length === 0) return;
       const dueSlots = getDueDailyNewsSlots(new Date());
-      for (const due of dueSlots) {
+      // Warm only the most recent uncached slot per tick to preserve Gemini free-tier quota
+      for (let i = dueSlots.length - 1; i >= 0; i--) {
+        const due = dueSlots[i];
         if (!briefingCache.has(due.slotId)) {
           await generateOrGetBriefingForSlot(due.meta.key, due.kigaliDate, apiKeys, false);
+          break;
         }
       }
     } catch (err) {
@@ -673,8 +779,8 @@ export function startDailyNewsScheduler(getServerApiKeys: () => string[]): void 
 
   setTimeout(() => {
     void tick();
-  }, 4000);
+  }, 45_000);
   schedulerInterval = setInterval(() => {
     void tick();
-  }, 30_000);
+  }, 5 * 60_000);
 }

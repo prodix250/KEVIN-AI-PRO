@@ -17,7 +17,7 @@ import WhatsAppReplyModal from './components/WhatsAppReplyModal';
 import LiveScoreModal from './components/LiveScoreModal';
 import { signInWithGoogleForGmail } from './services/gmailService';
 import { downloadAIImage, downloadDocumentFile } from './utils/download';
-import { getNewsCustomInstructions, initDailyNewsDelivery, NEWS_PENDING_TOAST_EVENT, saveNewsCustomInstructions } from './services/dailyNewsService';
+import { getNewsCustomInstructions, initDailyNewsDelivery, isDailyNewsEnabled, NEWS_ENABLED_STORAGE_KEY, NEWS_PENDING_TOAST_EVENT, saveNewsCustomInstructions, setDailyNewsEnabledLocal } from './services/dailyNewsService';
 import type { DailyNewsBriefing } from './services/dailyNewsConfig';
 import { KEVIN_TTS_VOICE_OPTIONS, KevinTtsVoiceType, speakReplyText, stopReplySpeech } from './services/ttsService';
 import { ChatScrollIndicator } from './components/ChatScrollIndicator';
@@ -387,9 +387,14 @@ const SearchSourcesBadge = ({ sources }: { sources: GroundingSource[] }) => {
                 className="flex items-center justify-between gap-2 p-2 rounded-xl bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 transition-colors text-xs text-gray-800 dark:text-[#e9edef] group cursor-pointer border border-black/5 dark:border-white/5"
               >
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="w-5 h-5 rounded-full bg-[#00a884]/15 text-[#00a884] text-[10px] font-bold flex items-center justify-center shrink-0">
-                    {idx + 1}
-                  </span>
+                  <img
+                    src={`https://www.google.com/s2/favicons?domain=${domain}&sz=32`}
+                    alt=""
+                    className="w-4 h-4 rounded object-contain shrink-0 bg-white/10"
+                    onError={(e) => {
+                      (e.target as HTMLElement).style.display = 'none';
+                    }}
+                  />
                   <div className="min-w-0">
                     <p className="font-medium truncate group-hover:text-[#00a884] transition-colors">{s.title || s.url}</p>
                     <p className="text-[10px] text-gray-400 dark:text-[#8696a0] font-mono truncate">{domain}</p>
@@ -1080,9 +1085,25 @@ export default function App() {
     closeModalStep('customInstructions');
   };
 
+  const [newsEnabled, setNewsEnabled] = useState<boolean>(() => isDailyNewsEnabled());
   const [newsCustomInstructions, setNewsCustomInstructions] = useState<string>(() => getNewsCustomInstructions());
   const [tempNewsCustomInstructions, setTempNewsCustomInstructions] = useState<string>(() => getNewsCustomInstructions());
   const [showNewsInstructionsModal, setShowNewsInstructionsModal] = useState<boolean>(false);
+
+  const handleToggleNewsEnabled = (nextEnabled: boolean) => {
+    setDailyNewsEnabledLocal(nextEnabled);
+    newsEnabledRef.current = nextEnabled;
+    setNewsEnabled(nextEnabled);
+    void flushCurrentSettingsToCloud({ newsEnabled: nextEnabled }).catch((err) => {
+      console.warn('Cloud News toggle sync warning:', err);
+    });
+    if (nextEnabled) {
+      showToastMessage("📰 Amakuru ya Izi AI yafunguwe! Ubu uzajya uyabona buri munsi.");
+    } else {
+      setActiveNewsPopup(null);
+      showToastMessage("📰 Amakuru ya Izi AI yafunzwe.");
+    }
+  };
 
   const handleSaveNewsCustomInstructions = () => {
     const saved = saveNewsCustomInstructions(tempNewsCustomInstructions);
@@ -1696,7 +1717,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (isDedicatedAssistantOverlay) return;
+    if (isDedicatedAssistantOverlay || !newsEnabled) return;
 
     const deliverBriefing = (briefing: DailyNewsBriefing) => {
       const newsId = `news_${briefing.slotId}_${Date.now()}`;
@@ -1769,7 +1790,7 @@ export default function App() {
       cleanupNews();
       window.removeEventListener(NEWS_PENDING_TOAST_EVENT, onNewsEvent);
     };
-  }, [isDedicatedAssistantOverlay]);
+  }, [isDedicatedAssistantOverlay, newsEnabled]);
 
   useEffect(() => {
     if (!activeNewsPopup) return;
@@ -2568,6 +2589,8 @@ export default function App() {
   selectedModelRef.current = selectedModel;
   const agentPermissionsRef = useRef(agentPermissions);
   agentPermissionsRef.current = agentPermissions;
+  const newsEnabledRef = useRef(newsEnabled);
+  newsEnabledRef.current = newsEnabled;
   const aiMemoryEnabledRef = useRef(aiMemoryEnabled);
   aiMemoryEnabledRef.current = aiMemoryEnabled;
   const showSettingsModalRef = useRef(showSettingsModal);
@@ -2677,6 +2700,14 @@ export default function App() {
         { silent: true }
       );
 
+      const restoredNewsEnabled = cloudSettings.newsEnabled === true;
+      newsEnabledRef.current = restoredNewsEnabled;
+      setNewsEnabled(restoredNewsEnabled);
+      setDailyNewsEnabledLocal(restoredNewsEnabled);
+      if (!restoredNewsEnabled) {
+        setActiveNewsPopup(null);
+      }
+
       const restoredMemoryEnabled = cloudSettings.aiMemoryEnabled === true;
       aiMemoryEnabledRef.current = restoredMemoryEnabled;
       setAiMemoryEnabled(restoredMemoryEnabled);
@@ -2705,6 +2736,7 @@ export default function App() {
       permissions: AgentPermissions;
       favorites: FavoritesState;
       aiMemoryEnabled: boolean;
+      newsEnabled: boolean;
     }>
   ): Promise<void> => {
     const targetUid = auth.currentUser?.uid || authUid;
@@ -2725,6 +2757,7 @@ export default function App() {
       permissions: overrides?.permissions ?? agentPermissionsRef.current,
       favorites: overrides?.favorites ?? getFavorites(),
       aiMemoryEnabled: overrides?.aiMemoryEnabled ?? aiMemoryEnabledRef.current,
+      newsEnabled: overrides?.newsEnabled ?? newsEnabledRef.current,
     });
   };
 
@@ -2741,6 +2774,7 @@ export default function App() {
     localStorage.removeItem('kevin_ai_agent_permissions');
     localStorage.removeItem('izi_ai_football_favorites_v2');
     localStorage.removeItem(AI_MEMORY_ENABLED_STORAGE_KEY);
+    localStorage.removeItem(NEWS_ENABLED_STORAGE_KEY);
 
     activeApiKeysUidRef.current = null;
     apiKeysHydratedUidRef.current = null;
@@ -2770,6 +2804,10 @@ export default function App() {
     newsCustomInstructionsRef.current = '';
     setNewsCustomInstructions('');
     setTempNewsCustomInstructions('');
+
+    newsEnabledRef.current = false;
+    setNewsEnabled(false);
+    setDailyNewsEnabledLocal(false);
 
     aiMemoryEnabledRef.current = false;
     setAiMemoryEnabled(false);
@@ -2864,6 +2902,10 @@ export default function App() {
                 setSelectedModel('Kevin pro');
                 localStorage.setItem('kevin_ai_selected_model', 'Kevin pro');
 
+                newsEnabledRef.current = false;
+                setNewsEnabled(false);
+                setDailyNewsEnabledLocal(false);
+
                 aiMemoryEnabledRef.current = false;
                 setAiMemoryEnabled(false);
                 setAiMemoryEnabledLocal(false);
@@ -2884,6 +2926,7 @@ export default function App() {
                   permissions: defaultPerms,
                   favorites: { matches: [], teams: [], leagues: [] },
                   aiMemoryEnabled: false,
+                  newsEnabled: false,
                 }).catch((err) => {
                   console.warn('Initial switched cloud settings save warning:', err);
                 });
@@ -2902,6 +2945,7 @@ export default function App() {
                 permissions: agentPermissionsRef.current,
                 favorites: getFavorites(),
                 aiMemoryEnabled: aiMemoryEnabledRef.current,
+                newsEnabled: newsEnabledRef.current,
               }).catch((err) => {
                 console.warn('Initial cloud settings save warning:', err);
               });
@@ -3216,6 +3260,7 @@ export default function App() {
           permissions: agentPermissionsRef.current,
           favorites: getFavorites(),
           aiMemoryEnabled: aiMemoryEnabledRef.current,
+          newsEnabled: newsEnabledRef.current,
         }).catch(() => undefined);
       }
     };
@@ -3251,6 +3296,7 @@ export default function App() {
         permissions: agentPermissions,
         favorites: getFavorites(),
         aiMemoryEnabled,
+        newsEnabled,
       }).catch((err) => {
         console.warn('Cloud settings sync warning:', err);
       });
@@ -3265,6 +3311,7 @@ export default function App() {
     selectedModel,
     agentPermissions,
     aiMemoryEnabled,
+    newsEnabled,
   ]);
 
   // Sync live football favorites to Firestore when user favorites teams/matches
@@ -3287,6 +3334,7 @@ export default function App() {
         permissions: agentPermissionsRef.current,
         favorites: detail,
         aiMemoryEnabled: aiMemoryEnabledRef.current,
+        newsEnabled: newsEnabledRef.current,
       }).catch((err) => {
         console.warn('Cloud favorites sync warning:', err);
       });
@@ -4567,12 +4615,20 @@ export default function App() {
                           Amakuru ya Izi AI
                         </div>
                         <div className="text-[10px] text-gray-500 dark:text-[#8696a0] truncate">
-                          {newsCount > 0 ? `${newsCount} amakuru yose ari hano` : 'Ahaza amakuru yose buri munsi'}
+                          {!newsEnabled
+                            ? 'Bifunze — Fungura muri Settings'
+                            : newsCount > 0
+                              ? `${newsCount} amakuru yose ari hano`
+                              : 'Ahaza amakuru yose buri munsi'}
                         </div>
                       </div>
                     </div>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#00a884]/15 text-[#075E54] dark:text-[#00FF88] shrink-0">
-                      {newsCount > 0 ? newsCount : 'NEWS'}
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                      !newsEnabled
+                        ? 'bg-gray-200 dark:bg-[#2a3942] text-gray-500 dark:text-gray-400'
+                        : 'bg-[#00a884]/15 text-[#075E54] dark:text-[#00FF88]'
+                    }`}>
+                      {!newsEnabled ? 'OFF' : newsCount > 0 ? newsCount : 'ON'}
                     </span>
                   </button>
                 );
@@ -5163,15 +5219,33 @@ export default function App() {
                 📰 Amakuru ya Izi AI
               </h2>
               <p className="text-sm text-gray-600 dark:text-[#8696a0] max-w-md leading-relaxed">
-                Hano ni ho amakuru mashya yose azajya aza buri gihe (06:00, 12:00, 15:00, 18:00, 20:00) atabangamiye ibiganiro byawe bya buri munsi.
+                {newsEnabled
+                  ? 'Hano ni ho amakuru mashya yose azajya aza buri gihe (06:00, 12:00, 15:00, 18:00, 20:00) atabangamiye ibiganiro byawe bya buri munsi.'
+                  : 'Amakuru mashya ya buri munsi arafunze kuri ubu. Kanda buto iri hasi kugira ngo uyafungure (Enable News).'}
               </p>
-              <button
-                type="button"
-                onClick={startNewChat}
-                className="mt-6 px-4 py-2 rounded-xl bg-[#00a884] hover:bg-[#075E54] text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
-              >
-                Subira mu biganiro (New Chat)
-              </button>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+                {!newsEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleNewsEnabled(true)}
+                    className="px-4 py-2 rounded-xl bg-[#00a884] hover:bg-[#075E54] text-white text-xs font-bold shadow-sm transition-colors cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Newspaper size={14} />
+                    <span>Enable News (Fungura Amakuru)</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={startNewChat}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold shadow-sm transition-colors cursor-pointer ${
+                    newsEnabled
+                      ? 'bg-[#00a884] hover:bg-[#075E54] text-white'
+                      : 'bg-gray-200 dark:bg-[#2a3942] hover:bg-gray-300 dark:hover:bg-[#374248] text-gray-800 dark:text-white'
+                  }`}
+                >
+                  Subira mu biganiro (New Chat)
+                </button>
+              </div>
             </div>
           ) : (
           <div className="flex flex-col items-center justify-center min-h-[80%] text-center py-10 px-4">
@@ -5252,6 +5326,39 @@ export default function App() {
           )
         ) : (
           <div className="space-y-4">
+            {currentSessionId === NEWS_CHANNEL_SESSION_ID && (
+              <div className="p-3 rounded-2xl bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#2f3b43] flex items-center justify-between gap-3 shadow-xs">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-sky-500/10 text-sky-500 flex items-center justify-center shrink-0">
+                    <Newspaper size={16} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-gray-900 dark:text-white truncate">
+                      {newsEnabled ? 'Amakuru ya buri munsi arafunguye' : 'Amakuru ya buri munsi arafunze'}
+                    </div>
+                    <div className="text-[11px] text-gray-500 dark:text-[#8696a0] truncate">
+                      {newsEnabled ? 'Uzakomeza guhabwa amakuru buri gihe.' : 'Fungura switch kugira ngo wongere guhabwa amakuru.'}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={newsEnabled}
+                  aria-label="Enable News"
+                  onClick={() => handleToggleNewsEnabled(!newsEnabled)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                    newsEnabled ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#444]'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                      newsEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
             <AnimatePresence>
               {messages.map((message) => (
                 <motion.div
@@ -6593,6 +6700,34 @@ export default function App() {
               </div>
 
               <div className="space-y-4">
+                {/* Opt-in Enable News Switch */}
+                <div className="p-3 rounded-2xl bg-gray-50 dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-gray-900 dark:text-white">
+                      Enable News (Fungura Amakuru)
+                    </div>
+                    <p className="text-[11px] text-gray-500 dark:text-[#8696a0] mt-0.5 leading-snug">
+                      Iyo ifunguye, Izi AI igutegurira ikanoherereza amakuru mashya asobanutse buri munsi.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={newsEnabled}
+                    aria-label="Enable News"
+                    onClick={() => handleToggleNewsEnabled(!newsEnabled)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                      newsEnabled ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#444]'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                        newsEnabled ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
                 <div>
                   <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1.5">
                     Amabwiriza y'Amakuru yawe (Custom Instruction News):
@@ -6942,13 +7077,38 @@ export default function App() {
                   onClick={() => { setTempNewsCustomInstructions(newsCustomInstructions); navigateModalStep('settings', 'newsInstructions'); }}
                   className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#111b21] cursor-pointer transition-colors"
                 >
-                  <div className="flex items-center gap-2.5">
-                    <Newspaper size={16} className="text-sky-500" />
-                    <span>Custom Instruction News</span>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Newspaper size={16} className="text-sky-500 shrink-0" />
+                    <span className="truncate">Custom Instruction News</span>
                   </div>
-                  <span className="text-[11px] font-medium text-gray-400 dark:text-gray-500 truncate max-w-[120px]">
-                    {newsCustomInstructions ? 'Birakora (Active)' : 'Ntayo'}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                      newsEnabled
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-gray-200 dark:bg-[#2a3942] text-gray-500 dark:text-gray-400'
+                    }`}>
+                      {newsEnabled ? 'ON' : 'OFF'}
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={newsEnabled}
+                      aria-label="Enable News"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleToggleNewsEnabled(!newsEnabled);
+                      }}
+                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                        newsEnabled ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                          newsEnabled ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
                 </div>
 
                 <div
