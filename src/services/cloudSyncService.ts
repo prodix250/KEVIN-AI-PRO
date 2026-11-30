@@ -15,6 +15,7 @@ import { updateProfile } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType } from './firebaseClient';
 import type { AgentPermissions, GeminiKeysPool, GroundingSource } from './geminiService';
 import type { FavoritesState } from './footballNotificationService';
+import { clearMemoryServiceCache } from './memoryService';
 
 export type SelectedModelId = 'Kevin pro' | 'Prodix pro' | 'Kevin 1.3 Lite';
 
@@ -33,6 +34,7 @@ export interface UserCloudSettings {
   favoriteMatches: string[];
   favoriteTeams: string[];
   favoriteLeagues: string[];
+  aiMemoryEnabled: boolean;
 }
 
 export interface CloudChatMessage {
@@ -104,6 +106,7 @@ export function normalizeCloudSettings(input: Partial<UserCloudSettings>): UserC
     favoriteMatches: sanitizeFavoritesList(input.favoriteMatches),
     favoriteTeams: sanitizeFavoritesList(input.favoriteTeams),
     favoriteLeagues: sanitizeFavoritesList(input.favoriteLeagues),
+    aiMemoryEnabled: input.aiMemoryEnabled === true,
   };
 }
 
@@ -124,6 +127,7 @@ export function resetCloudSyncCache(): void {
   lastSyncedApiKeysSig = null;
   syncedChatSignatures.clear();
   syncedMessageSignatures.clear();
+  clearMemoryServiceCache();
 }
 
 function ensureCacheForUid(uid: string): void {
@@ -184,6 +188,7 @@ export async function saveUserSettingsToCloud(
     favoriteMatches: settings.favorites?.matches ?? settings.favoriteMatches,
     favoriteTeams: settings.favorites?.teams ?? settings.favoriteTeams,
     favoriteLeagues: settings.favorites?.leagues ?? settings.favoriteLeagues,
+    aiMemoryEnabled: settings.aiMemoryEnabled,
   });
 
   const nextSig = JSON.stringify(normalized);

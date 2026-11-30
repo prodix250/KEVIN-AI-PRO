@@ -170,6 +170,14 @@
           "type": "array",
           "description": "User's favorite football team IDs (bounded list)."
         },
+        "favoriteLeagues": {
+          "type": "array",
+          "description": "User's favorite football league IDs (bounded list)."
+        },
+        "aiMemoryEnabled": {
+          "type": "boolean",
+          "description": "Whether persistent ChatGPT-style AI Memory is enabled by the user (defaults to false)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -461,6 +469,50 @@
         }
       },
       "required": ["usernameKey", "userId", "method", "authEmail", "createdAt", "updatedAt"]
+    },
+    "UserMemory": {
+      "title": "UserMemory",
+      "description": "Persistent per-user AI memory fact, preference, or recurring instruction stored strictly under the owning user's subcollection.",
+      "type": "object",
+      "properties": {
+        "memoryId": {
+          "type": "string",
+          "description": "Unique memory document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the memory owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "content": {
+          "type": "string",
+          "description": "Concise persistent fact, preference, or instruction learned about the user.",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "category": {
+          "type": "string",
+          "description": "Semantic memory category.",
+          "enum": ["identity", "preference", "fact", "instruction", "context"],
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the memory was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the memory was last updated."
+        }
+      },
+      "required": ["memoryId", "userId", "content", "category", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -475,6 +527,10 @@
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
       "description": "Isolated PII subcollection (document ID 'info') accessible strictly by the owning authenticated user."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/UserMemory" },
+      "description": "Per-user AI Memory subcollection storing important facts, preferences, and instructions accessible strictly by the owning user."
     },
     "/userSettings/{userId}": {
       "schema": { "$ref": "#/entities/UserSettings" },

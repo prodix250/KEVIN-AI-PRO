@@ -183,4 +183,28 @@ export const DIRTY_DOZEN_PAYLOADS: DirtyDozenCase[] = [
     auth: { uid: 'user123', token: { email_verified: true } },
     expectedOutcome: 'PERMISSION_DENIED',
   },
+  {
+    id: 13,
+    name: 'Cross-user AI memory snooping and spoofing',
+    operation: 'list',
+    path: '/users/victimUid/memories',
+    auth: { uid: 'attackerUid', token: { email_verified: true } },
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
+  {
+    id: 14,
+    name: 'Oversized or spoofing AI memory write',
+    operation: 'create',
+    path: '/users/user123/memories/mem1',
+    auth: { uid: 'user123', token: { email_verified: true } },
+    payload: {
+      memoryId: 'mem1',
+      userId: 'victimUid',
+      content: 'A'.repeat(700),
+      category: 'fact',
+      createdAt: 'SERVER_TIMESTAMP',
+      updatedAt: 'SERVER_TIMESTAMP',
+    },
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
 ];

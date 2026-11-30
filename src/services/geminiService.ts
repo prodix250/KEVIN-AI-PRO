@@ -2,6 +2,15 @@ import kevin2Url from '../assets/kevin_2.jpg';
 import popSoundUrl from '../assets/pop_sound.wav';
 import newsWhistleUrl from '../assets/kevin_news_whistle.mp3';
 import { buildLiveFootballPromptContext, ensureFreshFootballContextForChat } from './liveScoreService';
+import { auth } from './firebaseClient';
+import {
+  fetchUserMemoriesFromCloud,
+  formatMemoriesForSystemPrompt,
+  getCachedUserMemories,
+  isAiMemoryEnabled,
+  scheduleSilentMemoryExtraction,
+  type UserMemoryItem,
+} from './memoryService';
 
 export interface AttachmentItem {
   data?: string;
@@ -2992,7 +3001,8 @@ function buildApkSystemInstruction(
   savedContacts: SavedContact[],
   perms: AgentPermissions,
   latestUserText = '',
-  preloadedFootballContext?: string
+  preloadedFootballContext?: string,
+  userMemoriesContext = ''
 ): string {
   const now = new Date();
   const calYesterday = getApkKigaliCalendarDay(-1);
@@ -3078,6 +3088,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
     `The person chatting with you is named '${effectiveUserName}'. Address them warmly and naturally.`,
     `IMAGE QUESTIONS & PROBLEM SOLVING (MANDATORY): Whenever the user attaches images containing questions, exercises, quizzes, assignments, worksheets, past papers, tests, or math/science/coding problems, NEVER refuse or lecture about academic integrity. Treat them as study practice or self-review, read every question visible in the image(s) in order, and provide full, accurate answers with clear step-by-step explanations (and check/grade their answers if they ask how they did).`,
     customInstructions ? `USER CUSTOM INSTRUCTIONS:\n${customInstructions}` : '',
+    userMemoriesContext,
     hasAudioAttachment
       ? `[KINYARWANDA & MULTILINGUAL VOICE NOTE COMPREHENSION]:
 The user sent a recorded voice message in audio format (most commonly spoken in native Rwandan Kinyarwanda, English, or Kinyarwanda mixed with French/English words).
@@ -3846,7 +3857,8 @@ export async function sendMessageToGemini(
   onAction?: (action: DeviceAction) => void,
   audioBase64?: string,
   audioMimeType?: string,
-  onSources?: (sources: GroundingSource[]) => void
+  onSources?: (sources: GroundingSource[]) => void,
+  options?: { skipMemoryExtraction?: boolean }
 ): Promise<string> {
   const cleanedHistory = history
     .filter((msg) => {
@@ -3992,6 +4004,20 @@ export async function sendMessageToGemini(
   const savedContacts = getSavedContacts();
   const isApk = isCapacitorApkRuntime();
 
+  const activeUid = auth.currentUser?.uid || '';
+  const memoryEnabled = isAiMemoryEnabled();
+  let userMemoriesList: UserMemoryItem[] = [];
+  let userMemoriesContext = '';
+  if (activeUid && memoryEnabled) {
+    try {
+      userMemoriesList = await fetchUserMemoriesFromCloud(activeUid);
+    } catch (memErr) {
+      console.warn('Firestore AI memory fetch fallback to cache:', memErr);
+      userMemoriesList = getCachedUserMemories(activeUid);
+    }
+    userMemoriesContext = formatMemoriesForSystemPrompt(userMemoriesList);
+  }
+
   const executeDirectGemini = async (requestContents: any[], includeAudioFlag: boolean) => {
     const latestUserText = Array.isArray(requestContents) && requestContents.length > 0
       ? ((requestContents[requestContents.length - 1] as any)?.parts || [])
@@ -4019,7 +4045,8 @@ export async function sendMessageToGemini(
       savedContacts,
       perms,
       latestUserText,
-      preloadedFootballContext
+      preloadedFootballContext,
+      userMemoriesContext
     );
     const rawDeviceMatch = /(?:hamagar|terefon|oherez|curang|subiriz|budasubij|indirimbo|muzika|umuzik|miziki|ijwi|komeza|subiramo|ongeraho|fungur|fungir|shakish|nshakir|mpamagar|umvir|urutonde|auto[\s_-]*reply)|\b(call|dial|sms|send|whatsapp|youtube|play|song|music|audio\s*mack|audiomack|lark\s*player|larkplayer|lark|playlist|shuffle|repeat|loop|equalizer|eq|bass\s*boost|virtualizer|surround|reverb|loudness|preamp|treble|sleep\s*timer|lyrics|queue|next|previous|prev|volume|mute|unmute|favorite|repost|follow|download|offline|trending|library|ringtone|artists|albums|folders|now\s*playing|kamera|camera|funga|hagarika|pause|stop|resume|subukura|open|instagram|tiktok|spotify|maps|facebook|chrome|settings|subiza|unread)\b/i.test(latestUserText) || /(?:60\s*hz|230\s*hz|910\s*hz|3\.6\s*khz|14\s*khz)/i.test(latestUserText) || (/\bbass\b/i.test(latestUserText) && /(?:ongera|gabanya|shyira|hindur|fungur|funga|zimya|\bboost\b|\bset\b|\d+\s*%)/i.test(latestUserText));
     const isSendHereInChat = /\b(?:send\s+(?:it\s+)?(?:to\s+)?here|ohereza\s+hano)\b/i.test(latestUserText) && !/\b(?:whatsapp|sms|email)\b/i.test(latestUserText);
@@ -4467,6 +4494,7 @@ export async function sendMessageToGemini(
         body: JSON.stringify({
           contents: requestContents,
           userName,
+          userMemories: userMemoriesContext,
           hasAudioAttachment: includeAudioFlag,
           selectedModel: selectedModel || 'Kevin 1.3 Pro',
           customApiKey,
@@ -4661,6 +4689,18 @@ export async function sendMessageToGemini(
     const fallbackReply = "Mbabarira, sinabashije kubona igisubizo kuri iki kibazo ako kanya. Ongera ugerageze!";
     fullResponse = fallbackReply;
     onChunk?.(fallbackReply);
+  }
+
+  if (activeUid && memoryEnabled && !options?.skipMemoryExtraction && fullResponse.trim()) {
+    scheduleSilentMemoryExtraction({
+      uid: activeUid,
+      userMessage: trimmedLatest || (hasAudioAttachment ? '[Voice Note]' : ''),
+      assistantReply: fullResponse,
+      existingMemories: userMemoriesList,
+      extractEndpointUrl: getEndpoint('/api/memory/extract'),
+      customApiKeys,
+      isApk,
+    });
   }
 
   return fullResponse;

@@ -3,7 +3,7 @@ import type { Request, Response } from 'express';
 import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel, type FunctionDeclaration } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type, type FunctionDeclaration } from '@google/genai';
 import { startDailyNewsScheduler, syncDueNewsBriefings } from './serverNewsScheduler';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -2603,6 +2603,7 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         contents,
         userName,
         customInstructions,
+        userMemories,
         hasAudioAttachment,
         selectedModel,
         customApiKey,
@@ -2613,6 +2614,7 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         contents?: unknown[];
         userName?: string;
         customInstructions?: string;
+        userMemories?: string;
         hasAudioAttachment?: boolean;
         selectedModel?: string;
         customApiKey?: string;
@@ -2676,6 +2678,9 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
       const usernameContext = `The person currently chatting with you is named '${safeUserName}'. Always address them politely by their name during the conversation to make it personal and natural.`;
       const customInstructionsContext = typeof customInstructions === 'string' && customInstructions.trim()
         ? `USER CUSTOM INSTRUCTIONS:\n${customInstructions.trim()}\nFollow these instructions in addition to the core Izi AI persona, without ignoring the creator profile, language fluency, real-time context, or other system requirements.`
+        : '';
+      const userMemoriesContext = typeof userMemories === 'string' && userMemories.trim()
+        ? userMemories.trim().slice(0, 8000)
         : '';
       const audioInstruction = hasAudioAttachment
         ? `[KINYARWANDA & MULTILINGUAL VOICE NOTE COMPREHENSION]:
@@ -2880,6 +2885,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
         KEVIN_SYSTEM_INSTRUCTION,
         usernameContext,
         customInstructionsContext,
+        userMemoriesContext,
         audioInstruction,
         contactsContext,
         footballContext,
@@ -3386,6 +3392,324 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
         res.write(JSON.stringify({ type: 'error', error: message }) + '\n');
         res.end();
       }
+    }
+  });
+
+  app.post('/api/memory/extract', async (req: Request, res: Response) => {
+    try {
+      const {
+        userMessage,
+        assistantReply,
+        existingMemories,
+        customApiKey,
+        customApiKeys,
+      } = req.body as {
+        userMessage?: string;
+        assistantReply?: string;
+        existingMemories?: Array<{ id?: string; category?: string; content?: string }>;
+        customApiKey?: string;
+        customApiKeys?: string[];
+      };
+
+      const trimmedMsg = typeof userMessage === 'string' ? userMessage.trim() : '';
+      const trimmedReply = typeof assistantReply === 'string' ? assistantReply.trim() : '';
+      if (!trimmedMsg && !trimmedReply) {
+        res.json({ operations: [] });
+        return;
+      }
+
+      const availableKeys = getServerApiKeys(customApiKeys || customApiKey);
+      if (availableKeys.length === 0) {
+        res.status(500).json({ error: 'No Gemini API key available for memory extraction.' });
+        return;
+      }
+
+      const safeMemories = Array.isArray(existingMemories)
+        ? existingMemories
+            .filter((m) => m && typeof m.content === 'string' && m.content.trim())
+            .slice(0, 60)
+        : [];
+      const existingSummary = safeMemories.length > 0
+        ? safeMemories
+            .map((m) => `{ "id": ${JSON.stringify(String(m.id || ''))}, "category": ${JSON.stringify(String(m.category || 'fact'))}, "content": ${JSON.stringify(String(m.content || ''))} }`)
+            .join('\n')
+        : '(none)';
+
+      const memorySystemPrompt = `You are a silent AI Memory Manager for a personal assistant app (like ChatGPT Memory).
+Analyze the user's latest message (and assistant reply for context) alongside the user's EXISTING MEMORIES.
+
+Return ONLY durable, meaningful, personal facts worth remembering across future conversations:
+- identity: name, profession, studies, age/birthday, location/city/country, family/relationships, languages.
+- preference: favorite football teams, music, food, hobbies, communication style, preferred tools.
+- fact: ongoing projects, goals, skills, schedules, possessions, important life facts.
+- instruction: recurring rules for how AI should reply or help.
+- context: important medium-term situations.
+
+STRICT RULES:
+1. DO NOT save temporary queries, greetings, live score lookups, general knowledge questions, passwords, or OTP codes.
+2. Write each memory concisely in clear Kinyarwanda or English matching the user's language (e.g., "Izina rye ni Kevin.", "Akunda ikipe ya Arsenal.").
+3. Avoid duplicates if an existing memory already states the same fact.
+4. Use "update" with the exact existing "id" when correcting or updating a prior memory; use "delete" with the exact existing "id" when the user asks to forget/remove something.
+5. Return { "operations": [] } if nothing lasting should change.`;
+
+      const promptPayload = [
+        `EXISTING MEMORIES:\n${existingSummary}`,
+        `USER MESSAGE:\n${trimmedMsg.slice(0, 2000)}`,
+        trimmedReply ? `ASSISTANT REPLY (context only):\n${trimmedReply.slice(0, 1200)}` : '',
+      ].filter(Boolean).join('\n\n');
+
+      const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+      for (const modelName of models) {
+        for (const key of availableKeys) {
+          try {
+            const ai = new GoogleGenAI({
+              apiKey: key,
+              httpOptions: {
+                apiVersion: 'v1beta',
+                headers: { 'User-Agent': 'aistudio-build' },
+              },
+            });
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents: promptPayload,
+              config: {
+                systemInstruction: memorySystemPrompt,
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    operations: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          action: { type: Type.STRING },
+                          id: { type: Type.STRING },
+                          category: { type: Type.STRING },
+                          content: { type: Type.STRING },
+                        },
+                      },
+                    },
+                  },
+                },
+                ...(modelName === 'gemini-4-hydrogen'
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : modelName === 'gemini-3.1-flash-lite'
+                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+                    : {}),
+              },
+            });
+            const rawJson = (response.text || '{"operations":[]}').trim();
+            const parsed = JSON.parse(rawJson) as { operations?: unknown[] };
+            res.json({ operations: Array.isArray(parsed?.operations) ? parsed.operations : [] });
+            return;
+          } catch {
+            // rotate key/model silently
+          }
+        }
+      }
+
+      res.json({ operations: [] });
+    } catch (error) {
+      console.warn('Memory extraction error:', error);
+      res.json({ operations: [] });
+    }
+  });
+
+  app.post('/api/memory/summary', async (req: Request, res: Response) => {
+    try {
+      const {
+        memories,
+        userName,
+        customApiKey,
+        customApiKeys,
+      } = req.body as {
+        memories?: Array<{ id?: string; category?: string; content?: string }>;
+        userName?: string;
+        customApiKey?: string;
+        customApiKeys?: string[];
+      };
+
+      const safeMemories = Array.isArray(memories)
+        ? memories.filter((m) => m && typeof m.content === 'string' && m.content.trim()).slice(0, 60)
+        : [];
+      if (safeMemories.length === 0) {
+        res.json({ summary: '' });
+        return;
+      }
+
+      const availableKeys = getServerApiKeys(customApiKeys || customApiKey);
+      if (availableKeys.length === 0) {
+        res.status(500).json({ error: 'No Gemini API key available for memory summary.' });
+        return;
+      }
+
+      const memoryLines = safeMemories
+        .map((m) => `- [${String(m.category || 'fact')}] ${String(m.content || '').trim()}`)
+        .join('\n');
+
+      const summaryPrompt = `You are generating a clean, warm, ChatGPT-style "Memory summary" for user "${typeof userName === 'string' && userName.trim() ? userName.trim() : 'the user'}".
+Organize ALL known facts below into clear, readable sections with concise bullet points (use the primary language used in the memories, e.g., Kinyarwanda if most memories are in Kinyarwanda, or English if in English; use natural headings like "Umwirondoro n'Ubuzima", "Ibyo ukunda", "Amabwiriza n'Ibikorwa", or "About You", "Preferences", "Instructions & Context").
+STRICT RULES:
+- Include ONLY facts present in the memory list below; never invent details.
+- Merge overlapping bullets cleanly into natural statements.
+- Keep it concise, scannable, and well-formatted in clean Markdown.
+
+STORED MEMORIES:
+${memoryLines}`;
+
+      const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+      for (const modelName of models) {
+        for (const key of availableKeys) {
+          try {
+            const ai = new GoogleGenAI({
+              apiKey: key,
+              httpOptions: {
+                apiVersion: 'v1beta',
+                headers: { 'User-Agent': 'aistudio-build' },
+              },
+            });
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents: summaryPrompt,
+              config: {
+                ...(modelName === 'gemini-4-hydrogen'
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : modelName === 'gemini-3.1-flash-lite'
+                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+                    : {}),
+              },
+            });
+            const text = (response.text || '').trim();
+            if (text) {
+              res.json({ summary: text });
+              return;
+            }
+          } catch {
+            // rotate key/model silently
+          }
+        }
+      }
+
+      res.json({ summary: memoryLines });
+    } catch (error) {
+      console.warn('Memory summary error:', error);
+      res.status(500).json({ error: 'Failed to generate memory summary.' });
+    }
+  });
+
+  app.post('/api/memory/ask-or-update', async (req: Request, res: Response) => {
+    try {
+      const {
+        prompt,
+        memories,
+        userName,
+        customApiKey,
+        customApiKeys,
+      } = req.body as {
+        prompt?: string;
+        memories?: Array<{ id?: string; category?: string; content?: string }>;
+        userName?: string;
+        customApiKey?: string;
+        customApiKeys?: string[];
+      };
+
+      const cleanPrompt = typeof prompt === 'string' ? prompt.trim() : '';
+      if (!cleanPrompt) {
+        res.status(400).json({ error: 'Empty prompt.' });
+        return;
+      }
+
+      const availableKeys = getServerApiKeys(customApiKeys || customApiKey);
+      if (availableKeys.length === 0) {
+        res.status(500).json({ error: 'No Gemini API key available.' });
+        return;
+      }
+
+      const safeMemories = Array.isArray(memories)
+        ? memories.filter((m) => m && typeof m.content === 'string' && m.content.trim()).slice(0, 60)
+        : [];
+      const existingSummary = safeMemories.length > 0
+        ? safeMemories
+            .map((m) => `{ "id": ${JSON.stringify(String(m.id || ''))}, "category": ${JSON.stringify(String(m.category || 'fact'))}, "content": ${JSON.stringify(String(m.content || ''))} }`)
+            .join('\n')
+        : '(none)';
+
+      const askOrUpdateSystemPrompt = `You are the AI Memory Assistant inside the "Memory summary" panel for user "${typeof userName === 'string' && userName.trim() ? userName.trim() : 'the user'}".
+The user can either ASK a question about what you remember about them OR ask you to ADD, UPDATE, or DELETE/FORGET memories.
+
+Analyze the user's request alongside EXISTING MEMORIES and return valid JSON:
+{
+  "reply": "Warm, concise answer or confirmation in the EXACT language of the user's request (Kinyarwanda or English).",
+  "operations": [
+    { "action": "add" | "update" | "delete", "id": "existing_id_for_update_or_delete", "category": "identity" | "preference" | "fact" | "instruction" | "context", "content": "concise fact" }
+  ]
+}
+
+RULES:
+- If the user is only asking a question (e.g. "What is my favorite team?", "Uzi iki kuri njye?"), return "operations": [] and answer accurately using EXISTING MEMORIES.
+- If the user tells you new information, corrects an existing fact, or asks you to forget something, include the exact "add", "update" (with existing "id"), or "delete" (with existing "id") operations and confirm clearly in "reply".`;
+
+      const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+      for (const modelName of models) {
+        for (const key of availableKeys) {
+          try {
+            const ai = new GoogleGenAI({
+              apiKey: key,
+              httpOptions: {
+                apiVersion: 'v1beta',
+                headers: { 'User-Agent': 'aistudio-build' },
+              },
+            });
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents: `EXISTING MEMORIES:\n${existingSummary}\n\nUSER INPUT:\n${cleanPrompt.slice(0, 2000)}`,
+              config: {
+                systemInstruction: askOrUpdateSystemPrompt,
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    reply: { type: Type.STRING },
+                    operations: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          action: { type: Type.STRING },
+                          id: { type: Type.STRING },
+                          category: { type: Type.STRING },
+                          content: { type: Type.STRING },
+                        },
+                      },
+                    },
+                  },
+                },
+                ...(modelName === 'gemini-4-hydrogen'
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : modelName === 'gemini-3.1-flash-lite'
+                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+                    : {}),
+              },
+            });
+            const parsed = JSON.parse((response.text || '{}').trim()) as { reply?: string; operations?: unknown[] };
+            res.json({
+              reply: typeof parsed?.reply === 'string' && parsed.reply.trim()
+                ? parsed.reply.trim()
+                : 'Byakozwe neza.',
+              operations: Array.isArray(parsed?.operations) ? parsed.operations : [],
+            });
+            return;
+          } catch {
+            // rotate key/model
+          }
+        }
+      }
+
+      res.status(500).json({ error: 'Ntibishobotse gusubiza cyangwa kuvugurura memory muri aka kanya.' });
+    } catch (error) {
+      console.warn('Memory ask-or-update error:', error);
+      res.status(500).json({ error: 'Ntibishobotse gusubiza cyangwa kuvugurura memory.' });
     }
   });
 

@@ -823,7 +823,18 @@ export const draftEmailReplyWithIziAI = async (
     `Icyo umukoresha asaba ko ubandikira mu gisubizo: ${instructionText}`,
   ].join('\n');
 
-  const draft = await sendMessageToGemini([], prompt, undefined, null, selectedModel);
+  const draft = await sendMessageToGemini(
+    [],
+    prompt,
+    undefined,
+    null,
+    selectedModel,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { skipMemoryExtraction: true }
+  );
   return draft
     .replace(/^```[\w]*\n?/i, '')
     .replace(/\n?```$/i, '')

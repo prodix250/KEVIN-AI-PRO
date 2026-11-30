@@ -4,11 +4,11 @@
  */
 
 import { useState, useEffect, useRef } from 'react';
-import { Send, Mic, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, Pin } from 'lucide-react';
+import { Send, Mic, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { App as CapApp } from '@capacitor/app';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
-import { sendMessageToGemini, generateImagePrompt, generateAIImage, isImageGenerationRequest, cleanImagePrompt, cleanBase64, compressImageToAttachment, readNativeCompressedImage, playWhatsAppSound, AttachmentItem, DeviceAction, getUserCustomApiKey, setUserCustomApiKey, getGeminiKeysPool, setGeminiKeysPool, clearAllGeminiApiKeys, consumeLegacyLocalStorageApiKeys, purgeLegacyLocalStorageApiKeys, GeminiKeysPool, getGeminiApiKeysArray, isCapacitorApkRuntime, isKevinPhotoRequest, getKevinPhotoUrl, runDeviceAction, executeDeviceAction, loadChatHistory, saveChatHistory, getAgentPermissions, saveAgentPermissions, getWhatsAppAutoReplyState, formatRemainingPauseDuration, getNativeAgentStatus, getAgentOutbox, appendAgentOutbox, clearAgentOutbox, transcribeAudioWithSTT, generateWhatsAppAutoReply, getSavedContacts, saveContact, deleteSavedContact, importContactsFromVcfText, importContactsFromDevice, sanitizePhoneNumber, formatWhatsAppPhoneNumber, isLikelyPhoneNumber, AgentPermissions, NativeAgentStatus, AgentOutboxItem, SavedContact, GroundingSource, playSongInLarkPlayer, executeLarkPlayerCommand, executeAudiomackCommand, getDeviceSongs, DeviceSong } from './services/geminiService';
+import { sendMessageToGemini, generateImagePrompt, generateAIImage, isImageGenerationRequest, cleanImagePrompt, cleanBase64, compressImageToAttachment, readNativeCompressedImage, playWhatsAppSound, AttachmentItem, DeviceAction, getUserCustomApiKey, setUserCustomApiKey, getGeminiKeysPool, setGeminiKeysPool, clearAllGeminiApiKeys, consumeLegacyLocalStorageApiKeys, purgeLegacyLocalStorageApiKeys, GeminiKeysPool, getGeminiApiKeysArray, isCapacitorApkRuntime, isKevinPhotoRequest, getKevinPhotoUrl, runDeviceAction, executeDeviceAction, loadChatHistory, saveChatHistory, getAgentPermissions, saveAgentPermissions, getWhatsAppAutoReplyState, formatRemainingPauseDuration, getNativeAgentStatus, getAgentOutbox, appendAgentOutbox, clearAgentOutbox, transcribeAudioWithSTT, generateWhatsAppAutoReply, getSavedContacts, saveContact, deleteSavedContact, importContactsFromVcfText, importContactsFromDevice, sanitizePhoneNumber, formatWhatsAppPhoneNumber, isLikelyPhoneNumber, AgentPermissions, NativeAgentStatus, AgentOutboxItem, SavedContact, GroundingSource, playSongInLarkPlayer, executeLarkPlayerCommand, executeAudiomackCommand, getDeviceSongs, DeviceSong, resolveApiEndpoint } from './services/geminiService';
 import { generatePdfBlobUrl, generateDocxBlobUrl, extractTextFromFile, generateDocument } from './services/documentService';
 import MarkdownRenderer from './components/MarkdownRenderer';
 import AssistantOverlay from './components/AssistantOverlay';
@@ -55,6 +55,47 @@ function SoccerPlayerShootingIcon({
     </svg>
   );
 }
+
+function MemoryBookFlipLoader({ label = 'Generating' }: { label?: string }) {
+  return (
+    <div className="flex flex-col items-center justify-center py-10 select-none">
+      <div className="relative w-14 h-11 mb-3 [perspective:400px] text-gray-500 dark:text-[#8696a0]">
+        {/* Book cover / outer shell */}
+        <div className="absolute inset-x-0 bottom-0 top-1 rounded-md border-2 border-current flex overflow-hidden opacity-85">
+          <div className="w-1/2 h-full border-r border-current/70 bg-gray-100/40 dark:bg-white/[0.03]" />
+          <div className="w-1/2 h-full bg-gray-100/40 dark:bg-white/[0.03]" />
+        </div>
+        {/* Center spine */}
+        <div className="absolute left-1/2 top-1 bottom-0 w-0.5 -translate-x-1/2 bg-current opacity-85 z-20" />
+        {/* Animated flipping pages */}
+        {[0, 0.35, 0.7].map((delay, idx) => (
+          <motion.div
+            key={idx}
+            className="absolute right-[3px] top-[5px] bottom-[3px] w-[calc(50%-4px)] origin-left rounded-r-[3px] border border-current/70 bg-white/90 dark:bg-[#202c33]/95 z-10"
+            animate={{
+              rotateY: [0, -175, -175, 0],
+              opacity: [0.95, 0.85, 0, 0],
+            }}
+            transition={{
+              duration: 1.5,
+              delay,
+              repeat: Infinity,
+              ease: 'easeInOut',
+              times: [0, 0.55, 0.72, 1],
+            }}
+          />
+        ))}
+      </div>
+      <motion.span
+        className="text-sm font-medium tracking-wide text-gray-500 dark:text-[#8696a0]"
+        animate={{ opacity: [0.45, 1, 0.45] }}
+        transition={{ duration: 1.5, repeat: Infinity, ease: 'easeInOut' }}
+      >
+        {label}
+      </motion.span>
+    </div>
+  );
+}
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   AuthAccountMethod,
@@ -94,6 +135,17 @@ import {
   startFootballNotificationWatcher,
 } from './services/footballNotificationService';
 import { clearStoredWhatsAppChats } from './services/whatsappService';
+import {
+  AI_MEMORY_ENABLED_STORAGE_KEY,
+  askOrUpdateUserMemories,
+  clearMemoryServiceCache,
+  deleteUserMemoryInCloud,
+  fetchUserMemoriesFromCloud,
+  generateMemorySummary,
+  isAiMemoryEnabled,
+  setAiMemoryEnabledLocal,
+  type UserMemoryItem,
+} from './services/memoryService';
 import loginBgImg from './assets/login_bg.png';
 
 const THEME_LIGHT_DEFAULT_MIGRATION_KEY = 'kevin_ai_theme_light_default_migrated';
@@ -1029,6 +1081,157 @@ export default function App() {
     }
     closeModalStep('newsInstructions');
   };
+
+  const [aiMemoryEnabled, setAiMemoryEnabled] = useState<boolean>(() => isAiMemoryEnabled());
+  const [showAiMemoryModal, setShowAiMemoryModal] = useState<boolean>(false);
+  const [savedMemoriesList, setSavedMemoriesList] = useState<UserMemoryItem[]>([]);
+  const [isLoadingMemories, setIsLoadingMemories] = useState<boolean>(false);
+  const [memorySummaryText, setMemorySummaryText] = useState<string>('');
+  const [isGeneratingMemorySummary, setIsGeneratingMemorySummary] = useState<boolean>(false);
+  const [memoryActiveTab, setMemoryActiveTab] = useState<'summary' | 'items'>('summary');
+  const [memoryAskInput, setMemoryAskInput] = useState<string>('');
+  const [isSubmittingMemoryAsk, setIsSubmittingMemoryAsk] = useState<boolean>(false);
+  const [memoryAskReply, setMemoryAskReply] = useState<string>('');
+
+  const refreshMemorySummaryForItems = async (items: UserMemoryItem[]) => {
+    if (!aiMemoryEnabledRef.current || items.length === 0) {
+      setMemorySummaryText('');
+      return;
+    }
+    setIsGeneratingMemorySummary(true);
+    try {
+      const summary = await generateMemorySummary({
+        memories: items,
+        userName: userNameRef.current,
+        summaryEndpointUrl: resolveApiEndpoint('/api/memory/summary'),
+        customApiKeys: getGeminiApiKeysArray(),
+        isApk: isCapacitorApkRuntime(),
+      });
+      setMemorySummaryText(summary);
+    } catch (err) {
+      console.warn('Memory summary generation warning:', err);
+    } finally {
+      setIsGeneratingMemorySummary(false);
+    }
+  };
+
+  const loadUserMemoriesForModal = async (forceRefreshSummary = true) => {
+    const targetUid = auth.currentUser?.uid || authUid;
+    if (!targetUid) {
+      setSavedMemoriesList([]);
+      setMemorySummaryText('');
+      return;
+    }
+    setIsLoadingMemories(true);
+    if (forceRefreshSummary && aiMemoryEnabledRef.current) {
+      setIsGeneratingMemorySummary(true);
+    }
+    try {
+      const items = await fetchUserMemoriesFromCloud(targetUid);
+      setSavedMemoriesList(items);
+      if (forceRefreshSummary && aiMemoryEnabledRef.current) {
+        if (items.length > 0) {
+          const summary = await generateMemorySummary({
+            memories: items,
+            userName: userNameRef.current,
+            summaryEndpointUrl: resolveApiEndpoint('/api/memory/summary'),
+            customApiKeys: getGeminiApiKeysArray(),
+            isApk: isCapacitorApkRuntime(),
+          });
+          setMemorySummaryText(summary);
+        } else {
+          setMemorySummaryText('');
+        }
+      }
+    } catch (err) {
+      console.warn('Unable to load user memories:', err);
+    } finally {
+      setIsLoadingMemories(false);
+      setIsGeneratingMemorySummary(false);
+    }
+  };
+
+  const handleToggleAiMemory = (nextEnabled: boolean) => {
+    setAiMemoryEnabledLocal(nextEnabled);
+    aiMemoryEnabledRef.current = nextEnabled;
+    setAiMemoryEnabled(nextEnabled);
+    void flushCurrentSettingsToCloud({ aiMemoryEnabled: nextEnabled }).catch((err) => {
+      console.warn('Cloud AI Memory toggle sync warning:', err);
+    });
+    if (nextEnabled) {
+      showToastMessage("🧠 AI Memory yafunguwe! Izi AI izajya yibuka amakuru yawe y'ingenzi.");
+      void loadUserMemoriesForModal(true);
+    } else {
+      setMemoryAskReply('');
+      showToastMessage("🧠 AI Memory yafunzwe.");
+    }
+  };
+
+  const handleMemoryAskOrUpdate = async () => {
+    const prompt = memoryAskInput.trim();
+    const targetUid = auth.currentUser?.uid || authUid;
+    if (!prompt || !targetUid || isSubmittingMemoryAsk || !aiMemoryEnabled) return;
+
+    setMemoryAskInput('');
+    setIsSubmittingMemoryAsk(true);
+    try {
+      const result = await askOrUpdateUserMemories({
+        uid: targetUid,
+        prompt,
+        existingMemories: savedMemoriesList,
+        userName: userNameRef.current,
+        endpointUrl: resolveApiEndpoint('/api/memory/ask-or-update'),
+        customApiKeys: getGeminiApiKeysArray(),
+        isApk: isCapacitorApkRuntime(),
+      });
+      setMemoryAskReply(result.reply);
+      setSavedMemoriesList(result.updatedMemories);
+      if (result.didMutate) {
+        await refreshMemorySummaryForItems(result.updatedMemories);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Habaye ikibazo muri Memory assistant.';
+      showToastMessage(`⚠️ ${msg}`);
+    } finally {
+      setIsSubmittingMemoryAsk(false);
+    }
+  };
+
+  const handleDeleteSingleMemory = async (memoryId: string) => {
+    const targetUid = auth.currentUser?.uid || authUid;
+    if (!targetUid) return;
+    try {
+      await deleteUserMemoryInCloud(targetUid, memoryId);
+      const nextList = savedMemoriesList.filter((m) => m.memoryId !== memoryId);
+      setSavedMemoriesList(nextList);
+      showToastMessage("🗑️ Memory yasibwe.");
+      if (nextList.length === 0) {
+        setMemorySummaryText('');
+      } else if (memoryActiveTab === 'summary') {
+        void refreshMemorySummaryForItems(nextList);
+      }
+    } catch (err) {
+      console.warn('Delete memory error:', err);
+      showToastMessage("⚠️ Gusiba memory byanze. Ongera ugerageze.");
+    }
+  };
+
+  const handleClearAllMemories = async () => {
+    const targetUid = auth.currentUser?.uid || authUid;
+    if (!targetUid || savedMemoriesList.length === 0) return;
+    const toDelete = [...savedMemoriesList];
+    try {
+      await Promise.allSettled(toDelete.map((m) => deleteUserMemoryInCloud(targetUid, m.memoryId)));
+      clearMemoryServiceCache(targetUid);
+      setSavedMemoriesList([]);
+      setMemorySummaryText('');
+      setMemoryAskReply('');
+      showToastMessage("🗑️ Memories zose zasibwe.");
+    } catch (err) {
+      console.warn('Clear all memories error:', err);
+      showToastMessage("⚠️ Gusiba memories zose byanze.");
+    }
+  };
   const [attachedImage, setAttachedImage] = useState<AttachmentItem | null>(null);
   const [attachedImages, setAttachedImages] = useState<AttachmentItem[]>([]);
   const emojiPickerRef = useRef<HTMLDivElement>(null);
@@ -1308,6 +1511,7 @@ export default function App() {
     | 'settings'
     | 'customInstructions'
     | 'newsInstructions'
+    | 'aiMemory'
     | 'apiKey'
     | 'agent'
     | 'email'
@@ -1326,6 +1530,7 @@ export default function App() {
       case 'settings': setShowSettingsModal(open); break;
       case 'customInstructions': setShowCustomInstructionsModal(open); break;
       case 'newsInstructions': setShowNewsInstructionsModal(open); break;
+      case 'aiMemory': setShowAiMemoryModal(open); break;
       case 'apiKey':
         setShowApiKeyModal(open);
         setApiKeyPasteFeedback(null);
@@ -2148,6 +2353,7 @@ export default function App() {
     if (showApiKeyModal) { closeModalStep('apiKey'); return; }
     if (showCustomInstructionsModal) { closeModalStep('customInstructions'); return; }
     if (showNewsInstructionsModal) { closeModalStep('newsInstructions'); return; }
+    if (showAiMemoryModal) { closeModalStep('aiMemory'); return; }
     if (showSettingsModal) { closeModalStep('settings'); return; }
     if (showAbout) { closeModalStep('about'); return; }
     if (showHelpModal) { closeModalStep('help'); return; }
@@ -2344,12 +2550,15 @@ export default function App() {
   selectedModelRef.current = selectedModel;
   const agentPermissionsRef = useRef(agentPermissions);
   agentPermissionsRef.current = agentPermissions;
+  const aiMemoryEnabledRef = useRef(aiMemoryEnabled);
+  aiMemoryEnabledRef.current = aiMemoryEnabled;
 
   const flushCurrentSettingsToCloud = async (
     overrides?: Partial<{
       theme: 'light' | 'dark';
       permissions: AgentPermissions;
       favorites: FavoritesState;
+      aiMemoryEnabled: boolean;
     }>
   ): Promise<void> => {
     const targetUid = auth.currentUser?.uid || authUid;
@@ -2369,6 +2578,7 @@ export default function App() {
       selectedModel: selectedModelRef.current,
       permissions: overrides?.permissions ?? agentPermissionsRef.current,
       favorites: overrides?.favorites ?? getFavorites(),
+      aiMemoryEnabled: overrides?.aiMemoryEnabled ?? aiMemoryEnabledRef.current,
     });
   };
 
@@ -2384,6 +2594,7 @@ export default function App() {
     localStorage.removeItem('kevin_ai_selected_model');
     localStorage.removeItem('kevin_ai_agent_permissions');
     localStorage.removeItem('izi_ai_football_favorites_v2');
+    localStorage.removeItem(AI_MEMORY_ENABLED_STORAGE_KEY);
 
     activeApiKeysUidRef.current = null;
     apiKeysHydratedUidRef.current = null;
@@ -2406,6 +2617,13 @@ export default function App() {
     newsCustomInstructionsRef.current = '';
     setNewsCustomInstructions('');
     setTempNewsCustomInstructions('');
+
+    aiMemoryEnabledRef.current = false;
+    setAiMemoryEnabled(false);
+    setSavedMemoriesList([]);
+    setMemorySummaryText('');
+    setMemoryAskReply('');
+    setMemoryAskInput('');
 
     selectedModelRef.current = 'Kevin pro';
     setSelectedModel('Kevin pro');
@@ -2524,6 +2742,11 @@ export default function App() {
                 },
                 { silent: true }
               );
+
+              const restoredMemoryEnabled = cloudSettings.aiMemoryEnabled === true;
+              aiMemoryEnabledRef.current = restoredMemoryEnabled;
+              setAiMemoryEnabled(restoredMemoryEnabled);
+              setAiMemoryEnabledLocal(restoredMemoryEnabled);
             } finally {
               settingsHydratedUidRef.current = uid;
               window.setTimeout(() => {
@@ -2560,6 +2783,10 @@ export default function App() {
                 setSelectedModel('Kevin pro');
                 localStorage.setItem('kevin_ai_selected_model', 'Kevin pro');
 
+                aiMemoryEnabledRef.current = false;
+                setAiMemoryEnabled(false);
+                setAiMemoryEnabledLocal(false);
+
                 const defaultPerms: AgentPermissions = { ...DEFAULT_RESET_AGENT_PERMISSIONS };
                 agentPermissionsRef.current = defaultPerms;
                 setAgentPermissions(defaultPerms);
@@ -2575,6 +2802,7 @@ export default function App() {
                   selectedModel: 'Kevin pro',
                   permissions: defaultPerms,
                   favorites: { matches: [], teams: [], leagues: [] },
+                  aiMemoryEnabled: false,
                 }).catch((err) => {
                   console.warn('Initial switched cloud settings save warning:', err);
                 });
@@ -2592,6 +2820,7 @@ export default function App() {
                 selectedModel: selectedModelRef.current,
                 permissions: agentPermissionsRef.current,
                 favorites: getFavorites(),
+                aiMemoryEnabled: aiMemoryEnabledRef.current,
               }).catch((err) => {
                 console.warn('Initial cloud settings save warning:', err);
               });
@@ -2772,6 +3001,7 @@ export default function App() {
           selectedModel: selectedModelRef.current,
           permissions: agentPermissionsRef.current,
           favorites: getFavorites(),
+          aiMemoryEnabled: aiMemoryEnabledRef.current,
         }).catch(() => undefined);
       }
     };
@@ -2806,6 +3036,7 @@ export default function App() {
         selectedModel,
         permissions: agentPermissions,
         favorites: getFavorites(),
+        aiMemoryEnabled,
       }).catch((err) => {
         console.warn('Cloud settings sync warning:', err);
       });
@@ -2819,6 +3050,7 @@ export default function App() {
     theme,
     selectedModel,
     agentPermissions,
+    aiMemoryEnabled,
   ]);
 
   // Sync live football favorites to Firestore when user favorites teams/matches
@@ -2840,6 +3072,7 @@ export default function App() {
         selectedModel: selectedModelRef.current,
         permissions: agentPermissionsRef.current,
         favorites: detail,
+        aiMemoryEnabled: aiMemoryEnabledRef.current,
       }).catch((err) => {
         console.warn('Cloud favorites sync warning:', err);
       });
@@ -6181,6 +6414,230 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {/* AI Memory & Memory Summary Modal */}
+      <AnimatePresence>
+        {showAiMemoryModal && (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => closeModalStep('aiMemory')}>
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white dark:bg-[#212121] border border-gray-200 dark:border-[#313d45] shadow-2xl rounded-2xl p-5 sm:p-6 w-full max-w-lg max-h-[86vh] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Header matching Memory summary design */}
+              <div className="flex items-center justify-between mb-3 shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center">
+                    <Brain size={18} />
+                  </div>
+                  <h3 className="font-semibold text-base text-gray-900 dark:text-white">
+                    Memory summary
+                  </h3>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {aiMemoryEnabled && savedMemoriesList.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void loadUserMemoriesForModal(true)}
+                      disabled={isGeneratingMemorySummary || isLoadingMemories}
+                      className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-40"
+                      title="Refresh summary"
+                    >
+                      <RotateCcw size={15} className={isGeneratingMemorySummary ? 'animate-spin' : ''} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => closeModalStep('aiMemory')}
+                    className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Opt-in Enable AI Memory Switch */}
+              <div className="p-3 rounded-2xl bg-gray-50 dark:bg-[#2a2a2a] border border-gray-200 dark:border-white/10 flex items-center justify-between gap-3 mb-3 shrink-0">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-gray-900 dark:text-white">
+                    Enable AI Memory (Fungura Memory)
+                  </div>
+                  <p className="text-[11px] text-gray-500 dark:text-[#9ca3af] mt-0.5 leading-snug">
+                    Iyo ifunguye, Izi AI ibika kandi ikibuka amakuru yawe muri buri kiganiro.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={aiMemoryEnabled}
+                  aria-label="Enable AI Memory"
+                  onClick={() => handleToggleAiMemory(!aiMemoryEnabled)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                    aiMemoryEnabled ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#444]'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                      aiMemoryEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Tabs: Summary vs Saved Items */}
+              {aiMemoryEnabled && (
+                <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
+                  <div className="inline-flex rounded-xl bg-gray-100 dark:bg-[#2a2a2a] p-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMemoryActiveTab('summary');
+                        if (!memorySummaryText && savedMemoriesList.length > 0 && !isGeneratingMemorySummary) {
+                          void refreshMemorySummaryForItems(savedMemoriesList);
+                        }
+                      }}
+                      className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        memoryActiveTab === 'summary'
+                          ? 'bg-white dark:bg-[#3a3a3a] text-gray-900 dark:text-white shadow-xs'
+                          : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
+                      }`}
+                    >
+                      Summary
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMemoryActiveTab('items')}
+                      className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        memoryActiveTab === 'items'
+                          ? 'bg-white dark:bg-[#3a3a3a] text-gray-900 dark:text-white shadow-xs'
+                          : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
+                      }`}
+                    >
+                      Saved ({savedMemoriesList.length})
+                    </button>
+                  </div>
+                  {savedMemoriesList.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleClearAllMemories()}
+                      className="text-[11px] font-semibold text-red-500 hover:text-red-600 transition-colors cursor-pointer"
+                    >
+                      Siba zose
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Content area */}
+              <div className="flex-1 overflow-y-auto pr-1 min-h-[180px]">
+                {!aiMemoryEnabled ? (
+                  <div className="p-5 rounded-2xl bg-gray-50 dark:bg-[#2a2a2a] border border-dashed border-gray-200 dark:border-white/10 text-center text-xs text-gray-500 dark:text-[#9ca3af]">
+                    AI Memory irafunze. Fungura switch iri hejuru kugira ngo Izi AI itangire kwibuka amakuru yawe no gukora Memory summary.
+                  </div>
+                ) : memoryActiveTab === 'summary' ? (
+                  isLoadingMemories || isGeneratingMemorySummary ? (
+                    <MemoryBookFlipLoader label="Generating" />
+                  ) : savedMemoriesList.length === 0 ? (
+                    <div className="space-y-3">
+                      {memoryAskReply && (
+                        <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-gray-800 dark:text-[#e9edef] leading-relaxed">
+                          {memoryAskReply}
+                        </div>
+                      )}
+                      <div className="p-5 rounded-2xl bg-gray-50 dark:bg-[#2a2a2a] border border-dashed border-gray-200 dark:border-white/10 text-center text-xs text-gray-500 dark:text-[#9ca3af]">
+                        Nta makuru aragerwamo muri memory yawe. Andika hasi kuri &ldquo;Ask or update&rdquo; cyangwa uganire na Izi AI!
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {memoryAskReply && (
+                        <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-gray-800 dark:text-[#e9edef] leading-relaxed">
+                          {memoryAskReply}
+                        </div>
+                      )}
+                      <div className="p-4 rounded-2xl bg-gray-50 dark:bg-[#2a2a2a] border border-gray-200 dark:border-white/10 text-sm text-gray-800 dark:text-[#e9edef] leading-relaxed">
+                        <MarkdownRenderer content={memorySummaryText} />
+                      </div>
+                    </div>
+                  )
+                ) : isLoadingMemories ? (
+                  <MemoryBookFlipLoader label="Generating" />
+                ) : savedMemoriesList.length === 0 ? (
+                  <div className="p-5 rounded-2xl bg-gray-50 dark:bg-[#2a2a2a] border border-dashed border-gray-200 dark:border-white/10 text-center text-xs text-gray-500 dark:text-[#9ca3af]">
+                    Nta makuru aragerwamo muri memory yawe.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {savedMemoriesList.map((mem) => (
+                      <div
+                        key={mem.memoryId}
+                        className="p-3 rounded-xl bg-gray-50 dark:bg-[#2a2a2a] border border-gray-200 dark:border-white/10 flex items-start justify-between gap-2.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <span className="inline-block text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 mb-1">
+                            {mem.category}
+                          </span>
+                          <p className="text-xs text-gray-800 dark:text-[#e9edef] leading-relaxed break-words">
+                            {mem.content}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteSingleMemory(mem.memoryId)}
+                          className="p-1.5 text-gray-400 hover:text-red-500 rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors cursor-pointer shrink-0"
+                          title="Siba iyi memory"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Bottom "Ask or update" pill bar matching screenshot 2 */}
+              {aiMemoryEnabled && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleMemoryAskOrUpdate();
+                  }}
+                  className="mt-3 pt-2 shrink-0"
+                >
+                  <div className="flex items-center gap-2 rounded-full bg-gray-100 dark:bg-[#2a2a2a] border border-gray-200 dark:border-white/10 pl-4 pr-1.5 py-1.5 focus-within:border-[#00a884] transition-colors">
+                    <input
+                      type="text"
+                      value={memoryAskInput}
+                      onChange={(e) => setMemoryAskInput(e.target.value)}
+                      placeholder="Ask or update"
+                      disabled={isSubmittingMemoryAsk}
+                      className="flex-1 bg-transparent text-sm text-gray-900 dark:text-[#e9edef] placeholder:text-gray-400 dark:placeholder:text-[#8e8e8e] focus:outline-none disabled:opacity-60"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!memoryAskInput.trim() || isSubmittingMemoryAsk}
+                      aria-label="Send memory query or update"
+                      className={`w-8 h-8 rounded-full flex items-center justify-center transition-all shrink-0 ${
+                        memoryAskInput.trim() && !isSubmittingMemoryAsk
+                          ? 'bg-gray-900 dark:bg-[#e5e5e5] text-white dark:text-[#171717] hover:opacity-90 cursor-pointer'
+                          : 'bg-gray-300 dark:bg-[#525252] text-gray-500 dark:text-[#1f1f1f] cursor-not-allowed'
+                      }`}
+                    >
+                      {isSubmittingMemoryAsk ? (
+                        <Loader2 size={15} className="animate-spin" />
+                      ) : (
+                        <ArrowUp size={16} strokeWidth={2.4} />
+                      )}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       {/* Settings Hub Modal */}
       <AnimatePresence>
         {showSettingsModal && (
@@ -6274,6 +6731,47 @@ export default function App() {
                   <span className="text-[11px] font-medium text-gray-400 dark:text-gray-500 truncate max-w-[120px]">
                     {newsCustomInstructions ? 'Birakora (Active)' : 'Ntayo'}
                   </span>
+                </div>
+
+                <div
+                  onClick={() => {
+                    navigateModalStep('settings', 'aiMemory');
+                    void loadUserMemoriesForModal();
+                  }}
+                  className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#111b21] cursor-pointer transition-colors"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Brain size={16} className="text-emerald-500" />
+                    <span>AI Memory</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                      aiMemoryEnabled
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-gray-200 dark:bg-[#2a3942] text-gray-500 dark:text-gray-400'
+                    }`}>
+                      {aiMemoryEnabled ? 'ON' : 'OFF'}
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={aiMemoryEnabled}
+                      aria-label="Enable AI Memory"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleToggleAiMemory(!aiMemoryEnabled);
+                      }}
+                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                        aiMemoryEnabled ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                          aiMemoryEnabled ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
                 </div>
 
                 <div

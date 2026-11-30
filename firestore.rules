@@ -143,6 +143,8 @@ service cloud.firestore {
                'whatsappReplyStyle',
                'favoriteMatches',
                'favoriteTeams',
+               'favoriteLeagues',
+               'aiMemoryEnabled',
                'createdAt',
                'updatedAt'
              ]) &&
@@ -176,6 +178,8 @@ service cloud.firestore {
              data.favoriteTeams is list &&
              data.favoriteTeams.size() <= 100 &&
              (data.favoriteTeams.size() == 0 || (data.favoriteTeams[0] is string && data.favoriteTeams[0].size() <= 128)) &&
+             (!('favoriteLeagues' in data) || (data.favoriteLeagues is list && data.favoriteLeagues.size() <= 100 && (data.favoriteLeagues.size() == 0 || (data.favoriteLeagues[0] is string && data.favoriteLeagues[0].size() <= 128)))) &&
+             (!('aiMemoryEnabled' in data) || data.aiMemoryEnabled is bool) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -287,6 +291,26 @@ service cloud.firestore {
              data.updatedAt is timestamp;
     }
 
+    function isValidUserMemory(data, userId, memoryId) {
+      return data.keys().hasAll(['memoryId', 'userId', 'content', 'category', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['memoryId', 'userId', 'content', 'category', 'createdAt', 'updatedAt']) &&
+             data.memoryId is string &&
+             isValidId(data.memoryId) &&
+             data.memoryId == memoryId &&
+             data.userId is string &&
+             isValidId(data.userId) &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.content is string &&
+             data.content.size() >= 1 &&
+             data.content.size() <= 600 &&
+             data.category is string &&
+             data.category.size() <= 32 &&
+             data.category in ['identity', 'preference', 'fact', 'instruction', 'context'] &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
     // --- Collection: /users/{userId} (Public-safe account profile) ---
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
@@ -342,6 +366,38 @@ service cloud.firestore {
 
         allow delete: if false;
       }
+
+      // --- Subcollection: /users/{userId}/memories/{memoryId} (Per-User AI Memory) ---
+      match /memories/{memoryId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(memoryId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow list: if isSignedIn() && isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          isOwner(userId) &&
+          isValidUserMemory(incoming(), userId, memoryId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          isOwner(userId) &&
+          isValidUserMemory(incoming(), userId, memoryId) &&
+          existing().userId == request.auth.uid &&
+          incoming().memoryId == existing().memoryId &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['content', 'category', 'updatedAt']);
+
+        allow delete: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          isOwner(userId) &&
+          existing().userId == request.auth.uid;
+      }
     }
 
     // --- Collection: /usernames/{usernameKey} (Unique Username Index) ---
@@ -392,6 +448,8 @@ service cloud.firestore {
           'whatsappReplyStyle',
           'favoriteMatches',
           'favoriteTeams',
+          'favoriteLeagues',
+          'aiMemoryEnabled',
           'updatedAt'
         ]);
 

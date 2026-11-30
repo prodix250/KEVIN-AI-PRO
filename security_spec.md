@@ -9,6 +9,7 @@
 6. **Provider Verification Integrity**: Claiming `method == 'google'` requires `request.auth.token.email_verified == true`.
 7. **Cloud Chat & Message Isolation**: Every `/chats/{chatId}` and `/chats/{chatId}/messages/{messageId}` record MUST carry `userId == request.auth.uid`. Collection `list` rules explicitly enforce `resource.data.userId == request.auth.uid` (no client trust), and message creation/updates verify parent chat ownership via `getAfter` / `get`.
 8. **User Settings Isolation & Schema Bounds**: `/userSettings/{userId}` allows `get`, `create`, and `update` strictly when `request.auth.uid == userId`, with `allow list: if false` and bounded arrays/strings on all preference fields.
+9. **AI Memory Isolation & Immutability**: `/users/{userId}/memories/{memoryId}` allows `get`, `list`, `create`, `update`, and `delete` strictly when `request.auth.uid == userId` (`data.userId == request.auth.uid`), with `memoryId`, `userId`, and `createdAt` immutable, bounded `content` (<= 600 chars), and strict `category` enum validation.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Must All Return PERMISSION_DENIED)
 1. **Unauthenticated Profile Read (`GET /users/user123`)**: `auth: null` -> Denied.
