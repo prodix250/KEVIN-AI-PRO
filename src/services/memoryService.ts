@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -10,7 +11,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebaseClient';
+import { auth, db, handleFirestoreError, OperationType } from './firebaseClient';
 
 export type MemoryCategory = 'identity' | 'preference' | 'fact' | 'instruction' | 'context';
 
@@ -779,3 +780,57 @@ Return valid JSON: { "reply": "Warm, concise answer or confirmation in the EXACT
     didMutate,
   };
 }
+
+export function subscribeToUserMemoriesInCloud(
+  uid: string,
+  onUpdate: (memories: UserMemoryItem[]) => void
+): () => void {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return () => {};
+
+  const path = `users/${uid}/memories`;
+  const q = query(collection(db, 'users', uid, 'memories'), where('userId', '==', uid));
+  let lastSig: string | null = null;
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      if (snap.metadata.hasPendingWrites) return;
+
+      const items: UserMemoryItem[] = [];
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as Record<string, unknown>;
+        const content = normalizeMemoryContent(data.content);
+        if (!content) return;
+        items.push({
+          memoryId: VALID_ID_REGEX.test(String(data.memoryId || docSnap.id))
+            ? String(data.memoryId || docSnap.id)
+            : docSnap.id,
+          userId: String(data.userId || uid),
+          content,
+          category: normalizeCategory(data.category),
+          createdAtMs: toEpochMs(data.createdAt),
+          updatedAtMs: toEpochMs(data.updatedAt),
+        });
+      });
+
+      items.sort((a, b) => (b.updatedAtMs || b.createdAtMs || 0) - (a.updatedAtMs || a.createdAtMs || 0));
+      const bounded = items.slice(0, MAX_MEMORIES_PER_USER);
+      const sig = JSON.stringify(
+        bounded.map((m) => ({ id: m.memoryId, category: m.category, content: m.content }))
+      );
+      cachedMemoriesByUid.set(uid, bounded);
+      if (sig === lastSig) return;
+      lastSig = sig;
+      onUpdate(bounded);
+    },
+    (error) => {
+      if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrappedErr) {
+        console.warn('Memories real-time listener error:', wrappedErr);
+      }
+    }
+  );
+}
+

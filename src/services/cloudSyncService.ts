@@ -3,6 +3,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -741,3 +742,126 @@ export async function clearAllUserChatsInCloud(uid: string): Promise<void> {
     await commitBatchedOps(ops, OperationType.DELETE, 'chats');
   }
 }
+
+export function subscribeToUserSettingsInCloud(
+  uid: string,
+  onUpdate: (settings: UserCloudSettings) => void
+): () => void {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return () => {};
+  ensureCacheForUid(uid);
+
+  const path = `userSettings/${uid}`;
+  const ref = doc(db, 'userSettings', uid);
+
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists() || snap.metadata.hasPendingWrites) return;
+      const normalized = normalizeCloudSettings(snap.data() as Partial<UserCloudSettings>);
+      const nextSig = JSON.stringify(normalized);
+      if (knownSettingsDocUid === uid && lastSyncedSettingsSig === nextSig) {
+        return;
+      }
+      knownSettingsDocUid = uid;
+      lastSyncedSettingsSig = nextSig;
+      onUpdate(normalized);
+    },
+    (error) => {
+      if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrappedErr) {
+        console.warn('Settings real-time listener error:', wrappedErr);
+      }
+    }
+  );
+}
+
+export function subscribeToUserApiKeysInCloud(
+  uid: string,
+  onUpdate: (pool: GeminiKeysPool) => void
+): () => void {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return () => {};
+  ensureCacheForUid(uid);
+
+  const path = `userApiKeys/${uid}`;
+  const ref = doc(db, 'userApiKeys', uid);
+
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists() || snap.metadata.hasPendingWrites) return;
+      const normalized = normalizeCloudApiKeysPool(snap.data() as Partial<GeminiKeysPool>);
+      const nextSig = JSON.stringify(normalized);
+      if (knownApiKeysDocUid === uid && lastSyncedApiKeysSig === nextSig) {
+        return;
+      }
+      knownApiKeysDocUid = uid;
+      lastSyncedApiKeysSig = nextSig;
+      onUpdate(normalized);
+    },
+    (error) => {
+      if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrappedErr) {
+        console.warn('API keys real-time listener error:', wrappedErr);
+      }
+    }
+  );
+}
+
+export function subscribeToUserChatsInCloud(
+  uid: string,
+  onRemoteChange: () => void
+): () => void {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return () => {};
+  ensureCacheForUid(uid);
+
+  const chatsQ = query(collection(db, 'chats'), where('userId', '==', uid));
+  let isInitialSnapshot = true;
+
+  return onSnapshot(
+    chatsQ,
+    (snap) => {
+      if (isInitialSnapshot) {
+        isInitialSnapshot = false;
+        return;
+      }
+      if (snap.metadata.hasPendingWrites) return;
+      if (snap.docChanges().length === 0) return;
+
+      const hasDiff =
+        snap.docs.length !== syncedChatSignatures.size ||
+        snap.docs.some((chatDoc) => {
+          const cData = chatDoc.data() as {
+            title?: string;
+            timestamp?: number;
+            isNewsChannel?: boolean;
+            isPinned?: boolean;
+            pinnedAt?: number;
+          };
+          const title = String(cData.title || 'New Chat').slice(0, 200);
+          const timestamp = Math.max(0, Number(cData.timestamp || chatDoc.id) || 0);
+          const isNewsChannel = Boolean(cData.isNewsChannel);
+          const isPinned = Boolean(cData.isPinned);
+          const pinnedAt = isPinned ? Math.max(0, Number(cData.pinnedAt || 0)) : 0;
+          const sig = JSON.stringify({ title, timestamp, isNewsChannel, isPinned, pinnedAt });
+          return syncedChatSignatures.get(chatDoc.id) !== sig;
+        });
+
+      if (hasDiff) {
+        onRemoteChange();
+      }
+    },
+    (error) => {
+      if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'chats');
+      } catch (wrappedErr) {
+        console.warn('Chats real-time listener error:', wrappedErr);
+      }
+    }
+  );
+}
+
