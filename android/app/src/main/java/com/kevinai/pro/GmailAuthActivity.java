@@ -53,6 +53,7 @@ public class GmailAuthActivity extends AppCompatActivity {
     public static final String EXTRA_OK = "ok";
     public static final String EXTRA_CANCELLED = "cancelled";
     public static final String EXTRA_ACCESS_TOKEN = "access_token";
+    public static final String EXTRA_ID_TOKEN = "id_token";
     public static final String EXTRA_SCOPE = "scope";
     public static final String EXTRA_EXPIRES_IN = "expires_in";
     public static final String EXTRA_ERROR = "error";
@@ -407,6 +408,7 @@ public class GmailAuthActivity extends AppCompatActivity {
         String error = params.get("error");
         String errorDescription = params.get("error_description");
         String accessToken = params.get("access_token");
+        String idToken = params.get("id_token");
         String scope = params.get("scope");
         String expiresIn = params.get("expires_in");
         String state = params.get("state");
@@ -434,6 +436,7 @@ public class GmailAuthActivity extends AppCompatActivity {
             Intent out = new Intent();
             out.putExtra(EXTRA_OK, true);
             out.putExtra(EXTRA_ACCESS_TOKEN, accessToken);
+            out.putExtra(EXTRA_ID_TOKEN, idToken != null ? idToken : "");
             out.putExtra(EXTRA_SCOPE, scope != null ? scope : "");
             out.putExtra(EXTRA_EXPIRES_IN, expiresIn != null ? expiresIn : "");
             setResult(Activity.RESULT_OK, out);

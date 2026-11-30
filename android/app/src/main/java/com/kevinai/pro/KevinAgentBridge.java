@@ -2994,6 +2994,8 @@ public class KevinAgentBridge {
                 payload.put("cancelled", !ok && cancelled);
                 payload.put("accessToken", data.getStringExtra(GmailAuthActivity.EXTRA_ACCESS_TOKEN) != null
                         ? data.getStringExtra(GmailAuthActivity.EXTRA_ACCESS_TOKEN) : "");
+                payload.put("idToken", data.getStringExtra(GmailAuthActivity.EXTRA_ID_TOKEN) != null
+                        ? data.getStringExtra(GmailAuthActivity.EXTRA_ID_TOKEN) : "");
                 payload.put("scope", data.getStringExtra(GmailAuthActivity.EXTRA_SCOPE) != null
                         ? data.getStringExtra(GmailAuthActivity.EXTRA_SCOPE) : "");
                 payload.put("expiresIn", data.getStringExtra(GmailAuthActivity.EXTRA_EXPIRES_IN) != null

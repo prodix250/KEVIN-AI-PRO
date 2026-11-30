@@ -769,6 +769,8 @@ export default function App() {
       localStorage.setItem('kevin_user_name', accountResult.displayName);
       localStorage.setItem('kevin_ai_user_name', accountResult.displayName);
       localStorage.setItem('kevin_user_account', accountResult.identifier);
+      activeApiKeysUidRef.current = accountResult.uid;
+      setAuthUid(accountResult.uid);
       setSavedAccounts(
         upsertSavedDeviceAccount({
           uid: accountResult.uid,
@@ -787,8 +789,12 @@ export default function App() {
       setLoginError('');
       setLoginSuccessMsg('');
       setCountryDropdownOpen(false);
-      modalReturnStackRef.current = [];
-      setShowProfileModal(false);
+      if (modalReturnStackRef.current.length > 0) {
+        closeModalStep('profileModal');
+      } else {
+        modalReturnStackRef.current = [];
+        setShowProfileModal(false);
+      }
       showToastMessage(`✨ Ikaze kuri Izi AI, ${accountResult.displayName}!`);
     } catch (err: any) {
       const code = String(err?.code || '');
@@ -865,14 +871,23 @@ export default function App() {
     const resolvedHint = typeof loginHint === 'string' && loginHint.trim() ? loginHint.trim() : undefined;
     try {
       const result = await signInWithGoogleForGmail(resolvedHint);
+      const firebaseUser = auth.currentUser;
+      if (!firebaseUser?.uid) {
+        const msg = 'Kwinjira na Google muri konti ya Izi AI ntibyarangiye (Firebase Auth). Ongera ugerageze.';
+        setLoginError(msg);
+        showToastMessage(`⚠️ ${msg}`);
+        return;
+      }
       try {
         await ensureGoogleUserInDatabase(result.user);
       } catch (dbSyncErr) {
         console.warn('Google profile Firestore sync note:', dbSyncErr);
       }
-      const nameToUse = result.user.displayName || result.user.email || 'Umukoresha';
-      const accountStr = result.user.email || nameToUse;
-      const resolvedUid = auth.currentUser?.uid || result.user.uid || accountStr;
+      const nameToUse = firebaseUser.displayName || result.user.displayName || result.user.email || 'Umukoresha';
+      const accountStr = firebaseUser.email || result.user.email || nameToUse;
+      const resolvedUid = firebaseUser.uid;
+      activeApiKeysUidRef.current = resolvedUid;
+      setAuthUid(resolvedUid);
       localStorage.setItem('kevin_user_name', nameToUse);
       localStorage.setItem('kevin_ai_user_name', nameToUse);
       localStorage.setItem('kevin_user_account', accountStr);
@@ -882,7 +897,7 @@ export default function App() {
           displayName: nameToUse,
           identifier: accountStr,
           method: 'google',
-          photoURL: result.user.photoURL || auth.currentUser?.photoURL || null,
+          photoURL: firebaseUser.photoURL || result.user.photoURL || null,
         })
       );
       setUserName(nameToUse);
@@ -891,8 +906,12 @@ export default function App() {
       setSwitchingAccountTarget(null);
       setLoginError('');
       setCountryDropdownOpen(false);
-      modalReturnStackRef.current = [];
-      setShowProfileModal(false);
+      if (modalReturnStackRef.current.length > 0) {
+        closeModalStep('profileModal');
+      } else {
+        modalReturnStackRef.current = [];
+        setShowProfileModal(false);
+      }
       showToastMessage(`✨ Ikaze kuri Izi AI, ${nameToUse}!`);
     } catch (err: any) {
       if (err?.code !== 'auth/popup-closed-by-user') {
@@ -1059,9 +1078,18 @@ export default function App() {
     };
   }, [attachmentPopupOpen]);
 
-  // Rename Inline State
+  // Rename Chat Modal State
   const [editingSessionId, setEditingSessionId] = useState<number | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (editingSessionId === null) return;
+    const timer = window.setTimeout(() => {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select?.();
+    }, 70);
+    return () => window.clearTimeout(timer);
+  }, [editingSessionId]);
   const [chatSearchQuery, setChatSearchQuery] = useState('');
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
@@ -1218,8 +1246,14 @@ export default function App() {
       backup3: String(keysPool.backup3 || '').trim(),
       backup4: String(keysPool.backup4 || '').trim(),
     };
+    try {
+      await auth.authStateReady();
+    } catch {
+      // Ignore authStateReady error and inspect current user below
+    }
     const activeUid = auth.currentUser?.uid || authUid;
-    if (!activeUid) {
+    if (!activeUid || auth.currentUser?.uid !== activeUid) {
+      pendingApiKeyDraftRef.current = hasAnyApiKeys(cleanedPool) ? cleanedPool : null;
       const msg = 'Nyamuneka banza winjire muri konti yawe (Login) kugira ngo API Keys zibikwe muri konti.';
       setApiKeyPasteFeedback({ type: 'error', message: msg });
       showToastMessage(`⚠️ ${msg}`);
@@ -1231,6 +1265,7 @@ export default function App() {
     setSavedApiKeyStatus(null);
     try {
       await saveUserApiKeysToCloud(activeUid, cleanedPool);
+      pendingApiKeyDraftRef.current = null;
       setGeminiKeysPool(cleanedPool);
       setKeysPool(cleanedPool);
       activeApiKeysUidRef.current = activeUid;
@@ -1242,9 +1277,15 @@ export default function App() {
         closeModalStep('apiKey');
         setSavedApiKeyStatus(null);
       }, 1000);
-    } catch (err) {
+    } catch (err: any) {
       console.warn('Cloud API keys save failed:', err);
-      const errMsg = 'Habaye ikibazo mu kubika API Keys muri konti yawe. Genzura internet maze wongere ugerageze.';
+      const isAuthErr = String(err?.message || '').includes('AUTH_REQUIRED') || String(err?.message || '').includes('INVALID_AUTH_UID');
+      if (isAuthErr) {
+        pendingApiKeyDraftRef.current = hasAnyApiKeys(cleanedPool) ? cleanedPool : null;
+      }
+      const errMsg = isAuthErr
+        ? 'Nyamuneka banza winjire muri konti yawe (Login) kugira ngo API Keys zibikwe muri konti.'
+        : 'Habaye ikibazo mu kubika API Keys muri konti yawe. Genzura internet maze wongere ugerageze.';
       setApiKeyPasteFeedback({ type: 'error', message: errMsg });
       showToastMessage(`⚠️ ${errMsg}`);
     } finally {
@@ -2110,6 +2151,7 @@ export default function App() {
     if (showSettingsModal) { closeModalStep('settings'); return; }
     if (showAbout) { closeModalStep('about'); return; }
     if (showHelpModal) { closeModalStep('help'); return; }
+    if (editingSessionId !== null) { setEditingSessionId(null); return; }
     if (sessionToDelete !== null) { setSessionToDelete(null); return; }
     if (showLogoutConfirm) { setShowLogoutConfirm(false); return; }
     if (showClearConfirm) { setShowClearConfirm(false); return; }
@@ -2251,6 +2293,7 @@ export default function App() {
   const activeApiKeysUidRef = useRef<string | null>(auth.currentUser?.uid || null);
   const apiKeysHydratedUidRef = useRef<string | null>(null);
   const apiKeysHydrationPromiseRef = useRef<Promise<void> | null>(null);
+  const pendingApiKeyDraftRef = useRef<GeminiKeysPool | null>(null);
   const isApplyingCloudSettingsRef = useRef<boolean>(false);
 
   const openApiKeyModal = (fromStep: ModalStepId | null) => {
@@ -2258,8 +2301,12 @@ export default function App() {
     setSavedApiKeyStatus(null);
     const activeUid = auth.currentUser?.uid || authUid;
     if (!activeUid) {
-      clearAllGeminiApiKeys();
-      setKeysPool({ ...EMPTY_KEYS_POOL });
+      if (pendingApiKeyDraftRef.current && hasAnyApiKeys(pendingApiKeyDraftRef.current)) {
+        setKeysPool(pendingApiKeyDraftRef.current);
+      } else {
+        clearAllGeminiApiKeys();
+        setKeysPool({ ...EMPTY_KEYS_POOL });
+      }
       navigateModalStep(fromStep, 'apiKey');
       return;
     }
@@ -2341,6 +2388,7 @@ export default function App() {
     activeApiKeysUidRef.current = null;
     apiKeysHydratedUidRef.current = null;
     apiKeysHydrationPromiseRef.current = null;
+    pendingApiKeyDraftRef.current = null;
     cloudHydratedUidRef.current = null;
     settingsHydratedUidRef.current = null;
     purgeLegacyLocalStorageApiKeys();
@@ -2553,21 +2601,29 @@ export default function App() {
 
         // 1b. Restore Per-User Gemini API Keys Pool exclusively from Firestore Account (never keep in localStorage)
         const legacyLocalKeys = consumeLegacyLocalStorageApiKeys();
+        const pendingDraftKeys = pendingApiKeyDraftRef.current;
         if (apiKeysResult.status === 'fulfilled') {
           const cloudApiKeys = apiKeysResult.value;
-          if (cloudApiKeys) {
+          if (cloudApiKeys && hasAnyApiKeys(cloudApiKeys)) {
             setGeminiKeysPool(cloudApiKeys);
             setKeysPool(cloudApiKeys);
+          } else if (pendingDraftKeys && hasAnyApiKeys(pendingDraftKeys)) {
+            setGeminiKeysPool(pendingDraftKeys);
+            setKeysPool(pendingDraftKeys);
           } else if (!isSwitchingAccounts && hasAnyApiKeys(legacyLocalKeys)) {
             setGeminiKeysPool(legacyLocalKeys);
             setKeysPool(legacyLocalKeys);
             void saveUserApiKeysToCloud(uid, legacyLocalKeys).catch((err) => {
               console.warn('Initial cloud API keys migration warning:', err);
             });
+          } else if (cloudApiKeys) {
+            setGeminiKeysPool(cloudApiKeys);
+            setKeysPool(cloudApiKeys);
           } else {
             clearAllGeminiApiKeys();
             setKeysPool({ ...EMPTY_KEYS_POOL });
           }
+          pendingApiKeyDraftRef.current = null;
           apiKeysHydratedUidRef.current = uid;
         }
 
@@ -2813,8 +2869,10 @@ export default function App() {
   };
 
   const renameSession = (id: number, newTitle: string) => {
-    if (!newTitle.trim()) return;
-    setSessions(prev => prev.map(s => s.id === id ? { ...s, title: newTitle.trim() } : s));
+    const cleaned = newTitle.trim().slice(0, 120);
+    if (!cleaned) return;
+    setSessions(prev => prev.map(s => s.id === id ? { ...s, title: cleaned } : s));
+    showToastMessage("✅ Izina ry'ikiganiro ryahinduwe.");
   };
 
   const togglePinSession = (id: number, e?: React.MouseEvent) => {
@@ -4110,7 +4168,6 @@ export default function App() {
                       <div className="space-y-1">
                         {group.items.map(s => {
                           const isActive = currentSessionId === s.id;
-                          const isEditing = editingSessionId === s.id;
                           const isPinned = Boolean(s.isPinned);
 
                           return (
@@ -4124,11 +4181,9 @@ export default function App() {
                                     : 'hover:bg-gray-100 dark:hover:bg-[#222222] border border-transparent'
                               }`} 
                               onClick={() => { 
-                                if (!isEditing) {
-                                  setCurrentSessionId(s.id); 
-                                  setMessages(s.messages); 
-                                  setDrawerOpen(false); 
-                                }
+                                setCurrentSessionId(s.id); 
+                                setMessages(s.messages); 
+                                setDrawerOpen(false); 
                               }}
                             >
                               <div className="flex items-center gap-2 min-w-0 flex-1 pr-1.5">
@@ -4143,89 +4198,64 @@ export default function App() {
                                   }`} 
                                 />
 
-                                {isEditing ? (
-                                  <input
-                                    type="text"
-                                    value={editingTitle}
-                                    onChange={(e) => setEditingTitle(e.target.value)}
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter') {
-                                        renameSession(s.id, editingTitle);
-                                        setEditingSessionId(null);
-                                      } else if (e.key === 'Escape') {
-                                        setEditingSessionId(null);
-                                      }
-                                    }}
-                                    onBlur={() => {
-                                      renameSession(s.id, editingTitle);
-                                      setEditingSessionId(null);
-                                    }}
-                                    autoFocus
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="w-full text-xs bg-white dark:bg-[#111b21] px-1.5 py-0.5 rounded border border-[#075E54] dark:border-[#00a884] focus:outline-none text-gray-900 dark:text-white"
-                                  />
-                                ) : (
-                                  <span className={`truncate text-xs ${
-                                    isActive 
-                                      ? 'text-[#075E54] dark:text-[#e9edef] font-semibold' 
-                                      : isPinned
-                                        ? 'text-gray-800 dark:text-gray-100 font-medium'
-                                        : 'text-gray-700 dark:text-[#8696a0] group-hover:text-gray-900 dark:group-hover:text-gray-200'
-                                  }`}>
-                                    {s.title || "Chat"}
-                                  </span>
-                                )}
+                                <span className={`truncate text-xs ${
+                                  isActive 
+                                    ? 'text-[#075E54] dark:text-[#e9edef] font-semibold' 
+                                    : isPinned
+                                      ? 'text-gray-800 dark:text-gray-100 font-medium'
+                                      : 'text-gray-700 dark:text-[#8696a0] group-hover:text-gray-900 dark:group-hover:text-gray-200'
+                                }`}>
+                                  {s.title || "Chat"}
+                                </span>
                               </div>
 
                               {/* Action Buttons (Always visible) */}
-                              {!isEditing && (
-                                <div className="flex items-center gap-0.5 shrink-0">
-                                  <button
-                                    type="button"
-                                    title={isPinned ? "Unpin chat" : "Pin chat"}
-                                    aria-label={isPinned ? "Unpin chat" : "Pin chat"}
-                                    onClick={(e) => togglePinSession(s.id, e)}
-                                    className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                                      isPinned
-                                        ? 'text-[#075E54] dark:text-[#00FF88] bg-[#075E54]/10 dark:bg-[#00FF88]/15 hover:bg-amber-500/15 hover:text-amber-600 dark:hover:text-amber-400'
-                                        : 'text-gray-400 hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-200/60 dark:hover:bg-white/10'
-                                    }`}
-                                  >
-                                    {isPinned ? (
-                                      <Pin size={13} className="fill-current" />
-                                    ) : (
-                                      <Pin size={13} />
-                                    )}
-                                  </button>
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  title={isPinned ? "Unpin chat" : "Pin chat"}
+                                  aria-label={isPinned ? "Unpin chat" : "Pin chat"}
+                                  onClick={(e) => togglePinSession(s.id, e)}
+                                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                                    isPinned
+                                      ? 'text-[#075E54] dark:text-[#00FF88] bg-[#075E54]/10 dark:bg-[#00FF88]/15 hover:bg-amber-500/15 hover:text-amber-600 dark:hover:text-amber-400'
+                                      : 'text-gray-400 hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-200/60 dark:hover:bg-white/10'
+                                  }`}
+                                >
+                                  {isPinned ? (
+                                    <Pin size={13} className="fill-current" />
+                                  ) : (
+                                    <Pin size={13} />
+                                  )}
+                                </button>
 
-                                  <button
-                                    type="button"
-                                    title="Rename chat"
-                                    aria-label="Rename chat"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setEditingSessionId(s.id);
-                                      setEditingTitle(s.title);
-                                    }}
-                                    className="p-1.5 text-gray-400 hover:text-[#075E54] dark:hover:text-[#00FF88] rounded-lg hover:bg-gray-200/60 dark:hover:bg-white/10 transition-colors cursor-pointer"
-                                  >
-                                    <Pencil size={13} />
-                                  </button>
+                                <button
+                                  type="button"
+                                  title="Rename chat"
+                                  aria-label="Rename chat"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEditingSessionId(s.id);
+                                    setEditingTitle(s.title || '');
+                                  }}
+                                  className="p-1.5 text-gray-400 hover:text-[#075E54] dark:hover:text-[#00FF88] rounded-lg hover:bg-gray-200/60 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                                >
+                                  <Pencil size={13} />
+                                </button>
 
-                                  <button
-                                    type="button"
-                                    title="Delete chat"
-                                    aria-label="Delete chat"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setSessionToDelete(s.id);
-                                    }}
-                                    className="p-1.5 text-gray-400 hover:text-red-500 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
-                                  >
-                                    <Trash2 size={13} />
-                                  </button>
-                                </div>
-                              )}
+                                <button
+                                  type="button"
+                                  title="Delete chat"
+                                  aria-label="Delete chat"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSessionToDelete(s.id);
+                                  }}
+                                  className="p-1.5 text-gray-400 hover:text-red-500 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
                             </div>
                           );
                         })}
@@ -4434,6 +4464,75 @@ export default function App() {
               </div>
             </motion.div>
           </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Rename Chat Modal (Mobile-keyboard safe, never auto-closes on blur) */}
+      <AnimatePresence>
+        {editingSessionId !== null && (
+          <div
+            className="fixed inset-0 z-[60] bg-black/60 flex items-start sm:items-center justify-center pt-16 sm:pt-4 p-4 backdrop-blur-xs"
+            onClick={() => setEditingSessionId(null)}
+          >
+            <motion.div
+              initial={{ scale: 0.92, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.92, opacity: 0 }}
+              className="bg-white dark:bg-[#1e2428] rounded-2xl p-5 max-w-sm w-full shadow-2xl border border-gray-200 dark:border-[#2f3b43]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (editingSessionId !== null) {
+                    renameSession(editingSessionId, editingTitle);
+                  }
+                  setEditingSessionId(null);
+                }}
+              >
+                <div className="flex items-center gap-3 mb-3">
+                  <div className="w-9 h-9 rounded-full bg-[#00a884]/15 flex items-center justify-center text-[#075E54] dark:text-[#00FF88] shrink-0">
+                    <Pencil size={17} />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-sm text-gray-900 dark:text-white">Hindura izina ry&apos;ikiganiro</h3>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">Andika izina rishya maze ukande Bika.</p>
+                  </div>
+                </div>
+                <input
+                  ref={renameInputRef}
+                  type="text"
+                  maxLength={120}
+                  value={editingTitle}
+                  onChange={(e) => setEditingTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setEditingSessionId(null);
+                    }
+                  }}
+                  placeholder="Izina ry'ikiganiro..."
+                  className="w-full text-sm bg-gray-50 dark:bg-[#111b21] px-3 py-2.5 rounded-xl border border-gray-300 dark:border-[#2f3b43] focus:border-[#00a884] focus:outline-none text-gray-900 dark:text-white"
+                />
+                <div className="flex items-center justify-end gap-2 mt-4">
+                  <button
+                    type="button"
+                    onClick={() => setEditingSessionId(null)}
+                    className="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                  >
+                    Reka
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!editingTitle.trim()}
+                    className="px-4 py-1.5 rounded-xl text-xs font-bold bg-[#00a884] hover:bg-[#075E54] disabled:opacity-50 text-white shadow-sm transition-colors cursor-pointer"
+                  >
+                    Bika
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
         )}
       </AnimatePresence>
 
@@ -6372,7 +6471,36 @@ export default function App() {
                   </div>
                 )}
 
-                {apiKeyPasteFeedback && (
+                {(!authUid && !auth.currentUser?.uid) && (
+                  <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-800 dark:text-amber-200 text-xs space-y-2">
+                    <div className="flex items-start gap-2 font-semibold">
+                      <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                      <span>
+                        Nyamuneka banza winjire muri konti yawe (Login) kugira ngo API Keys zibikwe muri konti.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const draft: GeminiKeysPool = {
+                          primary: String(keysPool.primary || '').trim(),
+                          backup1: String(keysPool.backup1 || '').trim(),
+                          backup2: String(keysPool.backup2 || '').trim(),
+                          backup3: String(keysPool.backup3 || '').trim(),
+                          backup4: String(keysPool.backup4 || '').trim(),
+                        };
+                        pendingApiKeyDraftRef.current = hasAnyApiKeys(draft) ? draft : null;
+                        navigateModalStep('apiKey', 'profileModal');
+                      }}
+                      className="w-full py-2 px-3 rounded-lg bg-[#00a884] hover:bg-[#075E54] text-white text-xs font-bold transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                    >
+                      <User size={13} />
+                      <span>Injira muri Konti (Login)</span>
+                    </button>
+                  </div>
+                )}
+
+                {apiKeyPasteFeedback && !(apiKeyPasteFeedback.type === 'error' && !authUid && !auth.currentUser?.uid) && (
                   <motion.div
                     initial={{ opacity: 0, y: -4 }}
                     animate={{ opacity: 1, y: 0 }}

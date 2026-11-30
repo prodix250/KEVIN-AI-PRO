@@ -455,7 +455,10 @@ export async function ensureGoogleUserInDatabase(googleUser: GmailUser): Promise
     currentUser.displayName || googleUser.displayName || emailToStore || 'Umukoresha'
   );
 
-  if (!profileSnap.exists() && emailToStore && currentUser.emailVerified) {
+  const hasGoogleProvider = Boolean(
+    currentUser.providerData?.some((p) => p.providerId === 'google.com')
+  );
+  if (!profileSnap.exists() && emailToStore && (currentUser.emailVerified || hasGoogleProvider)) {
     await writeAtomicUserDocs({
       user: currentUser,
       method: 'google',

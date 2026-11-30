@@ -268,36 +268,32 @@ const generateOAuthNonce = (): string => {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
 };
 
-const signInWithGoogleForGmailNativeApk = async (
+const launchNativeGoogleOAuth = (
   bridge: any,
+  clientId: string,
+  redirectPrefix: string,
+  responseType: string,
   loginHint?: string
-): Promise<{
-  user: GmailUser;
-  accessToken: string;
-}> => {
-  const clientId = String(firebaseConfig.oAuthClientId || '').trim();
-  const authDomain = String(firebaseConfig.authDomain || '').trim();
-  if (!clientId || !authDomain) {
-    throw new Error('Missing Firebase OAuth configuration.');
-  }
-
-  const redirectPrefix = `https://${authDomain}/__/auth/handler`;
+): Promise<{ accessToken: string; idToken?: string }> => {
   const expectedState = generateOAuthNonce();
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectPrefix,
-    response_type: 'token',
+    response_type: responseType,
     scope: ['openid', 'email', 'profile', ...GMAIL_SCOPES].join(' '),
     prompt: loginHint ? 'select_account' : 'consent select_account',
     include_granted_scopes: 'true',
     state: expectedState,
   });
+  if (responseType.includes('id_token')) {
+    params.set('nonce', generateOAuthNonce());
+  }
   if (loginHint && loginHint.trim()) {
     params.set('login_hint', loginHint.trim());
   }
   const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
 
-  const authDetail = await new Promise<{ accessToken: string }>((resolve, reject) => {
+  return new Promise<{ accessToken: string; idToken?: string }>((resolve, reject) => {
     let settled = false;
     const cleanup = () => {
       window.removeEventListener('kevinGmailAuthResult', onResult as EventListener);
@@ -310,7 +306,10 @@ const signInWithGoogleForGmailNativeApk = async (
       cleanup();
       const detail = ev?.detail || {};
       if (detail.ok && detail.accessToken) {
-        resolve({ accessToken: String(detail.accessToken) });
+        resolve({
+          accessToken: String(detail.accessToken),
+          idToken: typeof detail.idToken === 'string' && detail.idToken.trim() ? detail.idToken.trim() : undefined,
+        });
         return;
       }
       if (detail.cancelled) {
@@ -319,8 +318,11 @@ const signInWithGoogleForGmailNativeApk = async (
         reject(cancelErr);
         return;
       }
+      const errCode = String(detail.error || 'auth_error');
       const msg = String(detail.errorDescription || detail.error || 'Kwinjira na Google byanze.');
-      reject(new Error(msg));
+      const errObj: any = new Error(msg);
+      errObj.oauthError = errCode;
+      reject(errObj);
     };
 
     activeNativeCancel = () => {
@@ -340,14 +342,44 @@ const signInWithGoogleForGmailNativeApk = async (
       reject(new Error('Failed to launch Google Sign-In screen.'));
     }
   });
+};
+
+const signInWithGoogleForGmailNativeApk = async (
+  bridge: any,
+  loginHint?: string
+): Promise<{
+  user: GmailUser;
+  accessToken: string;
+  firebaseSignedIn?: boolean;
+}> => {
+  const clientId = String(firebaseConfig.oAuthClientId || '').trim();
+  const authDomain = String(firebaseConfig.authDomain || '').trim();
+  if (!clientId || !authDomain) {
+    throw new Error('Missing Firebase OAuth configuration.');
+  }
+
+  const redirectPrefix = `https://${authDomain}/__/auth/handler`;
+  let authDetail: { accessToken: string; idToken?: string };
+  try {
+    authDetail = await launchNativeGoogleOAuth(bridge, clientId, redirectPrefix, 'id_token token', loginHint);
+  } catch (err: any) {
+    if (err?.oauthError === 'unsupported_response_type') {
+      authDetail = await launchNativeGoogleOAuth(bridge, clientId, redirectPrefix, 'token', loginHint);
+    } else {
+      throw err;
+    }
+  }
 
   const tokenEmail = await verifyGmailScopes(authDetail.accessToken);
   const profileUser = await fetchGoogleProfileForToken(authDetail.accessToken, tokenEmail);
   let resolvedUser: GmailUser = profileUser;
-  try {
-    const firebaseCred = GoogleAuthProvider.credential(null, authDetail.accessToken);
+  let firebaseSignedIn = false;
+
+  const tryFirebaseCredSignIn = async (idToken: string | null, accessToken: string) => {
+    const firebaseCred = GoogleAuthProvider.credential(idToken, accessToken);
     const credResult = await signInWithCredential(auth, firebaseCred);
     if (credResult?.user) {
+      firebaseSignedIn = true;
       resolvedUser = {
         uid: credResult.user.uid,
         email: credResult.user.email || profileUser.email,
@@ -355,12 +387,24 @@ const signInWithGoogleForGmailNativeApk = async (
         photoURL: credResult.user.photoURL || profileUser.photoURL || null,
       };
     }
+  };
+
+  try {
+    await tryFirebaseCredSignIn(authDetail.idToken || null, authDetail.accessToken);
   } catch (credErr) {
-    console.warn('APK Google Firebase credential sign-in warning:', credErr);
+    console.warn('APK Google Firebase credential sign-in primary attempt warning:', credErr);
+    if (authDetail.idToken) {
+      try {
+        await tryFirebaseCredSignIn(null, authDetail.accessToken);
+      } catch (fallbackErr) {
+        console.warn('APK Google Firebase credential sign-in fallback warning:', fallbackErr);
+      }
+    }
   }
+
   cachedAccessToken = authDetail.accessToken;
   cachedNativeUser = resolvedUser;
-  return { user: resolvedUser, accessToken: cachedAccessToken };
+  return { user: resolvedUser, accessToken: cachedAccessToken, firebaseSignedIn };
 };
 
 export const signInWithGoogleForGmail = async (loginHint?: string): Promise<{

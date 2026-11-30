@@ -303,8 +303,12 @@ export async function saveUserApiKeysToCloud(
   uid: string,
   pool: Partial<GeminiKeysPool>
 ): Promise<void> {
-  if (!uid || !VALID_ID_REGEX.test(uid)) return;
-  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  if (!uid || !VALID_ID_REGEX.test(uid)) {
+    throw new Error('INVALID_AUTH_UID');
+  }
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('AUTH_REQUIRED');
+  }
   ensureCacheForUid(uid);
 
   const normalized = normalizeCloudApiKeysPool(pool);
