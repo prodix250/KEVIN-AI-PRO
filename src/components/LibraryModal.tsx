@@ -19,6 +19,10 @@ import {
   X,
   ArrowLeft,
   Paperclip,
+  ChevronRight,
+  AlertTriangle,
+  FileSpreadsheet,
+  FileCode,
 } from 'lucide-react';
 import type {
   GoogleDriveRemoteFile,
@@ -43,6 +47,7 @@ interface LibraryModalProps {
   onMoveItemToFolder: (itemId: string, folderName: string) => Promise<void>;
   onDeleteItem: (itemId: string) => Promise<void>;
   onAnalyzeItem: (item: LibraryItem, mode: 'analyze' | 'attach') => void;
+  onAnalyzeDriveFolder?: (folderName: string, files: GoogleDriveRemoteFile[]) => void;
   onPreviewImage: (imageUrl: string) => void;
   onToast: (message: string) => void;
   cloudIntegration: ReturnType<typeof useGoogleCloudLibraryIntegration>;
@@ -73,6 +78,7 @@ export default function LibraryModal({
   onMoveItemToFolder,
   onDeleteItem,
   onAnalyzeItem,
+  onAnalyzeDriveFolder,
   onPreviewImage,
   onToast,
   cloudIntegration,
@@ -87,6 +93,16 @@ export default function LibraryModal({
   const [activeCloudPanel, setActiveCloudPanel] = useState<'none' | 'drive' | 'photos'>('none');
   const [driveSearch, setDriveSearch] = useState('');
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const driveFolders = useMemo(
+    () => cloudIntegration.driveFiles.filter((f) => f.isFolder),
+    [cloudIntegration.driveFiles]
+  );
+
+  const driveFilesOnly = useMemo(
+    () => cloudIntegration.driveFiles.filter((f) => !f.isFolder),
+    [cloudIntegration.driveFiles]
+  );
 
   const nonFolderItems = useMemo(
     () => items.filter((item) => item.kind !== 'folder'),
@@ -203,11 +219,18 @@ export default function LibraryModal({
     }
     setImportingCloudId(file.id);
     try {
+      const targetFolder =
+        activeFilter === 'folders' && activeFolder
+          ? activeFolder
+          : cloudIntegration.currentDriveFolder?.name && cloudIntegration.currentDriveFolder.name !== 'My Drive'
+            ? cloudIntegration.currentDriveFolder.name
+            : 'Google Drive';
+
       const saved = await importGoogleDriveFileToLibrary(
         authUid,
         cloudIntegration.driveToken,
         file,
-        activeFilter === 'folders' && activeFolder ? activeFolder : 'Google Drive'
+        targetFolder
       );
       if (saved) {
         onToast(`✅ "${file.name}" yakuwe kuri Google Drive ibikwa muri Library.`);
@@ -535,7 +558,7 @@ export default function LibraryModal({
                     </div>
                   </div>
 
-                  {cloudIntegration.cloudStatusMessage && (
+                  {cloudIntegration.cloudStatusMessage && !cloudIntegration.driveApiDisabledUrl && (
                     <div className="text-xs rounded-xl px-3 py-2 bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/40 text-amber-800 dark:text-amber-300">
                       {cloudIntegration.cloudStatusMessage}
                     </div>
@@ -543,8 +566,53 @@ export default function LibraryModal({
 
                   {activeCloudPanel === 'drive' && (
                     <>
+                      {/* Actionable Google Drive API 403 Disabled Alert Card */}
+                      {cloudIntegration.driveApiDisabledUrl && (
+                        <div className="rounded-2xl border-2 border-amber-400 dark:border-amber-600/80 bg-amber-50/90 dark:bg-amber-950/40 p-4 space-y-3.5 shadow-md">
+                          <div className="flex items-start gap-3">
+                            <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
+                              <AlertTriangle size={22} className="text-amber-600 dark:text-amber-400" />
+                            </div>
+                            <div className="space-y-1 min-w-0 flex-1">
+                              <h4 className="text-sm font-bold text-amber-900 dark:text-amber-200">
+                                Google Drive API ntabwo irafungurwa muri Google Cloud (Error 403)
+                              </h4>
+                              <p className="text-xs text-amber-800/90 dark:text-amber-300/90 leading-relaxed">
+                                Kugira ngo Izi AI ibashe gusoma no kwerekana ama folders, ama documents (PDF, Google Docs, Sheets) n&apos;amadosiye yawe ya Google Drive, Google isaba kubanza gufungura <strong className="font-semibold">Google Drive API</strong> muri project ya Google Cloud (<code className="px-1.5 py-0.5 rounded bg-amber-200/60 dark:bg-amber-900/60 font-mono text-[11px]">879633979254</code>).
+                              </p>
+                              <p className="text-xs text-amber-800 dark:text-amber-300 font-medium">
+                                Kanda kuri iyi buto y&apos;icyatsi hasi uyifungure (Kanda <strong className="font-bold underline">ENABLE</strong> mu masegonda 2 gusa), hanyuma ugaruke hano ukande <strong className="font-bold">&quot;Subukura / Ongera Gerageza&quot;</strong>.
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-amber-200 dark:border-amber-800/50">
+                            <a
+                              href={cloudIntegration.driveApiDisabledUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                            >
+                              <ExternalLink size={14} />
+                              <span>👉 Fungura Google Drive API muri Google Cloud (Kanda hano)</span>
+                            </a>
+
+                            <button
+                              type="button"
+                              disabled={cloudIntegration.isConnectingDrive}
+                              onClick={() => void cloudIntegration.connectGoogleDrive()}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-[#202c33] border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100/50 dark:hover:bg-[#2a3942] text-xs font-semibold cursor-pointer disabled:opacity-60 transition-colors"
+                            >
+                              <RefreshCw size={13} className={cloudIntegration.isConnectingDrive ? 'animate-spin' : ''} />
+                              <span>{cloudIntegration.isConnectingDrive ? 'Checking...' : 'Subukura / Ongera Gerageza (Check Now)'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       {cloudIntegration.driveToken ? (
-                        <div className="space-y-2.5">
+                        <div className="space-y-3">
+                          {/* Search bar */}
                           <div className="flex gap-2">
                             <input
                               type="text"
@@ -553,7 +621,7 @@ export default function LibraryModal({
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') void cloudIntegration.refreshGoogleDrive(driveSearch);
                               }}
-                              placeholder="Search PDF, Docs, Images in Google Drive..."
+                              placeholder="Search PDF, Docs, Sheets, Folders in Google Drive..."
                               className="flex-1 bg-gray-50 dark:bg-[#202c33] border border-gray-200 dark:border-[#2f3b43] rounded-xl px-3 py-1.5 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-[#00a884]"
                             />
                             <button
@@ -563,53 +631,228 @@ export default function LibraryModal({
                             >
                               Search
                             </button>
+                            {driveSearch && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDriveSearch('');
+                                  void cloudIntegration.refreshGoogleDrive('');
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl text-xs text-gray-500 hover:text-gray-800 dark:hover:text-white cursor-pointer"
+                              >
+                                Clear
+                              </button>
+                            )}
                           </div>
 
-                          {cloudIntegration.driveFiles.length > 0 && (
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
-                              {cloudIntegration.driveFiles.map((f) => {
-                                const busy = importingCloudId === f.id;
+                          {/* Breadcrumbs Trail & Folder Analysis Action */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl bg-gray-50 dark:bg-[#152026] border border-gray-200/80 dark:border-[#2a3942]">
+                            <div className="flex flex-wrap items-center gap-1 text-xs">
+                              {cloudIntegration.driveFolderStack.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => void cloudIntegration.navigateDriveFolder(cloudIntegration.driveFolderStack.length - 2)}
+                                  className="mr-1 p-1 rounded-lg text-gray-500 hover:text-gray-900 dark:hover:text-white hover:bg-gray-200 dark:hover:bg-[#202c33] cursor-pointer"
+                                  title="Subira inyuma"
+                                >
+                                  <ArrowLeft size={13} />
+                                </button>
+                              )}
+                              {cloudIntegration.driveFolderStack.map((crumb, idx) => {
+                                const isLast = idx === cloudIntegration.driveFolderStack.length - 1;
                                 return (
-                                  <div
-                                    key={f.id}
-                                    className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-gray-50 dark:bg-[#202c33] border border-gray-200/80 dark:border-[#2f3b43]"
-                                  >
-                                    <div className="min-w-0">
-                                      <p className="text-xs font-semibold text-gray-900 dark:text-white truncate">
-                                        {f.name}
-                                      </p>
-                                      <p className="text-[11px] text-gray-500 dark:text-[#8696a0] truncate">
-                                        {f.sizeLabel} · {f.mimeType.includes('pdf') ? 'PDF' : f.mimeType.startsWith('image/') ? 'Image' : 'Document'}
-                                      </p>
-                                    </div>
-                                    <div className="flex items-center gap-1 shrink-0">
+                                  <React.Fragment key={crumb.id}>
+                                    {idx > 0 && <ChevronRight size={11} className="text-gray-400 shrink-0" />}
+                                    <button
+                                      type="button"
+                                      disabled={isLast}
+                                      onClick={() => void cloudIntegration.navigateDriveFolder(idx)}
+                                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs transition-colors ${
+                                        isLast
+                                          ? 'font-bold text-gray-900 dark:text-white bg-white dark:bg-[#202c33] shadow-2xs'
+                                          : 'text-gray-500 dark:text-[#8696a0] hover:text-[#00a884] cursor-pointer'
+                                      }`}
+                                    >
+                                      {idx === 0 ? (
+                                        <HardDrive size={13} className="text-emerald-500 shrink-0" />
+                                      ) : (
+                                        <Folder size={13} className="text-amber-500 shrink-0" />
+                                      )}
+                                      <span className="truncate max-w-[130px]">{crumb.name}</span>
+                                    </button>
+                                  </React.Fragment>
+                                );
+                              })}
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] font-medium text-gray-500 dark:text-[#8696a0]">
+                                {driveFolders.length} folders · {driveFilesOnly.length} files
+                              </span>
+                              {cloudIntegration.driveFiles.length > 0 && onAnalyzeDriveFolder && (
+                                <button
+                                  type="button"
+                                  onClick={() => onAnalyzeDriveFolder(cloudIntegration.currentDriveFolder.name, cloudIntegration.driveFiles)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer shadow-2xs transition-colors"
+                                  title="Soma amadosiye yose ari muri iyi folder na AI"
+                                >
+                                  <Sparkles size={11} />
+                                  <span>Soma Folder na AI</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Folders List */}
+                          {driveFolders.length > 0 && (
+                            <div className="space-y-1.5">
+                              <h4 className="text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-[#8696a0] flex items-center gap-1.5">
+                                <Folder size={13} className="text-amber-500" />
+                                <span>Ama Folder ({driveFolders.length})</span>
+                              </h4>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                {driveFolders.map((f) => {
+                                  const busy = importingCloudId === f.id;
+                                  return (
+                                    <div
+                                      key={f.id}
+                                      className="p-2.5 rounded-xl bg-gray-50 dark:bg-[#202c33] border border-gray-200/80 dark:border-[#2f3b43] hover:border-[#00a884] transition-all flex items-center justify-between gap-2"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => void cloudIntegration.openDriveFolder(f)}
+                                        className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer group"
+                                      >
+                                        <div className="w-8 h-8 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                                          <FolderOpen size={16} />
+                                        </div>
+                                        <div className="min-w-0">
+                                          <p className="text-xs font-semibold text-gray-900 dark:text-white truncate group-hover:text-[#00a884]">
+                                            {f.name}
+                                          </p>
+                                          <p className="text-[10px] text-gray-400 dark:text-[#8696a0]">
+                                            Kanda hano ufungure
+                                          </p>
+                                        </div>
+                                      </button>
                                       <button
                                         type="button"
                                         disabled={busy}
                                         onClick={() => void handleImportDriveFile(f, false)}
-                                        className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] text-[11px] font-semibold text-gray-700 dark:text-gray-200 hover:border-[#00a884] cursor-pointer disabled:opacity-50"
+                                        className="px-2 py-1 rounded-lg bg-white dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] text-[10px] font-semibold text-gray-600 dark:text-gray-300 hover:border-[#00a884] cursor-pointer shrink-0 disabled:opacity-50"
+                                        title="Bika iyi folder muri Library yawe"
                                       >
-                                        {busy ? '...' : 'Save'}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={busy}
-                                        onClick={() => void handleImportDriveFile(f, true)}
-                                        className="px-2.5 py-1.5 rounded-lg bg-[#00a884] hover:bg-[#075E54] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                                      >
-                                        {busy ? '...' : 'Analyze'}
+                                        {busy ? '...' : 'Bika'}
                                       </button>
                                     </div>
-                                  </div>
-                                );
-                              })}
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Files List */}
+                          {driveFilesOnly.length > 0 && (
+                            <div className="space-y-1.5">
+                              <h4 className="text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-[#8696a0] flex items-center gap-1.5">
+                                <FileText size={13} className="text-emerald-500" />
+                                <span>Files &amp; Documents ({driveFilesOnly.length})</span>
+                              </h4>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
+                                {driveFilesOnly.map((f) => {
+                                  const busy = importingCloudId === f.id;
+                                  const isPdf = f.mimeType === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
+                                  const isDoc = f.mimeType === 'application/vnd.google-apps.document';
+                                  const isSheet = f.mimeType === 'application/vnd.google-apps.spreadsheet';
+                                  const isImg = f.mimeType.startsWith('image/');
+                                  return (
+                                    <div
+                                      key={f.id}
+                                      className="p-2.5 rounded-xl bg-gray-50 dark:bg-[#202c33] border border-gray-200/80 dark:border-[#2f3b43] flex items-center justify-between gap-2 shadow-2xs hover:border-[#00a884]/70 transition-all"
+                                    >
+                                      <div className="flex items-center gap-2.5 min-w-0">
+                                        <div
+                                          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                            isPdf
+                                              ? 'bg-red-50 text-red-600 dark:bg-red-950/40 dark:text-red-400'
+                                              : isDoc
+                                                ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400'
+                                                : isSheet
+                                                  ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400'
+                                                  : isImg
+                                                    ? 'bg-purple-50 text-purple-600 dark:bg-purple-950/40 dark:text-purple-400'
+                                                    : 'bg-gray-100 text-gray-600 dark:bg-[#2a3942] dark:text-gray-300'
+                                          }`}
+                                        >
+                                          {isSheet ? (
+                                            <FileSpreadsheet size={16} />
+                                          ) : isImg ? (
+                                            <ImageIcon size={16} />
+                                          ) : (
+                                            <FileText size={16} />
+                                          )}
+                                        </div>
+                                        <div className="min-w-0">
+                                          <p className="text-xs font-semibold text-gray-900 dark:text-white truncate" title={f.name}>
+                                            {f.name}
+                                          </p>
+                                          <p className="text-[10px] text-gray-500 dark:text-[#8696a0] truncate">
+                                            {f.sizeLabel} · {isPdf ? 'PDF' : isDoc ? 'Google Doc' : isSheet ? 'Google Sheet' : isImg ? 'Image' : 'Doc'}
+                                          </p>
+                                        </div>
+                                      </div>
+
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() => void handleImportDriveFile(f, false)}
+                                          className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] text-[11px] font-semibold text-gray-700 dark:text-gray-200 hover:border-[#00a884] cursor-pointer disabled:opacity-50"
+                                          title="Bika muri Library"
+                                        >
+                                          {busy ? '...' : 'Save'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() => void handleImportDriveFile(f, true)}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#00a884] hover:bg-[#075E54] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50 shadow-2xs"
+                                          title="Soma no gusesengura iyi dosiye na AI"
+                                        >
+                                          <Sparkles size={11} />
+                                          <span>{busy ? '...' : 'Soma na AI'}</span>
+                                        </button>
+                                        {f.webViewLink && (
+                                          <a
+                                            href={f.webViewLink}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#2a3942]"
+                                            title="Reba kuri Google Drive"
+                                          >
+                                            <ExternalLink size={12} />
+                                          </a>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {driveFolders.length === 0 && driveFilesOnly.length === 0 && !cloudIntegration.isConnectingDrive && (
+                            <div className="py-8 text-center space-y-1.5 text-gray-500 dark:text-[#8696a0]">
+                              <FolderOpen size={28} className="mx-auto text-gray-300 dark:text-gray-600" />
+                              <p className="text-xs font-semibold">Iyi folder ya Google Drive iracyari ubusa.</p>
+                              <p className="text-[11px] text-gray-400">Nta PDF, Google Doc, Sheet cyangwa amadosiye abonetse muri aka gace.</p>
                             </div>
                           )}
                         </div>
-                      ) : (
+                      ) : !cloudIntegration.driveApiDisabledUrl && (
                         <div className="flex items-center justify-between gap-3 py-1">
                           <p className="text-xs text-gray-600 dark:text-[#8696a0]">
-                            Emeza Google Drive OAuth kugira ngo Izi AI isome PDFs, Google Docs, cyangwa amafoto biri kuri Drive yawe.
+                            Emeza Google Drive OAuth kugira ngo Izi AI isome PDFs, Google Docs, ama folders, cyangwa amafoto biri kuri Drive yawe.
                           </p>
                           <button
                             type="button"

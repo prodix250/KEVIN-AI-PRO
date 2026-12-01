@@ -29,6 +29,9 @@ import {
   updateLibraryItemFolderInCloud,
   upsertLibraryItemInCloud,
   useGoogleCloudLibraryIntegration,
+  getCachedGoogleDriveToken,
+  fetchGoogleDriveFileText,
+  type GoogleDriveRemoteFile,
   type LibraryItem,
 } from './services/libraryService';
 import { downloadAIImage, downloadDocumentFile } from './utils/download';
@@ -1561,7 +1564,17 @@ export default function App() {
       item.kind === 'image'
         ? `Sesengura neza iyi foto "${item.title}" unsobanurire ibiyigaragaramo n'ibyanditseho byose.`
         : `Sesengura neza iyi dosiye "${item.title}" utange incamake y'ingenzi n'ibiyikubiyemo byose.`;
-    void handleSendMessage(analyzePrompt, att);
+  };
+
+  const handleAnalyzeDriveFolder = (folderName: string, driveFiles: GoogleDriveRemoteFile[]) => {
+    modalReturnStackRef.current = [];
+    setShowLibraryModal(false);
+    const filesDesc = driveFiles.slice(0, 35).map((f, i) => {
+      const typeStr = f.isFolder ? 'Folder' : f.sizeLabel;
+      return `${i + 1}. ${f.name} (${typeStr})`;
+    }).join('\n');
+    const prompt = `Dore amadosiye n'ama folders bibonetse muri Google Drive mu gace kitwa "${folderName}" (${driveFiles.length} items):\n\n${filesDesc}\n\nNyamuneka sesengura neza ibiri muri iyi folder ya Google Drive, unsobanurire incamake y'amadosiye arimo n'uko ateye.`;
+    void handleSendMessage(prompt);
   };
 
   const [previewImage, setPreviewImage] = useState<string | null>(null);
@@ -4057,6 +4070,59 @@ export default function App() {
           // Proceed cleanly if hydration fails transiently
         }
       }
+
+      // Check if user is asking about Google Drive files and we have a connected token
+      let effectiveAttachments = attachmentsForSend;
+      const driveToken = getCachedGoogleDriveToken();
+      const lowerQuery = textToSend.toLowerCase();
+      const isDriveQuery =
+        lowerQuery.includes('drive') ||
+        lowerQuery.includes('dosiye') ||
+        lowerQuery.includes('pdf') ||
+        lowerQuery.includes('doc') ||
+        lowerQuery.includes('sheet') ||
+        lowerQuery.includes('isome') ||
+        lowerQuery.includes('reba') ||
+        lowerQuery.includes('soma');
+
+      if (driveToken && isDriveQuery) {
+        try {
+          const files = googleCloudLibrary.driveFiles.length > 0
+            ? googleCloudLibrary.driveFiles
+            : [];
+          if (files.length > 0) {
+            const queryTokens = lowerQuery.split(/\s+/).filter((t) => t.length >= 3 && !['drive', 'muri', 'kureba', 'reba', 'isome', 'soma', 'please', 'yamu'].includes(t));
+            const matchedFile = files.find((f) => {
+              const fname = f.name.toLowerCase();
+              return queryTokens.length === 0 || queryTokens.some((tok) => fname.includes(tok));
+            }) || files.find((f) => !f.isFolder);
+
+            if (matchedFile && !matchedFile.isFolder) {
+              const docText = await fetchGoogleDriveFileText(
+                matchedFile.id,
+                matchedFile.mimeType,
+                matchedFile.name,
+                driveToken
+              );
+              if (docText) {
+                const driveAtt: AttachmentItem = {
+                  mimeType: matchedFile.mimeType.includes('pdf') ? 'application/pdf' : 'text/plain',
+                  name: matchedFile.name,
+                  size: matchedFile.sizeLabel,
+                  textContent: docText,
+                  base64: matchedFile.webViewLink,
+                };
+                const currentArr = Array.isArray(effectiveAttachments)
+                  ? effectiveAttachments
+                  : effectiveAttachments ? [effectiveAttachments] : [];
+                effectiveAttachments = [...currentArr, driveAtt];
+              }
+            }
+          }
+        } catch (driveErr) {
+          console.warn('Google Drive context auto-fetch warning:', driveErr);
+        }
+      }
       
       await sendMessageToGemini(messages, textToSend, (chunk) => {
         setIsTyping(false);
@@ -4091,7 +4157,7 @@ export default function App() {
 
           return newMessages;
         });
-      }, attachmentsForSend || undefined, selectedModel, (action) => {
+      }, effectiveAttachments || undefined, selectedModel, (action) => {
         setMessages(prevMessages => {
           const existingAiMessage = prevMessages.find(m => m.id === aiMessageId);
           const updatedMessages = existingAiMessage
@@ -8809,6 +8875,7 @@ export default function App() {
         onMoveItemToFolder={handleMoveLibraryItemFolder}
         onDeleteItem={handleDeleteLibraryItem}
         onAnalyzeItem={(item, mode) => { void handleAnalyzeLibraryItem(item, mode); }}
+        onAnalyzeDriveFolder={(folderName, driveFiles) => handleAnalyzeDriveFolder(folderName, driveFiles)}
         onPreviewImage={(url) => setPreviewImage(url)}
         onToast={showToastMessage}
         cloudIntegration={googleCloudLibrary}

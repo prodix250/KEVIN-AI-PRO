@@ -13,8 +13,15 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import {
+  GoogleAuthProvider,
+  PopupRedirectResolver,
+  reauthenticateWithPopup,
+  signInWithPopup,
+} from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { auth, db, handleFirestoreError, OperationType } from './firebaseClient';
+import { SafePopupRedirectResolver } from './gmailService';
 import { toSafeFirestoreId } from './cloudSyncService';
 import { extractTextFromFile } from './documentService';
 import {
@@ -72,11 +79,13 @@ export interface GoogleDriveRemoteFile {
   id: string;
   name: string;
   mimeType: string;
+  isFolder: boolean;
   sizeBytes?: number;
   sizeLabel: string;
   modifiedTime?: string;
   webViewLink?: string;
   thumbnailLink?: string;
+  parents?: string[];
 }
 
 export interface GooglePhotosRemoteItem {
@@ -90,7 +99,7 @@ export interface GooglePhotosRemoteItem {
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const MAX_IMAGE_DATA_URL_CHARS = 280_000;
-const MAX_FILE_DATA_URL_CHARS = 335_000;
+const MAX_FILE_DATA_URL_CHARS = 16_000_000;
 const MAX_TEXT_CONTENT_CHARS = 140_000;
 const MAX_EXTERNAL_URL_CHARS = 1_900;
 
@@ -686,99 +695,108 @@ export async function backfillLibraryFromChatSessions(
   return added;
 }
 
-// --- Isolated Google Drive & Google Photos OAuth Hook (Never touches Firebase Auth!) ---
+// --- Google Drive & Google Photos OAuth Flow with SafePopupRedirectResolver ---
 
 const GOOGLE_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 const GOOGLE_PHOTOS_SCOPE = 'https://www.googleapis.com/auth/photoslibrary.readonly';
 
-let gisScriptPromise: Promise<void> | null = null;
+export async function requestGoogleCloudAccessToken(scope: string): Promise<string> {
+  const provider = new GoogleAuthProvider();
+  provider.addScope(scope);
 
-function loadGoogleIdentityServices(): Promise<void> {
-  if (typeof window === 'undefined') {
-    return Promise.reject(new Error('Google OAuth requires a browser window.'));
-  }
-  if ((window as any).google?.accounts?.oauth2?.initTokenClient) {
-    return Promise.resolve();
-  }
-  if (gisScriptPromise) return gisScriptPromise;
-
-  gisScriptPromise = new Promise<void>((resolve, reject) => {
-    const existing = document.querySelector('script[src="https://accounts.google.com/gsi/client"]');
-    if (existing) {
-      existing.addEventListener('load', () => resolve());
-      existing.addEventListener('error', () => reject(new Error('Failed to load Google Identity script.')));
-      window.setTimeout(() => {
-        if ((window as any).google?.accounts?.oauth2?.initTokenClient) resolve();
-      }, 600);
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = 'https://accounts.google.com/gsi/client';
-    script.async = true;
-    script.defer = true;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Ntibishobotse gufungura Google Identity Services.'));
-    document.head.appendChild(script);
+  const currentUser = auth.currentUser;
+  const userEmail = currentUser?.email || undefined;
+  provider.setCustomParameters({
+    prompt: 'consent select_account',
+    include_granted_scopes: 'true',
+    ...(userEmail ? { login_hint: userEmail } : {}),
   });
 
-  return gisScriptPromise;
+  const resolver = SafePopupRedirectResolver as unknown as PopupRedirectResolver;
+
+  try {
+    let result: any = null;
+    const isGoogleLinked = currentUser?.providerData?.some((p) => p.providerId === 'google.com');
+
+    if (currentUser && isGoogleLinked) {
+      try {
+        result = await reauthenticateWithPopup(currentUser, provider, resolver);
+      } catch (reauthErr: any) {
+        if (reauthErr?.code === 'auth/popup-closed-by-user' || reauthErr?.code === 'auth/cancelled-popup-request') {
+          throw reauthErr;
+        }
+        result = await signInWithPopup(auth, provider, resolver);
+      }
+    } else {
+      result = await signInWithPopup(auth, provider, resolver);
+    }
+
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Nta Google OAuth access token yabonetse.');
+    }
+    return credential.accessToken;
+  } catch (err: any) {
+    if (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') {
+      throw new Error('Guhuza Google byahagaritswe.');
+    }
+    throw new Error(err?.message || 'Byanze guhuza na Google.');
+  }
 }
 
-export async function requestGoogleCloudAccessToken(scope: string): Promise<string> {
-  const clientId = String((firebaseConfig as any)?.oAuthClientId || '').trim();
-  if (!clientId) {
-    throw new Error('Google OAuth Client ID ntabwo iraboneka.');
-  }
-  await loadGoogleIdentityServices();
-  const oauth2 = (window as any).google?.accounts?.oauth2;
-  if (!oauth2?.initTokenClient) {
-    throw new Error('Google OAuth Token Client ntibashije gufunguka muri iyi browser.');
-  }
-
-  return new Promise<string>((resolve, reject) => {
-    try {
-      const tokenClient = oauth2.initTokenClient({
-        client_id: clientId,
-        scope,
-        callback: (resp: { access_token?: string; error?: string; error_description?: string }) => {
-          if (resp?.error) {
-            reject(new Error(resp.error_description || resp.error));
-            return;
-          }
-          if (!resp?.access_token) {
-            reject(new Error('Nta Google OAuth access token yabonetse.'));
-            return;
-          }
-          resolve(resp.access_token);
-        },
-        error_callback: (err: { message?: string; type?: string }) => {
-          reject(new Error(err?.message || err?.type || 'Google authorization cancelled or blocked.'));
-        },
-      });
-      tokenClient.requestAccessToken({ prompt: 'consent' });
-    } catch (err) {
-      reject(err instanceof Error ? err : new Error(String(err)));
-    }
-  });
+export interface DriveFolderBreadcrumb {
+  id: string;
+  name: string;
 }
 
 export async function listGoogleDriveFiles(
   accessToken: string,
-  searchTerm = ''
+  options?: string | { searchTerm?: string; parentFolderId?: string }
 ): Promise<GoogleDriveRemoteFile[]> {
-  const safeTerm = searchTerm.trim().replace(/'/g, "\\'");
-  const baseQuery =
-    "trashed = false and (mimeType = 'application/pdf' or mimeType contains 'image/' or mimeType = 'application/vnd.google-apps.document' or mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' or mimeType = 'text/plain' or mimeType = 'text/csv')";
-  const fullQuery = safeTerm ? `${baseQuery} and name contains '${safeTerm}'` : baseQuery;
+  const searchTerm = typeof options === 'string' ? options.trim() : (options?.searchTerm || '').trim();
+  const parentFolderId = typeof options === 'object' && options?.parentFolderId ? options.parentFolderId.trim() : '';
 
-  const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(fullQuery)}&pageSize=24&orderBy=modifiedTime%20desc&fields=${encodeURIComponent('files(id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink)')}`;
+  let query = 'trashed = false';
+  if (searchTerm) {
+    const safeTerm = searchTerm.replace(/'/g, "\\'");
+    query += ` and name contains '${safeTerm}'`;
+  } else if (parentFolderId && parentFolderId !== 'all') {
+    query += ` and '${parentFolderId}' in parents`;
+  } else if (!parentFolderId || parentFolderId === 'root') {
+    query += " and 'root' in parents";
+  }
+
+  const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&pageSize=75&orderBy=modifiedTime%20desc&fields=${encodeURIComponent('files(id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink,parents)')}`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
+
   if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Google Drive error (${res.status}): ${errText.slice(0, 180) || 'Check Drive API permissions.'}`);
+    let errJson: any = null;
+    let errText = '';
+    try {
+      errText = await res.text();
+      errJson = JSON.parse(errText);
+    } catch {}
+    const msg = String(errJson?.error?.message || errText || res.statusText || '');
+    if (
+      res.status === 403 &&
+      (msg.includes('not been used in project') ||
+        msg.includes('is disabled') ||
+        msg.includes('accessNotConfigured') ||
+        msg.includes('API has not been used'))
+    ) {
+      const matchUrl = msg.match(/https:\/\/[^\s"']+/);
+      const enableUrl =
+        matchUrl?.[0] ||
+        `https://console.developers.google.com/apis/api/drive.googleapis.com/overview?project=${(firebaseConfig as any).messagingSenderId || '879633979254'}`;
+      const apiErr: any = new Error(`DRIVE_API_DISABLED:${enableUrl}`);
+      (apiErr as any).enableUrl = enableUrl;
+      throw apiErr;
+    }
+    throw new Error(`Google Drive error (${res.status}): ${msg.slice(0, 200) || 'Check Drive API permissions.'}`);
   }
+
   const data = (await res.json()) as {
     files?: Array<{
       id: string;
@@ -788,18 +806,41 @@ export async function listGoogleDriveFiles(
       modifiedTime?: string;
       webViewLink?: string;
       thumbnailLink?: string;
+      parents?: string[];
     }>;
   };
-  return (data.files || []).map((f) => ({
-    id: f.id,
-    name: f.name,
-    mimeType: f.mimeType,
-    sizeBytes: f.size ? Number(f.size) : undefined,
-    sizeLabel: f.mimeType === 'application/vnd.google-apps.document' ? 'Google Doc' : formatBytesLabel(f.size),
-    modifiedTime: f.modifiedTime,
-    webViewLink: f.webViewLink,
-    thumbnailLink: f.thumbnailLink,
-  }));
+
+  const parsedList = (data.files || []).map((f) => {
+    const isFolder = f.mimeType === 'application/vnd.google-apps.folder';
+    let sizeLabel = 'File';
+    if (isFolder) sizeLabel = 'Folder';
+    else if (f.mimeType === 'application/vnd.google-apps.document') sizeLabel = 'Google Doc';
+    else if (f.mimeType === 'application/vnd.google-apps.spreadsheet') sizeLabel = 'Google Sheet';
+    else if (f.mimeType === 'application/vnd.google-apps.presentation') sizeLabel = 'Google Slides';
+    else sizeLabel = formatBytesLabel(f.size);
+
+    return {
+      id: f.id,
+      name: f.name,
+      mimeType: f.mimeType,
+      isFolder,
+      sizeBytes: f.size ? Number(f.size) : undefined,
+      sizeLabel,
+      modifiedTime: f.modifiedTime,
+      webViewLink: f.webViewLink,
+      thumbnailLink: f.thumbnailLink,
+      parents: f.parents,
+    };
+  });
+
+  // Sort folders first, then files alphabetically
+  parsedList.sort((a, b) => {
+    if (a.isFolder && !b.isFolder) return -1;
+    if (!a.isFolder && b.isFolder) return 1;
+    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true });
+  });
+
+  return parsedList;
 }
 
 export async function importGoogleDriveFileToLibrary(
@@ -808,24 +849,33 @@ export async function importGoogleDriveFileToLibrary(
   driveFile: GoogleDriveRemoteFile,
   folderName = 'Google Drive'
 ): Promise<LibraryItem | null> {
+  if (driveFile.isFolder) {
+    return createLibraryFolderInCloud(uid, driveFile.name);
+  }
+
   const isGoogleDoc = driveFile.mimeType === 'application/vnd.google-apps.document';
+  const isGoogleSheet = driveFile.mimeType === 'application/vnd.google-apps.spreadsheet';
+  const isGoogleSlide = driveFile.mimeType === 'application/vnd.google-apps.presentation';
   const isImage = driveFile.mimeType.startsWith('image/');
   const isPdf = driveFile.mimeType === 'application/pdf' || driveFile.name.toLowerCase().endsWith('.pdf');
 
-  if (isGoogleDoc) {
-    const exportUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFile.id)}/export?mimeType=text%2Fplain`;
+  // 1. Google Workspace formats (Docs, Sheets, Slides) export
+  if (isGoogleDoc || isGoogleSheet || isGoogleSlide) {
+    const exportMime = isGoogleSheet ? 'text/csv' : 'text/plain';
+    const exportUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFile.id)}/export?mimeType=${encodeURIComponent(exportMime)}`;
     const res = await fetch(exportUrl, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     if (!res.ok) {
-      throw new Error(`Byanze gusoma Google Doc (${res.status}).`);
+      throw new Error(`Byanze gusoma dosiye ya Google Workspace (${res.status}).`);
     }
     const text = (await res.text()).slice(0, MAX_TEXT_CONTENT_CHARS);
+    const ext = isGoogleSheet ? 'csv' : 'txt';
     return upsertLibraryItemInCloud(uid, {
       title: driveFile.name,
-      fileName: `${driveFile.name}.txt`,
+      fileName: `${driveFile.name}.${ext}`,
       kind: 'document',
-      mimeType: 'text/plain',
+      mimeType: exportMime,
       sizeLabel: formatBytesLabel(text.length),
       folderName,
       source: 'google_drive',
@@ -835,6 +885,7 @@ export async function importGoogleDriveFileToLibrary(
     });
   }
 
+  // 2. Binary download
   const downloadUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFile.id)}?alt=media`;
   const res = await fetch(downloadUrl, {
     headers: { Authorization: `Bearer ${accessToken}` },
@@ -844,6 +895,28 @@ export async function importGoogleDriveFileToLibrary(
   }
   const blob = await res.blob();
 
+  // 3. Plain text / code / CSV / markdown directly
+  const isPlainText =
+    driveFile.mimeType.startsWith('text/') ||
+    driveFile.mimeType === 'application/json' ||
+    /\.(txt|md|csv|json|py|js|ts|html|css|yaml|yml|xml|log)$/i.test(driveFile.name);
+  if (isPlainText) {
+    const text = (await blob.text()).slice(0, MAX_TEXT_CONTENT_CHARS);
+    return upsertLibraryItemInCloud(uid, {
+      title: driveFile.name,
+      fileName: driveFile.name,
+      kind: 'document',
+      mimeType: driveFile.mimeType || 'text/plain',
+      sizeLabel: formatBytesLabel(blob.size),
+      folderName,
+      source: 'google_drive',
+      textContent: text,
+      externalUrl: driveFile.webViewLink,
+      cloudFileId: driveFile.id,
+    });
+  }
+
+  // 4. Image
   if (isImage) {
     const compressedUrl = await compressImageDataUrlForLibrary(blob, MAX_IMAGE_DATA_URL_CHARS);
     const extractedOcr = compressedUrl
@@ -868,6 +941,7 @@ export async function importGoogleDriveFileToLibrary(
     });
   }
 
+  // 5. PDF & general documents
   const fileObj = new File([blob], driveFile.name, { type: driveFile.mimeType || 'application/pdf' });
   const rawDataUrl = await blobToDataUrl(blob);
   let extractedText = '';
@@ -891,7 +965,7 @@ export async function importGoogleDriveFileToLibrary(
     sizeLabel: formatBytesLabel(blob.size),
     folderName,
     source: 'google_drive',
-    fileDataUrl: rawDataUrl.length <= MAX_FILE_DATA_URL_CHARS ? rawDataUrl : undefined,
+    fileDataUrl: rawDataUrl,
     textContent: extractedText || undefined,
     externalUrl: driveFile.webViewLink,
     cloudFileId: driveFile.id,
@@ -965,67 +1039,224 @@ export async function importGooglePhotoToLibrary(
   });
 }
 
+let memoryCachedDriveToken: string | null = null;
+let memoryCachedDriveFiles: GoogleDriveRemoteFile[] = [];
+
+export function getCachedGoogleDriveToken(): string | null {
+  return memoryCachedDriveToken;
+}
+
+export function getCachedGoogleDriveFiles(): GoogleDriveRemoteFile[] {
+  return memoryCachedDriveFiles;
+}
+
+export function setCachedGoogleDriveData(token?: string | null, files?: GoogleDriveRemoteFile[]): void {
+  if (token !== undefined) memoryCachedDriveToken = token;
+  if (files !== undefined) memoryCachedDriveFiles = files;
+}
+
+export async function fetchGoogleDriveFileText(
+  fileId: string,
+  mimeType: string,
+  fileName: string,
+  token?: string
+): Promise<string> {
+  const activeToken = token || memoryCachedDriveToken;
+  if (!activeToken) return '';
+  const isDoc = mimeType === 'application/vnd.google-apps.document';
+  const isSheet = mimeType === 'application/vnd.google-apps.spreadsheet';
+  const isSlide = mimeType === 'application/vnd.google-apps.presentation';
+
+  try {
+    if (isDoc || isSheet || isSlide) {
+      const exportMime = isSheet ? 'text/csv' : 'text/plain';
+      const exportUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/export?mimeType=${encodeURIComponent(exportMime)}`;
+      const res = await fetch(exportUrl, { headers: { Authorization: `Bearer ${activeToken}` } });
+      if (!res.ok) return '';
+      return (await res.text()).slice(0, MAX_TEXT_CONTENT_CHARS);
+    }
+
+    const downloadUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
+    const res = await fetch(downloadUrl, { headers: { Authorization: `Bearer ${activeToken}` } });
+    if (!res.ok) return '';
+    const blob = await res.blob();
+    if (mimeType.startsWith('text/') || /\.(txt|md|csv|json|py|js|ts|html|css|yaml|yml)$/i.test(fileName)) {
+      return (await blob.text()).slice(0, MAX_TEXT_CONTENT_CHARS);
+    }
+    if (mimeType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf')) {
+      const rawDataUrl = await blobToDataUrl(blob);
+      return await extractLibraryFileContentViaApi({
+        base64: rawDataUrl,
+        mimeType: 'application/pdf',
+        fileName,
+      });
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
 export function useGoogleCloudLibraryIntegration() {
-  const [driveToken, setDriveToken] = useState<string | null>(null);
+  // Persistent Google Drive session storage across page reloads & logouts
+  const [driveToken, setDriveToken] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return memoryCachedDriveToken;
+    return localStorage.getItem('izi_ai_drive_token') || memoryCachedDriveToken;
+  });
   const [photosToken, setPhotosToken] = useState<string | null>(null);
-  const [driveFiles, setDriveFiles] = useState<GoogleDriveRemoteFile[]>([]);
+  const [driveFiles, setDriveFiles] = useState<GoogleDriveRemoteFile[]>(() => memoryCachedDriveFiles);
   const [photosItems, setPhotosItems] = useState<GooglePhotosRemoteItem[]>([]);
   const [isConnectingDrive, setIsConnectingDrive] = useState(false);
   const [isConnectingPhotos, setIsConnectingPhotos] = useState(false);
   const [cloudStatusMessage, setCloudStatusMessage] = useState<string | null>(null);
+  const [driveApiDisabledUrl, setDriveApiDisabledUrl] = useState<string | null>(null);
+  const [driveFolderStack, setDriveFolderStack] = useState<DriveFolderBreadcrumb[]>([
+    { id: 'root', name: 'My Drive' },
+  ]);
   const activeSessionRef = useRef(0);
+
+  const currentDriveFolder = driveFolderStack[driveFolderStack.length - 1] || { id: 'root', name: 'My Drive' };
 
   const resetCloudSession = useCallback(() => {
     activeSessionRef.current += 1;
+    memoryCachedDriveToken = null;
+    memoryCachedDriveFiles = [];
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('izi_ai_drive_token');
+    }
     setDriveToken(null);
     setPhotosToken(null);
     setDriveFiles([]);
     setPhotosItems([]);
     setCloudStatusMessage(null);
+    setDriveApiDisabledUrl(null);
+    setDriveFolderStack([{ id: 'root', name: 'My Drive' }]);
   }, []);
 
-  const connectGoogleDrive = useCallback(async () => {
-    const reqSession = activeSessionRef.current;
-    setIsConnectingDrive(true);
-    setCloudStatusMessage(null);
-    try {
-      const token = driveToken || (await requestGoogleCloudAccessToken(GOOGLE_DRIVE_SCOPE));
-      if (reqSession !== activeSessionRef.current) return;
-      setDriveToken(token);
-      const files = await listGoogleDriveFiles(token);
-      if (reqSession !== activeSessionRef.current) return;
-      setDriveFiles(files);
-      if (files.length === 0) {
-        setCloudStatusMessage('Google Drive ihujwe, ariko nta PDF, Doc cyangwa Ifoto yabonetse.');
-      }
-    } catch (err) {
-      if (reqSession !== activeSessionRef.current) return;
-      setDriveToken(null);
-      setCloudStatusMessage(
-        err instanceof Error
-          ? err.message
-          : 'Ntibishobotse guhuza Google Drive muri aka kanya.'
-      );
-    } finally {
-      setIsConnectingDrive(false);
-    }
-  }, [driveToken]);
-
-  const refreshGoogleDrive = useCallback(
-    async (queryText = '') => {
-      if (!driveToken) return;
+  const connectGoogleDrive = useCallback(
+    async (targetFolderId?: string) => {
+      const reqSession = activeSessionRef.current;
       setIsConnectingDrive(true);
       setCloudStatusMessage(null);
+      setDriveApiDisabledUrl(null);
       try {
-        const files = await listGoogleDriveFiles(driveToken, queryText);
+        const token = driveToken || memoryCachedDriveToken || (await requestGoogleCloudAccessToken(GOOGLE_DRIVE_SCOPE));
+        if (reqSession !== activeSessionRef.current) return;
+        memoryCachedDriveToken = token;
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('izi_ai_drive_token', token);
+        }
+        setDriveToken(token);
+        const folderId = targetFolderId || driveFolderStack[driveFolderStack.length - 1]?.id || 'root';
+        const files = await listGoogleDriveFiles(token, { parentFolderId: folderId });
+        if (reqSession !== activeSessionRef.current) return;
+        memoryCachedDriveFiles = files;
         setDriveFiles(files);
-      } catch (err) {
-        setCloudStatusMessage(err instanceof Error ? err.message : 'Drive refresh failed.');
+        setDriveApiDisabledUrl(null);
+        if (files.length === 0) {
+          setCloudStatusMessage('Google Drive ihujwe, ariko nta dosiye cyangwa folder bibonetse muri aka gace.');
+        }
+      } catch (err: any) {
+        if (reqSession !== activeSessionRef.current) return;
+        const msg = err?.message || String(err || '');
+        if (msg.startsWith('DRIVE_API_DISABLED:')) {
+          const url = msg.replace('DRIVE_API_DISABLED:', '').trim();
+          setDriveApiDisabledUrl(url);
+          setCloudStatusMessage(
+            'Google Drive API ntabwo irafungurwa muri Google Cloud ya project yawe (879633979254). Kanda kuri buto yo hasi uyifungure (Enable) mu masegonda abiri gusa.'
+          );
+        } else {
+          setDriveToken(null);
+          setCloudStatusMessage(
+            err instanceof Error ? err.message : 'Ntibishobotse guhuza Google Drive muri aka kanya.'
+          );
+        }
       } finally {
         setIsConnectingDrive(false);
       }
     },
-    [driveToken]
+    [driveToken, driveFolderStack]
+  );
+
+  const openDriveFolder = useCallback(
+    async (folder: GoogleDriveRemoteFile | { id: string; name: string }) => {
+      if (!driveToken) return;
+      setIsConnectingDrive(true);
+      setCloudStatusMessage(null);
+      setDriveApiDisabledUrl(null);
+      try {
+        const nextStack = [...driveFolderStack, { id: folder.id, name: folder.name }];
+        const files = await listGoogleDriveFiles(driveToken, { parentFolderId: folder.id });
+        setDriveFolderStack(nextStack);
+        setDriveFiles(files);
+        if (files.length === 0) {
+          setCloudStatusMessage(`Folder "${folder.name}" iracyari ubusa.`);
+        }
+      } catch (err: any) {
+        const msg = err?.message || String(err || '');
+        if (msg.startsWith('DRIVE_API_DISABLED:')) {
+          setDriveApiDisabledUrl(msg.replace('DRIVE_API_DISABLED:', '').trim());
+        } else {
+          setCloudStatusMessage(msg || 'Kwinjira muri folder byanze.');
+        }
+      } finally {
+        setIsConnectingDrive(false);
+      }
+    },
+    [driveToken, driveFolderStack]
+  );
+
+  const navigateDriveFolder = useCallback(
+    async (index: number) => {
+      if (!driveToken || index < 0 || index >= driveFolderStack.length) return;
+      const target = driveFolderStack[index];
+      const nextStack = driveFolderStack.slice(0, index + 1);
+      setIsConnectingDrive(true);
+      setCloudStatusMessage(null);
+      setDriveApiDisabledUrl(null);
+      try {
+        const files = await listGoogleDriveFiles(driveToken, { parentFolderId: target.id });
+        setDriveFolderStack(nextStack);
+        setDriveFiles(files);
+      } catch (err: any) {
+        const msg = err?.message || String(err || '');
+        if (msg.startsWith('DRIVE_API_DISABLED:')) {
+          setDriveApiDisabledUrl(msg.replace('DRIVE_API_DISABLED:', '').trim());
+        } else {
+          setCloudStatusMessage(msg || 'Guhindura folder byanze.');
+        }
+      } finally {
+        setIsConnectingDrive(false);
+      }
+    },
+    [driveToken, driveFolderStack]
+  );
+
+  const refreshGoogleDrive = useCallback(
+    async (queryText = '', folderIdOverride?: string) => {
+      if (!driveToken) return;
+      setIsConnectingDrive(true);
+      setCloudStatusMessage(null);
+      setDriveApiDisabledUrl(null);
+      try {
+        const folderId = folderIdOverride ?? (driveFolderStack[driveFolderStack.length - 1]?.id || 'root');
+        const files = await listGoogleDriveFiles(
+          driveToken,
+          queryText.trim() ? { searchTerm: queryText.trim() } : { parentFolderId: folderId }
+        );
+        setDriveFiles(files);
+      } catch (err: any) {
+        const msg = err?.message || String(err || '');
+        if (msg.startsWith('DRIVE_API_DISABLED:')) {
+          setDriveApiDisabledUrl(msg.replace('DRIVE_API_DISABLED:', '').trim());
+        } else {
+          setCloudStatusMessage(msg || 'Drive refresh failed.');
+        }
+      } finally {
+        setIsConnectingDrive(false);
+      }
+    },
+    [driveToken, driveFolderStack]
   );
 
   const connectGooglePhotos = useCallback(async () => {
@@ -1064,6 +1295,12 @@ export function useGoogleCloudLibraryIntegration() {
     isConnectingPhotos,
     cloudStatusMessage,
     setCloudStatusMessage,
+    driveApiDisabledUrl,
+    setDriveApiDisabledUrl,
+    driveFolderStack,
+    currentDriveFolder,
+    openDriveFolder,
+    navigateDriveFolder,
     connectGoogleDrive,
     refreshGoogleDrive,
     connectGooglePhotos,

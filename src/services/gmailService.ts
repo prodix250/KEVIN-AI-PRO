@@ -61,7 +61,7 @@ const BaseBrowserResolver = browserPopupRedirectResolver as unknown as InternalR
  * 2. Chrome COOP reporting `popup.closed === true` prematurely on accounts.google.com and
  *    _isIframeWebStorageSupported throwing `auth/internal-error` after calling its callback.
  */
-class SafePopupRedirectResolver extends BaseBrowserResolver {
+export class SafePopupRedirectResolver extends BaseBrowserResolver {
   async _initialize(authInstance: any) {
     const manager = await super._initialize(authInstance);
     if (manager && !manager.__iziPatched) {
