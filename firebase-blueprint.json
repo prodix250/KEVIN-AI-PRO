@@ -182,6 +182,26 @@
           "type": "boolean",
           "description": "Whether scheduled daily news briefings delivery is enabled by the user (defaults to false)."
         },
+        "fastAnswers": {
+          "type": "boolean",
+          "description": "Whether Fast answers mode (quick direct responses grounded in general AI knowledge) is enabled by the user (defaults to false)."
+        },
+        "personalizedSuggestions": {
+          "type": "boolean",
+          "description": "Whether Personalized suggestions tailored to user conversations are enabled by the user (defaults to true)."
+        },
+        "webSearchEnabled": {
+          "type": "boolean",
+          "description": "Whether live Web search / Google search grounding is enabled by the user (defaults to true)."
+        },
+        "voiceAudioOutput": {
+          "type": "boolean",
+          "description": "Whether automatic Voice / Audio output for AI responses is enabled by the user (defaults to false)."
+        },
+        "referenceRecordHistory": {
+          "type": "boolean",
+          "description": "Whether referencing past chat/voice record history is enabled by the user (defaults to true)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -501,9 +521,15 @@
         },
         "category": {
           "type": "string",
-          "description": "Semantic memory category.",
-          "enum": ["identity", "preference", "fact", "instruction", "context"],
+          "description": "Semantic memory category (mapped into Long-Term, Episodic, and Preference memory layers).",
+          "enum": ["identity", "preference", "fact", "instruction", "context", "episodic"],
           "maxLength": 32
+        },
+        "importance": {
+          "type": "number",
+          "description": "Importance score from 1 (low) to 10 (critical).",
+          "minimum": 1,
+          "maximum": 10
         },
         "createdAt": {
           "type": "string",
@@ -517,6 +543,103 @@
         }
       },
       "required": ["memoryId", "userId", "content", "category", "createdAt", "updatedAt"]
+    },
+    "UserLibraryItem": {
+      "title": "UserLibraryItem",
+      "description": "Per-user saved library item (uploaded or generated images, documents, PDFs, cloud files, and folders) stored under the owning user's subcollection.",
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "description": "Unique library item ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the library item owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title of the library item or folder.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Original filename or folder key.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "kind": {
+          "type": "string",
+          "description": "Library item category.",
+          "enum": ["image", "document", "folder"],
+          "maxLength": 16
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "MIME type of the stored file or image.",
+          "maxLength": 128
+        },
+        "sizeLabel": {
+          "type": "string",
+          "description": "Formatted size or count label.",
+          "maxLength": 32
+        },
+        "folderName": {
+          "type": "string",
+          "description": "Folder name used for organizing library items.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "source": {
+          "type": "string",
+          "description": "Origin source of the library item.",
+          "enum": ["chat_upload", "ai_generated", "local_upload", "google_drive", "google_photos"],
+          "maxLength": 32
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Optional compressed image data URL or HTTPS image link.",
+          "maxLength": 350000
+        },
+        "fileDataUrl": {
+          "type": "string",
+          "description": "Optional compact PDF/document data URL for re-downloading or AI analysis.",
+          "maxLength": 350000
+        },
+        "textContent": {
+          "type": "string",
+          "description": "Optional extracted document or PDF text content for search and AI analysis.",
+          "maxLength": 150000
+        },
+        "externalUrl": {
+          "type": "string",
+          "description": "Optional external Google Drive or Google Photos URL.",
+          "maxLength": 2000
+        },
+        "cloudFileId": {
+          "type": "string",
+          "description": "Optional external Google Drive/Photos file identifier for deduplication.",
+          "maxLength": 256
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the library item was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the library item was last updated."
+        }
+      },
+      "required": ["itemId", "userId", "title", "fileName", "kind", "mimeType", "sizeLabel", "folderName", "source", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -535,6 +658,10 @@
     "/users/{userId}/memories/{memoryId}": {
       "schema": { "$ref": "#/entities/UserMemory" },
       "description": "Per-user AI Memory subcollection storing important facts, preferences, and instructions accessible strictly by the owning user."
+    },
+    "/users/{userId}/library/{itemId}": {
+      "schema": { "$ref": "#/entities/UserLibraryItem" },
+      "description": "Per-user Library subcollection storing saved images, documents, PDFs, cloud items, and folders strictly accessible by the owning user."
     },
     "/userSettings/{userId}": {
       "schema": { "$ref": "#/entities/UserSettings" },

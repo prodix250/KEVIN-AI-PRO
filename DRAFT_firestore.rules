@@ -143,6 +143,14 @@ service cloud.firestore {
                'whatsappReplyStyle',
                'favoriteMatches',
                'favoriteTeams',
+               'favoriteLeagues',
+               'aiMemoryEnabled',
+               'newsEnabled',
+               'fastAnswers',
+               'personalizedSuggestions',
+               'webSearchEnabled',
+               'voiceAudioOutput',
+               'referenceRecordHistory',
                'createdAt',
                'updatedAt'
              ]) &&
@@ -176,6 +184,14 @@ service cloud.firestore {
              data.favoriteTeams is list &&
              data.favoriteTeams.size() <= 100 &&
              (data.favoriteTeams.size() == 0 || (data.favoriteTeams[0] is string && data.favoriteTeams[0].size() <= 128)) &&
+             (!('favoriteLeagues' in data) || (data.favoriteLeagues is list && data.favoriteLeagues.size() <= 100 && (data.favoriteLeagues.size() == 0 || (data.favoriteLeagues[0] is string && data.favoriteLeagues[0].size() <= 128)))) &&
+             (!('aiMemoryEnabled' in data) || data.aiMemoryEnabled is bool) &&
+             (!('newsEnabled' in data) || data.newsEnabled is bool) &&
+             (!('fastAnswers' in data) || data.fastAnswers is bool) &&
+             (!('personalizedSuggestions' in data) || data.personalizedSuggestions is bool) &&
+             (!('webSearchEnabled' in data) || data.webSearchEnabled is bool) &&
+             (!('voiceAudioOutput' in data) || data.voiceAudioOutput is bool) &&
+             (!('referenceRecordHistory' in data) || data.referenceRecordHistory is bool) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -285,6 +301,44 @@ service cloud.firestore {
              data.updatedAt is timestamp;
     }
 
+    function isValidUserLibraryItem(data, userId, itemId) {
+      return data.keys().hasAll(['itemId', 'userId', 'title', 'fileName', 'kind', 'mimeType', 'sizeLabel', 'folderName', 'source', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['itemId', 'userId', 'title', 'fileName', 'kind', 'mimeType', 'sizeLabel', 'folderName', 'source', 'imageUrl', 'fileDataUrl', 'textContent', 'externalUrl', 'cloudFileId', 'createdAt', 'updatedAt']) &&
+             data.itemId is string &&
+             isValidId(data.itemId) &&
+             data.itemId == itemId &&
+             data.userId is string &&
+             isValidId(data.userId) &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 200 &&
+             data.fileName is string &&
+             data.fileName.size() >= 1 &&
+             data.fileName.size() <= 200 &&
+             data.kind is string &&
+             data.kind.size() <= 16 &&
+             data.kind in ['image', 'document', 'folder'] &&
+             data.mimeType is string &&
+             data.mimeType.size() <= 128 &&
+             data.sizeLabel is string &&
+             data.sizeLabel.size() <= 32 &&
+             data.folderName is string &&
+             data.folderName.size() >= 1 &&
+             data.folderName.size() <= 64 &&
+             data.source is string &&
+             data.source.size() <= 32 &&
+             data.source in ['chat_upload', 'ai_generated', 'local_upload', 'google_drive', 'google_photos'] &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 350000)) &&
+             (!('fileDataUrl' in data) || (data.fileDataUrl is string && data.fileDataUrl.size() <= 350000)) &&
+             (!('textContent' in data) || (data.textContent is string && data.textContent.size() <= 150000)) &&
+             (!('externalUrl' in data) || (data.externalUrl is string && data.externalUrl.size() <= 2000)) &&
+             (!('cloudFileId' in data) || (data.cloudFileId is string && data.cloudFileId.size() <= 256)) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
     // --- Collection: /users/{userId} (Public-safe account profile) ---
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
@@ -340,6 +394,38 @@ service cloud.firestore {
 
         allow delete: if false;
       }
+
+      // --- Subcollection: /users/{userId}/library/{itemId} (Per-User Library Files & Images) ---
+      match /library/{itemId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(itemId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow list: if isSignedIn() && isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(itemId) &&
+          isOwner(userId) &&
+          isValidUserLibraryItem(incoming(), userId, itemId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(itemId) &&
+          isOwner(userId) &&
+          isValidUserLibraryItem(incoming(), userId, itemId) &&
+          existing().userId == request.auth.uid &&
+          incoming().itemId == existing().itemId &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'fileName', 'folderName', 'imageUrl', 'fileDataUrl', 'textContent', 'externalUrl', 'updatedAt']);
+
+        allow delete: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(itemId) &&
+          isOwner(userId) &&
+          existing().userId == request.auth.uid;
+      }
     }
 
     // --- Collection: /usernames/{usernameKey} (Unique Username Index) ---
@@ -390,6 +476,14 @@ service cloud.firestore {
           'whatsappReplyStyle',
           'favoriteMatches',
           'favoriteTeams',
+          'favoriteLeagues',
+          'aiMemoryEnabled',
+          'newsEnabled',
+          'fastAnswers',
+          'personalizedSuggestions',
+          'webSearchEnabled',
+          'voiceAudioOutput',
+          'referenceRecordHistory',
           'updatedAt'
         ]);
 

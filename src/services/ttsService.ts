@@ -1,7 +1,6 @@
 import {
   getGeminiApiKeysArray,
   getUserCustomApiKey,
-  isCapacitorApkRuntime,
   resolveApiEndpoint,
 } from './geminiService';
 
@@ -34,30 +33,6 @@ export const KEVIN_TTS_VOICE_OPTIONS: KevinTtsVoiceOption[] = [
     emoji: '🧒',
   },
 ];
-
-const VOICE_STYLE_PROFILES: Record<
-  KevinTtsVoiceType,
-  { models: string[]; voiceNames: string[]; style: string }
-> = {
-  female: {
-    models: ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'],
-    voiceNames: ['Kore', 'Zephyr'],
-    style:
-      "Warm, articulate adult Rwandan woman (age ~28) from Kigali speaking fluent, authentic native Kinyarwanda (Ikinyarwanda cy'umwimerere). Pronounce Kinyarwanda vowels (a, e, i, o, u), tonal cadence, and consonant clusters (cy, by, ry, ny, sh, shy, pf, ts, mp, mb, nd, ng, rw, bw, tw, mw, kw) naturally and smoothly like a native Rwandan speaker. Speak any embedded English or French words cleanly.",
-  },
-  male: {
-    models: ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'],
-    voiceNames: ['Charon', 'Fenrir'],
-    style:
-      "Warm, confident, deep adult Rwandan man (age ~32) from Kigali speaking fluent, authentic native Kinyarwanda (Ikinyarwanda cy'umwimerere). Pronounce Kinyarwanda vowels (a, e, i, o, u), tonal rhythm, and consonant clusters (cy, by, ry, ny, sh, shy, pf, ts, mp, mb, nd, ng, rw, bw, tw, mw, kw) clearly with steady, natural Rwandan intonation. Speak any embedded English or French words cleanly.",
-  },
-  child: {
-    models: ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'],
-    voiceNames: ['Zephyr', 'Puck'],
-    style:
-      "Bright, cheerful, natural young Rwandan child (age 8 to 10) from Kigali with a genuinely youthful, higher-pitched child voice timbre, speaking fluent, authentic native Kinyarwanda (Ikinyarwanda cy'umwimerere). Articulate Kinyarwanda vowels (a, e, i, o, u) and consonant clusters (cy, by, ry, ny, sh, shy, pf, ts, mp, mb, nd, ng, rw, bw, tw, mw, kw) cleanly with natural childlike warmth and clarity.",
-  },
-};
 
 export function cleanTextForSpeech(rawText: string): string {
   if (!rawText) return '';
@@ -178,104 +153,39 @@ async function synthesizeChunkAudioUrl(
   const customApiKey = getUserCustomApiKey();
   const customApiKeys = getGeminiApiKeysArray();
 
-  // 1. Call server-side /api/tts endpoint
-  try {
-    const res = await fetch(resolveApiEndpoint('/api/tts'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text: chunkText,
-        voiceType,
-        customApiKey,
-        customApiKeys,
-      }),
-      signal,
-    });
+  // Call server-side /api/tts endpoint
+  const res = await fetch(resolveApiEndpoint('/api/tts'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text: chunkText,
+      voiceType,
+      customApiKey,
+      customApiKeys,
+    }),
+    signal,
+  });
 
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.audioBase64) {
-        const url = base64ToWavUrl(data.audioBase64, data.mimeType || 'audio/wav');
-        if (audioUrlCache.size > 40) {
-          const oldestKey = audioUrlCache.keys().next().value;
-          if (oldestKey) {
-            const oldUrl = audioUrlCache.get(oldestKey);
-            if (oldUrl) URL.revokeObjectURL(oldUrl);
-            audioUrlCache.delete(oldestKey);
-          }
-        }
-        audioUrlCache.set(cacheKey, url);
-        return url;
-      }
-    } else if (!isCapacitorApkRuntime() || customApiKeys.length === 0) {
-      const errJson = await res.json().catch(() => ({}));
-      throw new Error(errJson?.error || 'Ntibyashobotse gukora ijwi.');
-    }
-  } catch (err: any) {
-    if (err?.name === 'AbortError') throw err;
-    if (!isCapacitorApkRuntime() || customApiKeys.length === 0) {
-      throw err instanceof Error ? err : new Error('Ntibyashobotse gukora ijwi.');
-    }
-  }
-
-  // 2. Capacitor APK fallback with user's custom key if remote backend hasn't deployed /api/tts yet
-  const profile = VOICE_STYLE_PROFILES[voiceType];
-  let lastErr: Error | null = null;
-  for (const model of profile.models) {
-    for (const voiceName of profile.voiceNames) {
-      for (const apiKey of customApiKeys) {
-        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-        try {
-          const res = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [
-                  {
-                    role: 'user',
-                    parts: [
-                      {
-                        text: chunkText,
-                        speechMetadata: { style: profile.style },
-                      },
-                    ],
-                  },
-                ],
-                generationConfig: {
-                  responseModalities: ['AUDIO'],
-                  speechConfig: {
-                    voiceConfig: {
-                      prebuiltVoiceConfig: { voiceName },
-                    },
-                  },
-                },
-              }),
-              signal,
-            }
-          );
-          if (!res.ok) continue;
-          const json = await res.json();
-          const parts = json?.candidates?.[0]?.content?.parts || [];
-          const audioPart = parts.find((p: any) => p?.inlineData?.data);
-          if (audioPart?.inlineData?.data) {
-            const url = base64ToWavUrl(
-              audioPart.inlineData.data,
-              audioPart.inlineData.mimeType || 'audio/wav'
-            );
-            audioUrlCache.set(cacheKey, url);
-            return url;
-          }
-        } catch (err: any) {
-          if (err?.name === 'AbortError') throw err;
-          lastErr = err instanceof Error ? err : new Error('TTS request failed');
+  if (res.ok) {
+    const data = await res.json();
+    if (data?.audioBase64) {
+      const url = base64ToWavUrl(data.audioBase64, data.mimeType || 'audio/wav');
+      if (audioUrlCache.size > 40) {
+        const oldestKey = audioUrlCache.keys().next().value;
+        if (oldestKey) {
+          const oldUrl = audioUrlCache.get(oldestKey);
+          if (oldUrl) URL.revokeObjectURL(oldUrl);
+          audioUrlCache.delete(oldestKey);
         }
       }
+      audioUrlCache.set(cacheKey, url);
+      return url;
     }
+    throw new Error('Ntibyashobotse gukora ijwi.');
   }
 
-  throw lastErr || new Error('Ntibyashobotse kubona ijwi. Reba interineti cyangwa API key.');
+  const errJson = await res.json().catch(() => ({}));
+  throw new Error(errJson?.error || 'Ntibyashobotse kubona ijwi. Reba interineti cyangwa API key.');
 }
 
 export function stopReplySpeech(): void {

@@ -1,10 +1,18 @@
+import http from 'http';
 import express from 'express';
 import type { Request, Response } from 'express';
 import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel, Type, type FunctionDeclaration } from '@google/genai';
+import { WebSocketServer, WebSocket } from 'ws';
+import { GoogleGenAI, Modality, ThinkingLevel, Type, type FunctionDeclaration, type LiveServerMessage } from '@google/genai';
 import { startDailyNewsScheduler, syncDueNewsBriefings } from './serverNewsScheduler';
+import {
+  analyzeVideoLinkForChat,
+  detectVideoLinkInText,
+  type DetectedVideoLink,
+  type VideoLinkAnalysisResult,
+} from './serverVideoAnalyzer';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1998,7 +2006,7 @@ async function startServer() {
         return;
       }
 
-      const sttModels = ['gemini-3.5-transcribe', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
+      const sttModels = ['gemini-3.5-transcribe', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
       let lastErr: unknown = null;
       const invalidKeys = new Set<string>();
 
@@ -2040,9 +2048,7 @@ Most speakers speak Kinyarwanda (or natural Kinyarwanda mixed with French/Englis
               },
               ...(model === 'gemini-4-hydrogen'
                 ? { config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } }
-                : model.startsWith('gemini-2.5-')
-                  ? { config: { thinkingConfig: { thinkingBudget: 0 } } }
-                  : {}),
+                : {}),
             });
             sttPromise.catch(() => {});
 
@@ -2339,7 +2345,6 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
                 ],
               },
               config: {
-                temperature: 0,
                 maxOutputTokens: 90,
                 responseMimeType: 'application/json',
                 ...(model === 'gemini-4-hydrogen'
@@ -2520,7 +2525,7 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
       const modelErrors: string[] = [];
       const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const invalidKeys = new Set<string>();
-      const waModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
+      const waModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
 
       for (const model of waModels) {
         const waHasFallback = model !== waModels[waModels.length - 1];
@@ -2545,8 +2550,8 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
                   systemInstruction,
                   ...(model === 'gemini-4-hydrogen'
                     ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                    : model.startsWith('gemini-2.5-')
-                      ? { thinkingConfig: { thinkingBudget: 0 } }
+                    : model === 'gemini-3.1-flash-lite'
+                      ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
                       : {}),
                 },
               });
@@ -2610,6 +2615,7 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         customApiKeys,
         agentPermissions,
         savedContacts,
+        advancedSettings,
       } = req.body as {
         contents?: unknown[];
         userName?: string;
@@ -2627,6 +2633,13 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
           whatsappAutoReplyPausedUntil?: number;
         };
         savedContacts?: Array<{ name?: string; phone?: string }>;
+        advancedSettings?: {
+          fastAnswers?: boolean;
+          personalizedSuggestions?: boolean;
+          webSearchEnabled?: boolean;
+          voiceAudioOutput?: boolean;
+          referenceRecordHistory?: boolean;
+        };
       };
 
       if (!Array.isArray(contents) || contents.length === 0) {
@@ -2878,17 +2891,102 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
         return lines.join('\n');
       };
 
+      let detectedVideoLink: DetectedVideoLink | null = detectVideoLinkInText(latestUserText);
+      const isSendLinkMessagingCommand = Boolean(
+        detectedVideoLink
+        && /(?:oherez|whatsapp|sms|send\s+(?:this|the)\s+(?:link|video)\s+to)/i.test(latestUserText)
+      );
+
+      let isFollowUpVideoTurn = false;
+      // Support follow-up questions about a recently shared video link in this chat (even if the user doesn't repeat the word "video")
+      if (!detectedVideoLink && !hasAudioAttachment && Array.isArray(contents)) {
+        const hasOtherNonVideoUrl = /https?:\/\/[^\s]+/i.test(latestUserText);
+        const isStandaloneGreetingFollowup = /^(?:amakuru\s*(?:ki|yawe|yanyu|meza|ni\s*meza|gute)?|bite\s*(?:se)?|muraho|mwaramutse|mwiriwe|hello|hi|hey)[\s?!.,]*$/i.test(latestUserText.trim());
+        const isClearPhoneCommandFollowup = /(?:hamagar|terefon|oherez|curang|subiriz|budasubij|mpamagar|lark\s*player|larkplayer|audiomack|whatsapp|auto[\s_-]*reply)|\b(call|dial|send\s+sms|open\s+camera|make\s+call|play\s+.+\s+on\s+(?:youtube|audiomack|lark))\b/i.test(latestUserText);
+
+        if (!hasOtherNonVideoUrl && !isStandaloneGreetingFollowup && !isClearPhoneCommandFollowup) {
+          const prevUserTurns = (contents as any[])
+            .slice(0, -1)
+            .filter((t) => t?.role === 'user')
+            .slice(-6);
+
+          let matchedTurnsAgo = -1;
+          let matchedHit: DetectedVideoLink | null = null;
+          for (let i = prevUserTurns.length - 1; i >= 0; i--) {
+            const turnTxt = Array.isArray(prevUserTurns[i]?.parts)
+              ? prevUserTurns[i].parts.map((p: any) => (typeof p?.text === 'string' ? p.text : '')).join(' ')
+              : '';
+            const hit = detectVideoLinkInText(turnTxt);
+            if (hit) {
+              matchedHit = hit;
+              matchedTurnsAgo = prevUserTurns.length - i;
+              break;
+            }
+          }
+
+          if (matchedHit) {
+            const lastModelTurn = [...(contents as any[]).slice(0, -1)].reverse().find((t) => t?.role === 'model');
+            const lastModelText = Array.isArray(lastModelTurn?.parts)
+              ? lastModelTurn.parts.map((p: any) => (typeof p?.text === 'string' ? p.text : '')).join(' ')
+              : '';
+            const prevModelDiscussedVideo = /\b(?:video|videwo|youtube|tiktok|instagram|reel|short|link|munota)\b|\b\d{1,2}:\d{2}\b/i.test(lastModelText);
+            const hasFollowUpCue = /(?:video|videwo|clip|reel|short|shorts|tiktok|instagram|youtube|link|iy[oi]|yavuze|bavuze|avuga|bavuga|avuzwe|yavuzwe|yamuvuzeho|bamuvuzeho|yakivuzeho|bakivuzeho|yabavuzeho|babavuzeho|munota|iminota|isegonda|amasegonda|ryari|kangahe|igihe|aho|igice|gice|naho|kuri\s+we|kuri\s+ibo|kuri\s+iyo|sobanura|mbwira|ongera|subiramo|komeza|ukuri|ibindi|minute|minutes|second|seconds|timestamp|timecode|mention|mentioned|said|say|talk|spoke|about|quote|explain)/i.test(latestUserText);
+
+            if (hasFollowUpCue || matchedTurnsAgo <= 2 || prevModelDiscussedVideo) {
+              detectedVideoLink = matchedHit;
+              isFollowUpVideoTurn = true;
+            }
+          }
+        }
+      }
+
+      let videoAnalysis: VideoLinkAnalysisResult | null = null;
+      let videoLinkContext = '';
+      if (detectedVideoLink && !isSendLinkMessagingCommand) {
+        videoAnalysis = await analyzeVideoLinkForChat(detectedVideoLink).catch((err) => {
+          console.warn('Video link analysis error:', err);
+          return null;
+        });
+        if (videoAnalysis) {
+          videoLinkContext = videoAnalysis.contextText;
+        }
+      }
+      const isVideoLinkTurn = Boolean(videoAnalysis);
+
       const footballContext = buildServerFootballContext(`${latestUserText} ${recentHistoryFootballText}`);
+      const fastAnswersEnabled = advancedSettings?.fastAnswers === true;
+      const personalizedSuggestionsEnabled = advancedSettings?.personalizedSuggestions !== false;
+      const webSearchAllowed = advancedSettings?.webSearchEnabled !== false;
+      const referenceRecordHistoryEnabled = advancedSettings?.referenceRecordHistory !== false;
+
+      const advancedSettingsDirectives = [
+        fastAnswersEnabled && !isVideoLinkTurn
+          ? '[FAST ANSWERS MODE ENABLED]: Provide a fast, direct, concise, and helpful response grounded in your general AI knowledge. Avoid lengthy preambles.'
+          : '',
+        !personalizedSuggestionsEnabled
+          ? '[PERSONALIZED SUGGESTIONS DISABLED]: Answer the user\'s request directly without adding unsolicited personalized follow-up suggestions, extra tips, or next-step recommendations.'
+          : (!isVideoLinkTurn
+              ? '[PERSONALIZED SUGGESTIONS ENABLED]: When genuinely helpful for the user\'s question or ongoing topic, include brief, tailored suggestions or helpful next ideas aligned with their conversation context.'
+              : ''),
+        !webSearchAllowed && !isVideoLinkTurn
+          ? '[WEB SEARCH DISABLED]: Live Internet / Google search is currently turned OFF by the user. Answer directly from your built-in knowledge and the supplied context without claiming to search the live web.'
+          : '',
+        !referenceRecordHistoryEnabled
+          ? '[RECORD HISTORY REFERENCING DISABLED]: Answer solely based on the current message without referencing past chat history or previously recorded notes.'
+          : '',
+      ].filter(Boolean).join('\n');
 
       const systemInstruction = [
         turnLanguageDirective,
         KEVIN_SYSTEM_INSTRUCTION,
         usernameContext,
         customInstructionsContext,
-        userMemoriesContext,
+        referenceRecordHistoryEnabled ? userMemoriesContext : '',
+        advancedSettingsDirectives,
         audioInstruction,
         contactsContext,
         footballContext,
+        videoLinkContext,
         realTimeContext,
         turnLanguageDirective,
       ].filter(Boolean).join('\n\n');
@@ -2918,27 +3016,54 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
       let lastErr: unknown = null;
       const chatModelErrors: string[] = [];
       let streamStarted = false;
-      const isExplicitDeviceCommand = /(?:hamagar|terefon|oherez|curang|subiriz|budasubij|indirimbo|muzika|umuzik|miziki|ijwi|komeza|subiramo|ongeraho|fungur|fungir|shakish|nshakir|mpamagar|umvir|urutonde|auto[\s_-]*reply)|\b(call|dial|sms|send|whatsapp|youtube|play|song|music|audio\s*mack|audiomack|lark\s*player|larkplayer|lark|playlist|shuffle|repeat|loop|equalizer|eq|bass\s*boost|virtualizer|surround|reverb|loudness|preamp|treble|sleep\s*timer|lyrics|queue|next|previous|prev|volume|mute|unmute|favorite|repost|follow|download|offline|trending|library|ringtone|artists|albums|folders|now\s*playing|kamera|camera|funga|hagarika|pause|stop|resume|subukura|open|instagram|tiktok|spotify|maps|facebook|chrome|settings|subiza|unread)\b/i.test(latestUserText) || /(?:60\s*hz|230\s*hz|910\s*hz|3\.6\s*khz|14\s*khz)/i.test(latestUserText) || (/\bbass\b/i.test(latestUserText) && /(?:ongera|gabanya|shyira|hindur|fungur|funga|zimya|\bboost\b|\bset\b|\d+\s*%)/i.test(latestUserText));
+      const isExplicitDeviceCommand = !isVideoLinkTurn && (
+        /(?:hamagar|terefon|oherez|curang|subiriz|budasubij|indirimbo|muzika|umuzik|miziki|ijwi|komeza|subiramo|ongeraho|fungur|fungir|shakish|nshakir|mpamagar|umvir|urutonde|auto[\s_-]*reply)|\b(call|dial|sms|send|whatsapp|youtube|play|song|music|audio\s*mack|audiomack|lark\s*player|larkplayer|lark|playlist|shuffle|repeat|loop|equalizer|eq|bass\s*boost|virtualizer|surround|reverb|loudness|preamp|treble|sleep\s*timer|lyrics|queue|next|previous|prev|volume|mute|unmute|favorite|repost|follow|download|offline|trending|library|ringtone|artists|albums|folders|now\s*playing|kamera|camera|funga|hagarika|pause|stop|resume|subukura|open|instagram|tiktok|spotify|maps|facebook|chrome|settings|subiza|unread)\b/i.test(latestUserText)
+        || /(?:60\s*hz|230\s*hz|910\s*hz|3\.6\s*khz|14\s*khz)/i.test(latestUserText)
+        || (/\bbass\b/i.test(latestUserText) && /(?:ongera|gabanya|shyira|hindur|fungur|funga|zimya|\bboost\b|\bset\b|\d+\s*%)/i.test(latestUserText))
+      );
       const isAmakuruGreeting = /^(?:amakuru\s*(?:ki|yawe|yanyu|meza|ni\s*meza|gute)?|bite\s*(?:se)?|muraho|mwaramutse|mwiriwe)[\s?!.,]*$/i.test(latestUserText);
       const shouldTryWebSearch = Boolean(
-        latestUserText
+        webSearchAllowed
+        && latestUserText
+        && !isVideoLinkTurn
         && !hasAudioAttachment
         && !isExplicitDeviceCommand
         && !isAmakuruGreeting
         && latestUserText.trim().length > 2
       );
-      const modelsToTry = hasAudioAttachment
-        ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']
-        : shouldTryWebSearch
-          ? ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-3.5-flash-lite']
-          : selectedModel === 'Prodix pro'
-            ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']
-            : selectedModel === 'Kevin 1.3 Lite'
-              ? ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash']
-              : ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
+      const needsDeepVideoModel = Boolean(
+        isVideoLinkTurn
+        && (
+          isFollowUpVideoTurn
+          || selectedModel === 'Prodix pro'
+          || (videoAnalysis?.durationSec && videoAnalysis.durationSec > 180)
+          || (videoAnalysis?.platform === 'youtube' && !videoAnalysis.durationSec && !/\/shorts\//i.test(videoAnalysis.url))
+        )
+      );
+      const modelsToTry = isVideoLinkTurn
+        ? (needsDeepVideoModel
+            ? ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen']
+            : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'])
+        : hasAudioAttachment
+          ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash']
+          : fastAnswersEnabled
+            ? ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash']
+            : shouldTryWebSearch
+              ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
+              : selectedModel === 'Prodix pro'
+                ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
+                : selectedModel === 'Kevin 1.3 Lite'
+                  ? ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash']
+                  : ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
 
       const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-      const firstModelTimeoutMs = shouldTryWebSearch ? 9500 : (hasAudioAttachment ? 10500 : 6500);
+      const firstModelTimeoutMs = isVideoLinkTurn
+        ? (needsDeepVideoModel ? 42000 : 35000)
+        : fastAnswersEnabled && !shouldTryWebSearch
+          ? 4500
+          : shouldTryWebSearch
+            ? 9500
+            : (hasAudioAttachment ? 10500 : 6500);
 
       const ensureStreamHeaders = () => {
         if (!streamStarted && !res.headersSent) {
@@ -2987,9 +3112,14 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
       };
 
       const invalidKeys = new Set<string>();
-      const phases: Array<'search' | 'rss_text' | 'device'> = shouldTryWebSearch
-        ? ['search', 'rss_text']
-        : ['device'];
+      type ChatPhase = 'search' | 'rss_text' | 'device' | 'video_media' | 'video_url_context' | 'video_fallback';
+      const phases: ChatPhase[] = isVideoLinkTurn && videoAnalysis
+        ? (videoAnalysis.mediaParts.length > 0
+            ? ['video_media', 'video_fallback']
+            : ['video_url_context', 'video_fallback'])
+        : shouldTryWebSearch
+          ? ['search', 'rss_text']
+          : ['device'];
 
       const rssPromise: Promise<{ contextText: string; sources: Array<{ title: string; url: string }> }> | null = shouldTryWebSearch
         ? fetchLiveWebSearchContext(latestUserText).catch(() => ({ contextText: '', sources: [] }))
@@ -3019,12 +3149,41 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
               },
             ];
           }
+        } else if (phase === 'video_media' && videoAnalysis) {
+          phaseSources = videoAnalysis.sources;
+          phaseContents = [
+            ...effectiveContents.slice(0, -1),
+            {
+              role: 'user',
+              parts: [
+                ...videoAnalysis.mediaParts,
+                ...((effectiveContents[effectiveContents.length - 1] as any)?.parts || []),
+              ],
+            },
+          ];
+        } else if ((phase === 'video_url_context' || phase === 'video_fallback') && videoAnalysis) {
+          phaseSources = videoAnalysis.sources;
+          const safeThumbs = !videoAnalysis.isUnavailable ? videoAnalysis.fallbackImageParts : [];
+          const fallbackNote = phase === 'video_fallback' && videoAnalysis.hasActualVideo
+            ? '\n\n[FALLBACK NOTE]: Direct video playback was restricted or unavailable for this request. Rely STRICTLY on the verified metadata/transcript and attached preview image (if any) without guessing unseen content; if not enough details exist to describe the video, honestly tell the user what could not be accessed.'
+            : '';
+          phaseContents = [
+            ...effectiveContents.slice(0, -1),
+            {
+              role: 'user',
+              parts: [
+                ...safeThumbs,
+                ...((effectiveContents[effectiveContents.length - 1] as any)?.parts || []),
+                ...(fallbackNote ? [{ text: fallbackNote }] : []),
+              ],
+            },
+          ];
         }
 
         const phaseModels = phase === 'rss_text'
           ? (selectedModel === 'Prodix pro'
-              ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']
-              : ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'])
+              ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
+              : ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'])
           : modelsToTry;
 
         let jumpToNextPhase = false;
@@ -3032,9 +3191,17 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
           if (jumpToNextPhase) break;
           const hasFallbackModel = modelName !== phaseModels[phaseModels.length - 1];
           const modelThinkingConfig = modelName === 'gemini-4-hydrogen'
-            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-            : modelName.startsWith('gemini-2.5-')
-              ? { thinkingConfig: { thinkingBudget: selectedModel === 'Prodix pro' ? 512 : 0 } }
+            ? {
+                thinkingConfig: {
+                  thinkingLevel: fastAnswersEnabled && phase !== 'video_media'
+                    ? ThinkingLevel.MINIMAL
+                    : (selectedModel === 'Prodix pro' && phase !== 'video_media')
+                      ? ThinkingLevel.MEDIUM
+                      : ThinkingLevel.LOW,
+                },
+              }
+            : modelName === 'gemini-3.1-flash-lite'
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
               : {};
 
           for (let keyIdx = 0; keyIdx < availableKeys.length; keyIdx++) {
@@ -3075,7 +3242,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                   ? `${systemInstruction}\n\n[MANDATORY LIVE GOOGLE SEARCH]: Today in Rwanda (CAT) is ${getKigaliTodayLabel()}. You MUST execute Google Search right now to find the CURRENT, LIVE real-time facts on the internet before answering. NEVER guess from outdated 2023/2024/2025 training knowledge (e.g., former coaches, former leaders, or old rosters) and NEVER mismatch weekday names with dates.`
                   : systemInstruction;
 
-                const consumeStream = async (toolMode: 'search' | 'device' | 'none') => {
+                const consumeStream = async (toolMode: 'search' | 'url_context' | 'device' | 'none') => {
                   const streamPromise = ai.models.generateContentStream({
                     model: modelName,
                     contents: phaseContents as any,
@@ -3083,21 +3250,26 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                       systemInstruction: effectiveSystemInstruction,
                       ...(toolMode === 'search'
                         ? { tools: [{ googleSearch: {} }] }
-                        : toolMode === 'device'
-                          ? { tools: [{ functionDeclarations: deviceActionDeclarations }] }
-                          : {}),
+                        : toolMode === 'url_context'
+                          ? { tools: [{ urlContext: {} }] }
+                          : toolMode === 'device'
+                            ? { tools: [{ functionDeclarations: deviceActionDeclarations }] }
+                            : {}),
                       ...modelThinkingConfig,
                     },
                   });
                   streamPromise.catch(() => {});
 
+                  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
                   const responseStream = !isLastAttemptOverall
                     ? await Promise.race([
                         streamPromise,
-                        new Promise<never>((_, reject) =>
-                          setTimeout(() => reject(new Error('503 Model response timed out during high demand')), firstModelTimeoutMs)
-                        ),
-                      ])
+                        new Promise<never>((_, reject) => {
+                          timeoutHandle = setTimeout(() => reject(new Error('503 Model response timed out during high demand')), firstModelTimeoutMs);
+                        }),
+                      ]).finally(() => {
+                        if (timeoutHandle) clearTimeout(timeoutHandle);
+                      })
                     : await streamPromise;
 
                   for await (const chunk of responseStream) {
@@ -3130,7 +3302,9 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
 
                 if (phase === 'search') {
                   await consumeStream('search');
-                } else if (phase === 'rss_text') {
+                } else if (phase === 'video_url_context') {
+                  await consumeStream('url_context');
+                } else if (phase === 'rss_text' || phase === 'video_media' || phase === 'video_fallback') {
                   await consumeStream('none');
                 } else {
                   await consumeStream('device');
@@ -3219,9 +3393,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                             systemInstruction,
                             ...(rescueModel === 'gemini-4-hydrogen'
                               ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                              : rescueModel.startsWith('gemini-2.5-')
-                                ? { thinkingConfig: { thinkingBudget: 0 } }
-                                : {}),
+                              : {}),
                           },
                         });
                         rescuePromise.catch(() => {});
@@ -3259,14 +3431,26 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                   return;
                 }
 
-                if (phase === 'search') {
-                  console.warn(`[Search Phase] ${modelName} key #${keyIdx + 1} failed (${errorText}).`);
+                if (phase === 'search' || phase === 'video_media' || phase === 'video_url_context') {
+                  if (hasFallbackModel || phase !== phases[phases.length - 1]) {
+                    console.info(`[${phase}] ${modelName} key #${keyIdx + 1} fallback (${errorText}).`);
+                  } else {
+                    console.warn(`[${phase}] ${modelName} key #${keyIdx + 1} failed (${errorText}).`);
+                  }
                   if (isInvalidApiKeyError(error, combinedText)) {
                     invalidKeys.add(key);
                     break;
                   }
                   if (isRotateKeyError) {
                     break;
+                  }
+                  if (phase === 'video_media' || phase === 'video_url_context') {
+                    // For unsupported/restricted video media (e.g. private YouTube link or blocked urlContext), cleanly fall back to video_fallback
+                    if (!isUnavailableError && !isModelNotFound) {
+                      jumpToNextPhase = true;
+                      abortModelLoop = true;
+                      break;
+                    }
                   }
                   if (!hasFallbackModel) {
                     jumpToNextPhase = true;
@@ -3313,9 +3497,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                           ...(phase === 'device' ? { tools: [{ functionDeclarations: deviceActionDeclarations }] } : {}),
                           ...(rescueModel === 'gemini-4-hydrogen'
                             ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                            : rescueModel.startsWith('gemini-2.5-')
-                              ? { thinkingConfig: { thinkingBudget: 0 } }
-                              : {}),
+                            : {}),
                         },
                       });
                       fallbackPromise.catch(() => {});
@@ -3399,19 +3581,22 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
       const {
         userMessage,
         assistantReply,
+        recentContext,
         existingMemories,
         customApiKey,
         customApiKeys,
       } = req.body as {
         userMessage?: string;
         assistantReply?: string;
-        existingMemories?: Array<{ id?: string; category?: string; content?: string }>;
+        recentContext?: string;
+        existingMemories?: Array<{ id?: string; category?: string; importance?: number; content?: string }>;
         customApiKey?: string;
         customApiKeys?: string[];
       };
 
       const trimmedMsg = typeof userMessage === 'string' ? userMessage.trim() : '';
       const trimmedReply = typeof assistantReply === 'string' ? assistantReply.trim() : '';
+      const trimmedContext = typeof recentContext === 'string' ? recentContext.trim() : '';
       if (!trimmedMsg && !trimmedReply) {
         res.json({ operations: [] });
         return;
@@ -3430,31 +3615,39 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
         : [];
       const existingSummary = safeMemories.length > 0
         ? safeMemories
-            .map((m) => `{ "id": ${JSON.stringify(String(m.id || ''))}, "category": ${JSON.stringify(String(m.category || 'fact'))}, "content": ${JSON.stringify(String(m.content || ''))} }`)
+            .map((m) => `{ "id": ${JSON.stringify(String(m.id || ''))}, "category": ${JSON.stringify(String(m.category || 'fact'))}, "importance": ${Number.isFinite(Number(m.importance)) ? Math.round(Number(m.importance)) : 6}, "content": ${JSON.stringify(String(m.content || ''))} }`)
             .join('\n')
         : '(none)';
 
-      const memorySystemPrompt = `You are a silent AI Memory Manager for a personal assistant app (like ChatGPT Memory).
-Analyze the user's latest message (and assistant reply for context) alongside the user's EXISTING MEMORIES.
+      const memorySystemPrompt = `You are a selective, intelligent AI Memory Manager for IZI AI.
+Analyze the latest user message, recent short-term conversation context, and EXISTING MEMORIES.
+CRITICAL PRINCIPLE: DO NOT save ordinary conversation messages, general Q&A, or temporary requests.
 
-Return ONLY durable, meaningful, personal facts worth remembering across future conversations:
-- identity: name, profession, studies, age/birthday, location/city/country, family/relationships, languages.
-- preference: favorite football teams, music, food, hobbies, communication style, preferred tools.
-- fact: ongoing projects, goals, skills, schedules, possessions, important life facts.
-- instruction: recurring rules for how AI should reply or help.
-- context: important medium-term situations.
+Only extract durable, high-value personal information mapped cleanly to these categories:
+1. LONG-TERM USER MEMORY:
+   - "identity": preferred name, profession, educational background, location, spoken languages, roles.
+   - "fact": programming/technical experience, long-term goals, frequently used technologies/tools, important life facts.
+2. EPISODIC MEMORY:
+   - "episodic": important past experiences, projects started/built, technical issues solved, key decisions made, unfinished tasks, milestones (written concisely with optional date/context).
+   - "context": significant medium-term situations (e.g., exam preparation or active sprint).
+3. PREFERENCE MEMORY:
+   - "preference": recurring likes/preferences, learning level (beginner/advanced), preferred response length, preferred tech stack, favorite teams/interests.
+   - "instruction": recurring rules for how the assistant should communicate (e.g., "Always reply in Kinyarwanda", "Prefer step-by-step explanations with practical examples").
 
-STRICT RULES:
-1. DO NOT save temporary queries, greetings, live score lookups, general knowledge questions, passwords, or OTP codes.
-2. Write each memory concisely in clear Kinyarwanda or English matching the user's language (e.g., "Izina rye ni Kevin.", "Akunda ikipe ya Arsenal.").
-3. Avoid duplicates if an existing memory already states the same fact.
-4. Use "update" with the exact existing "id" when correcting or updating a prior memory; use "delete" with the exact existing "id" when the user asks to forget/remove something.
-5. Return { "operations": [] } if nothing lasting should change.`;
+STRICT FILTERING RULES:
+1. IGNORE greetings, small talk, general questions ("What is React?", "Who plays today?"), temporary one-off commands ("translate this", "summarize this paragraph", "call John"), and ephemeral remarks.
+2. NEVER save passwords, PINs, OTP verification codes, API keys, auth tokens, or financial secrets.
+3. Avoid duplicates or paraphrased repeats if EXISTING MEMORIES already covers the same fact.
+4. Use "update" with the exact existing "id" ONLY when correcting or superseding a conflicting existing memory (e.g. switched preferred language from English to Kinyarwanda, changed role). Keep compatible facts separate (e.g. learning Python + started learning JavaScript).
+5. Use "delete" with the exact existing "id" when the user explicitly asks to forget/remove something.
+6. Provide an "importance" integer from 1 to 10 (9-10: core identity/instructions, 7-8: key projects/decisions/preferences, 5-6: useful background).
+7. Return { "operations": [] } when nothing durable should be saved or updated.`;
 
       const promptPayload = [
         `EXISTING MEMORIES:\n${existingSummary}`,
-        `USER MESSAGE:\n${trimmedMsg.slice(0, 2000)}`,
-        trimmedReply ? `ASSISTANT REPLY (context only):\n${trimmedReply.slice(0, 1200)}` : '',
+        trimmedContext ? `RECENT CONVERSATION CONTEXT:\n${trimmedContext.slice(0, 1500)}` : '',
+        `LATEST USER MESSAGE:\n${trimmedMsg.slice(0, 2000)}`,
+        trimmedReply ? `LATEST ASSISTANT REPLY (context only):\n${trimmedReply.slice(0, 1200)}` : '',
       ].filter(Boolean).join('\n\n');
 
       const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
@@ -3485,6 +3678,7 @@ STRICT RULES:
                           action: { type: Type.STRING },
                           id: { type: Type.STRING },
                           category: { type: Type.STRING },
+                          importance: { type: Type.NUMBER },
                           content: { type: Type.STRING },
                         },
                       },
@@ -3523,7 +3717,7 @@ STRICT RULES:
         customApiKey,
         customApiKeys,
       } = req.body as {
-        memories?: Array<{ id?: string; category?: string; content?: string }>;
+        memories?: Array<{ id?: string; category?: string; importance?: number; content?: string }>;
         userName?: string;
         customApiKey?: string;
         customApiKeys?: string[];
@@ -3543,12 +3737,21 @@ STRICT RULES:
         return;
       }
 
+      const mapLayer = (cat: string) => {
+        if (cat === 'preference' || cat === 'instruction') return 'preference';
+        if (cat === 'episodic' || cat === 'context') return 'episodic';
+        return 'long_term';
+      };
+
       const memoryLines = safeMemories
-        .map((m) => `- [${String(m.category || 'fact')}] ${String(m.content || '').trim()}`)
+        .map((m) => `- [${mapLayer(String(m.category || 'fact'))}/${String(m.category || 'fact')}] ${String(m.content || '').trim()}`)
         .join('\n');
 
-      const summaryPrompt = `You are generating a clean, warm, ChatGPT-style "Memory summary" for user "${typeof userName === 'string' && userName.trim() ? userName.trim() : 'the user'}".
-Organize ALL known facts below into clear, readable sections with concise bullet points (use the primary language used in the memories, e.g., Kinyarwanda if most memories are in Kinyarwanda, or English if in English; use natural headings like "Umwirondoro n'Ubuzima", "Ibyo ukunda", "Amabwiriza n'Ibikorwa", or "About You", "Preferences", "Instructions & Context").
+      const summaryPrompt = `You are generating a clean, warm "Memory summary" for user "${typeof userName === 'string' && userName.trim() ? userName.trim() : 'the user'}".
+Organize ALL known facts below cleanly under clear sections matching our 3 persistent memory pillars (use the primary language present in the memories—Kinyarwanda or English):
+1. Long-Term Memory (Umwirondoro, Ubumenyi & Intego / Identity, Skills & Goals)
+2. Episodic Memory (Imishinga, Ibyemezo & Amateka / Past Projects, Decisions & Milestones)
+3. Preference Memory (Ibyo Ukunda & Amabwiriza / Communication Style & Preferences)
 STRICT RULES:
 - Include ONLY facts present in the memory list below; never invent details.
 - Merge overlapping bullets cleanly into natural statements.
@@ -3607,7 +3810,7 @@ ${memoryLines}`;
         customApiKeys,
       } = req.body as {
         prompt?: string;
-        memories?: Array<{ id?: string; category?: string; content?: string }>;
+        memories?: Array<{ id?: string; category?: string; importance?: number; content?: string }>;
         userName?: string;
         customApiKey?: string;
         customApiKeys?: string[];
@@ -3630,24 +3833,25 @@ ${memoryLines}`;
         : [];
       const existingSummary = safeMemories.length > 0
         ? safeMemories
-            .map((m) => `{ "id": ${JSON.stringify(String(m.id || ''))}, "category": ${JSON.stringify(String(m.category || 'fact'))}, "content": ${JSON.stringify(String(m.content || ''))} }`)
+            .map((m) => `{ "id": ${JSON.stringify(String(m.id || ''))}, "category": ${JSON.stringify(String(m.category || 'fact'))}, "importance": ${Number.isFinite(Number(m.importance)) ? Math.round(Number(m.importance)) : 6}, "content": ${JSON.stringify(String(m.content || ''))} }`)
             .join('\n')
         : '(none)';
 
       const askOrUpdateSystemPrompt = `You are the AI Memory Assistant inside the "Memory summary" panel for user "${typeof userName === 'string' && userName.trim() ? userName.trim() : 'the user'}".
-The user can either ASK a question about what you remember about them OR ask you to ADD, UPDATE, or DELETE/FORGET memories.
+The user can either ASK a question about what you remember about them OR ask you to ADD, UPDATE, or DELETE/FORGET memories (spanning Long-Term identity/fact, Episodic project/milestone/context, and Preference/instruction).
 
 Analyze the user's request alongside EXISTING MEMORIES and return valid JSON:
 {
   "reply": "Warm, concise answer or confirmation in the EXACT language of the user's request (Kinyarwanda or English).",
   "operations": [
-    { "action": "add" | "update" | "delete", "id": "existing_id_for_update_or_delete", "category": "identity" | "preference" | "fact" | "instruction" | "context", "content": "concise fact" }
+    { "action": "add" | "update" | "delete", "id": "existing_id_for_update_or_delete", "category": "identity" | "fact" | "episodic" | "context" | "preference" | "instruction", "importance": 1-10, "content": "concise durable fact" }
   ]
 }
 
 RULES:
-- If the user is only asking a question (e.g. "What is my favorite team?", "Uzi iki kuri njye?"), return "operations": [] and answer accurately using EXISTING MEMORIES.
-- If the user tells you new information, corrects an existing fact, or asks you to forget something, include the exact "add", "update" (with existing "id"), or "delete" (with existing "id") operations and confirm clearly in "reply".`;
+- NEVER store passwords, PINs, OTPs, API keys, or tokens. If asked to store secrets, refuse gently in "reply" with "operations": [].
+- If the user is only asking a question (e.g. "What do you remember about my coding experience?", "Uzi iki kuri njye?"), return "operations": [] and answer accurately using EXISTING MEMORIES.
+- If the user tells you new durable information, corrects an existing fact/preference, or asks you to forget something, include the exact "add", "update" (with existing "id"), or "delete" (with existing "id") operations and confirm clearly in "reply".`;
 
       const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
       for (const modelName of models) {
@@ -3678,6 +3882,7 @@ RULES:
                           action: { type: Type.STRING },
                           id: { type: Type.STRING },
                           category: { type: Type.STRING },
+                          importance: { type: Type.NUMBER },
                           content: { type: Type.STRING },
                         },
                       },
@@ -3712,6 +3917,115 @@ RULES:
     }
   });
 
+  app.post('/api/library/extract', async (req: Request, res: Response) => {
+    try {
+      const { base64, mimeType, fileName, customApiKey, customApiKeys } = req.body as {
+        base64?: string;
+        mimeType?: string;
+        fileName?: string;
+        customApiKey?: string;
+        customApiKeys?: string[];
+      };
+
+      const rawBase64 = typeof base64 === 'string'
+        ? base64.replace(/^data:[^;]+;base64,/, '').trim()
+        : '';
+      if (!rawBase64) {
+        res.status(400).json({ error: 'Missing base64 file data.' });
+        return;
+      }
+
+      const availableKeys = getServerApiKeys(customApiKeys || customApiKey);
+      if (availableKeys.length === 0) {
+        res.status(500).json({ error: 'Nta Gemini API key yabonetse.' });
+        return;
+      }
+
+      const cleanMime = typeof mimeType === 'string' && mimeType.trim()
+        ? mimeType.trim()
+        : 'application/pdf';
+      const safeName = typeof fileName === 'string' && fileName.trim()
+        ? fileName.trim().slice(0, 180)
+        : 'Document';
+      const isImage = cleanMime.startsWith('image/');
+      const prompt = isImage
+        ? `Extract any visible text (OCR) accurately and provide a concise factual description of what is shown in "${safeName}" so the user can search and analyze this image later.`
+        : `Extract the full readable text, headings, tables, and key data cleanly from "${safeName}" without omitting details or inventing information. Output clean plain text / markdown only.`;
+
+      const extractModels = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+      const invalidKeys = new Set<string>();
+      let lastErr: unknown = null;
+
+      for (const modelName of extractModels) {
+        for (let keyIdx = 0; keyIdx < availableKeys.length; keyIdx++) {
+          const key = availableKeys[keyIdx];
+          if (invalidKeys.has(key)) continue;
+
+          try {
+            const ai = new GoogleGenAI({
+              apiKey: key,
+              httpOptions: {
+                apiVersion: 'v1beta',
+                headers: { 'User-Agent': 'aistudio-build' },
+              },
+            });
+
+            const extractPromise = ai.models.generateContent({
+              model: modelName,
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    { text: prompt },
+                    {
+                      inlineData: {
+                        mimeType: cleanMime,
+                        data: rawBase64,
+                      },
+                    },
+                  ],
+                },
+              ],
+              config: {
+                ...(modelName === 'gemini-3.1-flash-lite'
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+                  : {}),
+              },
+            });
+            extractPromise.catch(() => {});
+
+            const response = await Promise.race([
+              extractPromise,
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error('503 Document extract timed out')), 25000)
+              ),
+            ]);
+
+            const extracted = (response.text || '').trim().slice(0, 120000);
+            res.json({ textContent: extracted, model: modelName });
+            return;
+          } catch (err: any) {
+            lastErr = err;
+            const msg = err instanceof Error ? err.message : String(err);
+            const readable = extractReadableError(err);
+            const combined = `${msg} ${readable}`;
+            if (isInvalidApiKeyError(err, combined)) {
+              invalidKeys.add(key);
+              break;
+            }
+            if (shouldRotateApiKey(err, combined)) {
+              break;
+            }
+          }
+        }
+      }
+
+      res.status(500).json({ error: extractReadableError(lastErr) || 'Failed to extract file content.' });
+    } catch (error) {
+      res.status(500).json({ error: extractReadableError(error) || 'Failed to extract file content.' });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -3727,7 +4041,230 @@ RULES:
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = http.createServer(app);
+  const liveWss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (request, socket, head) => {
+    try {
+      const reqUrl = new URL(request.url || '/', 'http://localhost');
+      if (reqUrl.pathname === '/api/live' || reqUrl.pathname === '/live') {
+        liveWss.handleUpgrade(request, socket, head, (ws) => {
+          liveWss.emit('connection', ws, request);
+        });
+      } else {
+        socket.destroy();
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  liveWss.on('connection', (clientWs: WebSocket) => {
+    let liveSession: Awaited<ReturnType<InstanceType<typeof GoogleGenAI>['live']['connect']>> | null = null;
+    let isClosed = false;
+    let isConnecting = false;
+    const pendingClientMessages: Array<Record<string, any>> = [];
+
+    const safeSend = (payload: Record<string, any>) => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(JSON.stringify(payload));
+      }
+    };
+
+    const forwardToSession = (msg: Record<string, any>) => {
+      if (!liveSession || isClosed) return;
+      try {
+        if (msg.type === 'audio' && typeof msg.data === 'string' && msg.data.length > 0) {
+          liveSession.sendRealtimeInput({
+            audio: {
+              data: msg.data,
+              mimeType: typeof msg.mimeType === 'string' ? msg.mimeType : 'audio/pcm;rate=16000',
+            },
+          });
+        } else if (msg.type === 'video' && typeof msg.data === 'string' && msg.data.length > 0) {
+          liveSession.sendRealtimeInput({
+            video: {
+              data: msg.data,
+              mimeType: typeof msg.mimeType === 'string' ? msg.mimeType : 'image/jpeg',
+            },
+          });
+        } else if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
+          liveSession.sendRealtimeInput({ text: msg.text.trim() });
+        } else if (msg.type === 'toolResponse' && Array.isArray(msg.functionResponses)) {
+          liveSession.sendToolResponse({ functionResponses: msg.functionResponses });
+        }
+      } catch (err: any) {
+        safeSend({ type: 'error', error: extractReadableError(err) });
+      }
+    };
+
+    const connectUpstream = async (setupMsg?: Record<string, any>) => {
+      if (isConnecting || liveSession || isClosed) return;
+      isConnecting = true;
+
+      const availableKeys = getServerApiKeys(setupMsg?.customApiKeys || setupMsg?.customApiKey);
+      if (availableKeys.length === 0) {
+        safeSend({ type: 'error', error: 'Nta Gemini API key yabonetse.' });
+        try { clientWs.close(); } catch {}
+        return;
+      }
+
+      const voiceName = typeof setupMsg?.voiceName === 'string' && setupMsg.voiceName.trim()
+        ? setupMsg.voiceName.trim()
+        : 'Zephyr';
+      const setupCustom = typeof setupMsg?.customInstructions === 'string' && setupMsg.customInstructions.trim()
+        ? `\n\nUSER CUSTOM INSTRUCTIONS:\n${setupMsg.customInstructions.trim()}`
+        : '';
+      const setupUserName = typeof setupMsg?.userName === 'string' && setupMsg.userName.trim()
+        ? setupMsg.userName.trim()
+        : 'Incuti yanjye';
+      const systemInstruction = typeof setupMsg?.systemInstruction === 'string' && setupMsg.systemInstruction.trim()
+        ? setupMsg.systemInstruction.trim()
+        : `${KEVIN_SYSTEM_INSTRUCTION}\n\nUser Name: '${setupUserName}'.${setupCustom}`;
+
+      let connected = false;
+      let lastConnectErr: unknown = null;
+
+      for (const apiKey of availableKeys) {
+        if (isClosed) break;
+        try {
+          const ai = new GoogleGenAI({
+            apiKey,
+            httpOptions: {
+              apiVersion: 'v1beta',
+              headers: { 'User-Agent': 'aistudio-build' },
+            },
+          });
+          const session = await ai.live.connect({
+            model: 'gemini-3.8-live',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
+              },
+              systemInstruction,
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              tools: [{ functionDeclarations: deviceActionDeclarations }],
+            },
+            callbacks: {
+              onopen: () => {
+                safeSend({ type: 'ready' });
+              },
+              onmessage: (msg: LiveServerMessage) => {
+                if (isClosed) return;
+                if (msg.serverContent?.interrupted) {
+                  safeSend({ type: 'interrupted' });
+                }
+                const parts = msg.serverContent?.modelTurn?.parts || [];
+                for (const part of parts) {
+                  if (part.inlineData?.data) {
+                    safeSend({
+                      type: 'audio',
+                      data: part.inlineData.data,
+                      mimeType: part.inlineData.mimeType || 'audio/pcm;rate=24000',
+                    });
+                  }
+                  if (part.text) {
+                    safeSend({ type: 'text', text: part.text });
+                  }
+                }
+                const inTranscript = (msg.serverContent as any)?.inputTranscription?.text;
+                if (inTranscript) {
+                  safeSend({ type: 'inputTranscript', text: inTranscript });
+                }
+                const outTranscript = (msg.serverContent as any)?.outputTranscription?.text;
+                if (outTranscript) {
+                  safeSend({ type: 'outputTranscript', text: outTranscript });
+                }
+                if (msg.toolCall?.functionCalls && msg.toolCall.functionCalls.length > 0) {
+                  safeSend({ type: 'toolCall', functionCalls: msg.toolCall.functionCalls });
+                }
+                if (msg.serverContent?.turnComplete) {
+                  safeSend({ type: 'turnComplete' });
+                }
+              },
+              onerror: (err: any) => {
+                safeSend({ type: 'error', error: extractReadableError(err) });
+              },
+              onclose: () => {
+                if (!isClosed) {
+                  isClosed = true;
+                  try { clientWs.close(); } catch {}
+                }
+              },
+            },
+          });
+
+          if (isClosed) {
+            try { session.close(); } catch {}
+            return;
+          }
+          liveSession = session;
+          connected = true;
+          while (pendingClientMessages.length > 0) {
+            const nextMsg = pendingClientMessages.shift();
+            if (nextMsg) forwardToSession(nextMsg);
+          }
+          break;
+        } catch (err) {
+          lastConnectErr = err;
+        }
+      }
+
+      if (!connected && !isClosed) {
+        safeSend({ type: 'error', error: extractReadableError(lastConnectErr || 'Unable to connect Live API') });
+        try { clientWs.close(); } catch {}
+      }
+    };
+
+    const autoConnectTimer = setTimeout(() => {
+      if (!isConnecting && !liveSession && !isClosed) {
+        void connectUpstream();
+      }
+    }, 200);
+
+    clientWs.on('message', (rawData) => {
+      if (isClosed) return;
+      try {
+        const msg = JSON.parse(rawData.toString()) as Record<string, any>;
+        if (msg.type === 'setup') {
+          clearTimeout(autoConnectTimer);
+          void connectUpstream(msg);
+          return;
+        }
+        if (msg.type === 'close') {
+          clearTimeout(autoConnectTimer);
+          isClosed = true;
+          try { liveSession?.close(); } catch {}
+          try { clientWs.close(); } catch {}
+          return;
+        }
+        if (!liveSession) {
+          pendingClientMessages.push(msg);
+          if (!isConnecting) {
+            clearTimeout(autoConnectTimer);
+            void connectUpstream();
+          }
+          return;
+        }
+        forwardToSession(msg);
+      } catch {
+        // Ignore malformed client packets
+      }
+    });
+
+    clientWs.on('close', () => {
+      clearTimeout(autoConnectTimer);
+      isClosed = true;
+      try { liveSession?.close(); } catch {}
+      liveSession = null;
+    });
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
     console.log(`Kevin AI server listening on http://0.0.0.0:${PORT}`);
     startDailyNewsScheduler(() => getServerApiKeys());
 

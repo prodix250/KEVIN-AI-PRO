@@ -4,18 +4,33 @@
  */
 
 import { useState, useEffect, useRef } from 'react';
-import { Send, Mic, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain } from 'lucide-react';
+import { Send, Mic, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain, Zap, FolderOpen } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { App as CapApp } from '@capacitor/app';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
-import { sendMessageToGemini, generateImagePrompt, generateAIImage, isImageGenerationRequest, cleanImagePrompt, cleanBase64, compressImageToAttachment, readNativeCompressedImage, playWhatsAppSound, AttachmentItem, DeviceAction, getUserCustomApiKey, setUserCustomApiKey, getGeminiKeysPool, setGeminiKeysPool, clearAllGeminiApiKeys, consumeLegacyLocalStorageApiKeys, purgeLegacyLocalStorageApiKeys, GeminiKeysPool, getGeminiApiKeysArray, isCapacitorApkRuntime, isKevinPhotoRequest, getKevinPhotoUrl, runDeviceAction, executeDeviceAction, loadChatHistory, saveChatHistory, getAgentPermissions, saveAgentPermissions, getWhatsAppAutoReplyState, formatRemainingPauseDuration, getNativeAgentStatus, getAgentOutbox, appendAgentOutbox, clearAgentOutbox, transcribeAudioWithSTT, generateWhatsAppAutoReply, getSavedContacts, saveContact, deleteSavedContact, importContactsFromVcfText, importContactsFromDevice, sanitizePhoneNumber, formatWhatsAppPhoneNumber, isLikelyPhoneNumber, AgentPermissions, NativeAgentStatus, AgentOutboxItem, SavedContact, GroundingSource, playSongInLarkPlayer, executeLarkPlayerCommand, executeAudiomackCommand, getDeviceSongs, DeviceSong, resolveApiEndpoint } from './services/geminiService';
+import { sendMessageToGemini, generateImagePrompt, generateAIImage, isImageGenerationRequest, cleanImagePrompt, cleanBase64, compressImageToAttachment, readNativeCompressedImage, playWhatsAppSound, AttachmentItem, DeviceAction, getUserCustomApiKey, setUserCustomApiKey, getGeminiKeysPool, setGeminiKeysPool, clearAllGeminiApiKeys, consumeLegacyLocalStorageApiKeys, purgeLegacyLocalStorageApiKeys, GeminiKeysPool, getGeminiApiKeysArray, isCapacitorApkRuntime, isKevinPhotoRequest, getKevinPhotoUrl, runDeviceAction, executeDeviceAction, loadChatHistory, saveChatHistory, getAgentPermissions, saveAgentPermissions, getWhatsAppAutoReplyState, formatRemainingPauseDuration, getNativeAgentStatus, getAgentOutbox, appendAgentOutbox, clearAgentOutbox, transcribeAudioWithSTT, generateWhatsAppAutoReply, getSavedContacts, saveContact, deleteSavedContact, importContactsFromVcfText, importContactsFromDevice, sanitizePhoneNumber, formatWhatsAppPhoneNumber, isLikelyPhoneNumber, AgentPermissions, NativeAgentStatus, AgentOutboxItem, SavedContact, GroundingSource, playSongInLarkPlayer, executeLarkPlayerCommand, executeAudiomackCommand, getDeviceSongs, DeviceSong, resolveApiEndpoint, AdvancedAiSettings, ADVANCED_AI_SETTINGS_STORAGE_KEY, DEFAULT_ADVANCED_AI_SETTINGS, getAdvancedAiSettings, saveAdvancedAiSettings } from './services/geminiService';
 import { generatePdfBlobUrl, generateDocxBlobUrl, extractTextFromFile, generateDocument } from './services/documentService';
 import MarkdownRenderer from './components/MarkdownRenderer';
 import AssistantOverlay from './components/AssistantOverlay';
 import EmailReplyModal from './components/EmailReplyModal';
 import WhatsAppReplyModal from './components/WhatsAppReplyModal';
 import LiveScoreModal from './components/LiveScoreModal';
+import LibraryModal from './components/LibraryModal';
 import { signInWithGoogleForGmail } from './services/gmailService';
+import {
+  backfillLibraryFromChatSessions,
+  compressImageDataUrlForLibrary,
+  createLibraryFolderInCloud,
+  deleteLibraryItemInCloud,
+  extractLibraryFileContentViaApi,
+  fetchUserLibraryFromCloud,
+  resetLibraryServiceCache,
+  subscribeToUserLibraryInCloud,
+  updateLibraryItemFolderInCloud,
+  upsertLibraryItemInCloud,
+  useGoogleCloudLibraryIntegration,
+  type LibraryItem,
+} from './services/libraryService';
 import { downloadAIImage, downloadDocumentFile } from './utils/download';
 import { getNewsCustomInstructions, initDailyNewsDelivery, isDailyNewsEnabled, NEWS_ENABLED_STORAGE_KEY, NEWS_PENDING_TOAST_EVENT, saveNewsCustomInstructions, setDailyNewsEnabledLocal } from './services/dailyNewsService';
 import type { DailyNewsBriefing } from './services/dailyNewsConfig';
@@ -142,13 +157,18 @@ import { clearStoredWhatsAppChats } from './services/whatsappService';
 import {
   AI_MEMORY_ENABLED_STORAGE_KEY,
   askOrUpdateUserMemories,
+  buildShortTermConversationWindow,
   clearMemoryServiceCache,
   deleteUserMemoryInCloud,
   fetchUserMemoriesFromCloud,
   generateMemorySummary,
   isAiMemoryEnabled,
+  mapCategoryToMemoryLayer,
   setAiMemoryEnabledLocal,
   subscribeToUserMemoriesInCloud,
+  updateUserMemoryInCloud,
+  type MemoryCategory,
+  type MemoryLayer,
   type UserMemoryItem,
 } from './services/memoryService';
 import loginBgImg from './assets/login_bg.png';
@@ -1128,6 +1148,11 @@ export default function App() {
   const [memorySummaryText, setMemorySummaryText] = useState<string>('');
   const [isGeneratingMemorySummary, setIsGeneratingMemorySummary] = useState<boolean>(false);
   const [memoryActiveTab, setMemoryActiveTab] = useState<'summary' | 'items'>('summary');
+  const [memoryLayerFilter, setMemoryLayerFilter] = useState<'all' | MemoryLayer>('all');
+  const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null);
+  const [editingMemoryContent, setEditingMemoryContent] = useState<string>('');
+  const [editingMemoryCategory, setEditingMemoryCategory] = useState<MemoryCategory>('fact');
+  const [isSavingEditedMemory, setIsSavingEditedMemory] = useState<boolean>(false);
   const [memoryAskInput, setMemoryAskInput] = useState<string>('');
   const [isSubmittingMemoryAsk, setIsSubmittingMemoryAsk] = useState<boolean>(false);
   const [memoryAskReply, setMemoryAskReply] = useState<string>('');
@@ -1206,6 +1231,32 @@ export default function App() {
     }
   };
 
+  const [advancedAiSettings, setAdvancedAiSettings] = useState<AdvancedAiSettings>(() => getAdvancedAiSettings());
+
+  const handleToggleAdvancedAiSetting = (key: keyof AdvancedAiSettings) => {
+    const nextValue = !advancedAiSettingsRef.current[key];
+    const updated = saveAdvancedAiSettings({
+      ...advancedAiSettingsRef.current,
+      [key]: nextValue,
+    });
+    advancedAiSettingsRef.current = updated;
+    setAdvancedAiSettings(updated);
+
+    if (key === 'voiceAudioOutput' && !nextValue) {
+      stopReplySpeech();
+    }
+
+    void flushCurrentSettingsToCloud({
+      fastAnswers: updated.fastAnswers,
+      personalizedSuggestions: updated.personalizedSuggestions,
+      webSearchEnabled: updated.webSearchEnabled,
+      voiceAudioOutput: updated.voiceAudioOutput,
+      referenceRecordHistory: updated.referenceRecordHistory,
+    }).catch((err) => {
+      console.warn('Cloud advanced setting sync warning:', err);
+    });
+  };
+
   const handleMemoryAskOrUpdate = async () => {
     const prompt = memoryAskInput.trim();
     const targetUid = auth.currentUser?.uid || authUid;
@@ -1236,6 +1287,60 @@ export default function App() {
     }
   };
 
+  const handleStartEditMemory = (mem: UserMemoryItem) => {
+    setEditingMemoryId(mem.memoryId);
+    setEditingMemoryContent(mem.content);
+    setEditingMemoryCategory(mem.category);
+  };
+
+  const handleCancelEditMemory = () => {
+    setEditingMemoryId(null);
+    setEditingMemoryContent('');
+  };
+
+  const handleSaveEditedMemory = async (mem: UserMemoryItem) => {
+    const targetUid = auth.currentUser?.uid || authUid;
+    const cleanContent = editingMemoryContent.trim();
+    if (!targetUid || !cleanContent || isSavingEditedMemory) return;
+
+    setIsSavingEditedMemory(true);
+    try {
+      const ok = await updateUserMemoryInCloud(
+        targetUid,
+        mem.memoryId,
+        cleanContent,
+        editingMemoryCategory,
+        mem.importance
+      );
+      if (!ok) {
+        showToastMessage("⚠️ Amakuru y'ibanga cyangwa adafite ireme ntiyemewe muri Memory.");
+        return;
+      }
+      const nextList = savedMemoriesList.map((item) =>
+        item.memoryId === mem.memoryId
+          ? {
+              ...item,
+              content: cleanContent,
+              category: editingMemoryCategory,
+              updatedAtMs: Date.now(),
+            }
+          : item
+      );
+      setSavedMemoriesList(nextList);
+      setEditingMemoryId(null);
+      setEditingMemoryContent('');
+      showToastMessage("✅ Memory yavuguruwe neza.");
+      if (nextList.length > 0) {
+        void refreshMemorySummaryForItems(nextList);
+      }
+    } catch (err) {
+      console.warn('Update memory error:', err);
+      showToastMessage("⚠️ Kuvugurura memory byanze. Ongera ugerageze.");
+    } finally {
+      setIsSavingEditedMemory(false);
+    }
+  };
+
   const handleDeleteSingleMemory = async (memoryId: string) => {
     const targetUid = auth.currentUser?.uid || authUid;
     if (!targetUid) return;
@@ -1243,6 +1348,10 @@ export default function App() {
       await deleteUserMemoryInCloud(targetUid, memoryId);
       const nextList = savedMemoriesList.filter((m) => m.memoryId !== memoryId);
       setSavedMemoriesList(nextList);
+      if (editingMemoryId === memoryId) {
+        setEditingMemoryId(null);
+        setEditingMemoryContent('');
+      }
       showToastMessage("🗑️ Memory yasibwe.");
       if (nextList.length === 0) {
         setMemorySummaryText('');
@@ -1343,7 +1452,117 @@ export default function App() {
   const [showEmailModal, setShowEmailModal] = useState(false);
   const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
   const [showLiveScoreModal, setShowLiveScoreModal] = useState(false);
+  const [showLibraryModal, setShowLibraryModal] = useState(false);
+  const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
+  const [isLoadingLibrary, setIsLoadingLibrary] = useState(false);
+  const googleCloudLibrary = useGoogleCloudLibraryIntegration();
   const [menuOpen, setMenuOpen] = useState(false);
+
+  const handleCreateLibraryFolder = async (folderName: string) => {
+    const uid = auth.currentUser?.uid || authUid;
+    if (!uid) {
+      showToastMessage('Banza winjire muri konti kugira ngo ukore folder.');
+      return;
+    }
+    try {
+      await createLibraryFolderInCloud(uid, folderName);
+      showToastMessage(`📁 Folder "${folderName}" yakozwe!`);
+    } catch (err) {
+      console.warn('Create library folder failed:', err);
+      showToastMessage('⚠️ Gukora folder byanze.');
+    }
+  };
+
+  const handleMoveLibraryItemFolder = async (itemId: string, folderName: string) => {
+    const uid = auth.currentUser?.uid || authUid;
+    if (!uid) return;
+    try {
+      await updateLibraryItemFolderInCloud(uid, itemId, folderName);
+      showToastMessage(`📁 Byimuriwe muri "${folderName}"`);
+    } catch (err) {
+      console.warn('Move library folder failed:', err);
+      showToastMessage('⚠️ Kwimura dosiye byanze.');
+    }
+  };
+
+  const handleDeleteLibraryItem = async (itemId: string) => {
+    const uid = auth.currentUser?.uid || authUid;
+    if (!uid) return;
+    try {
+      await deleteLibraryItemInCloud(uid, itemId);
+      showToastMessage('🗑️ Byakuwe muri Library.');
+    } catch (err) {
+      console.warn('Delete library item failed:', err);
+      showToastMessage('⚠️ Gusiba dosiye byanze.');
+    }
+  };
+
+  const handleAnalyzeLibraryItem = async (item: LibraryItem, mode: 'analyze' | 'attach') => {
+    let att: AttachmentItem | null = null;
+    if (item.kind === 'image' && item.imageUrl) {
+      let encoded = item.imageUrl;
+      if (!encoded.startsWith('data:')) {
+        try {
+          const resp = await fetch(encoded);
+          if (resp.ok) {
+            const blob = await resp.blob();
+            const compressed = await compressImageDataUrlForLibrary(blob);
+            if (compressed) encoded = compressed;
+          }
+        } catch {
+          // keep fallback below if remote image blocks CORS
+        }
+      }
+      att = encoded.startsWith('data:')
+        ? {
+            base64: encoded,
+            mimeType: item.mimeType || 'image/jpeg',
+            name: item.fileName,
+            size: item.sizeLabel,
+            textContent: item.textContent,
+          }
+        : {
+            mimeType: 'text/plain',
+            name: item.fileName,
+            size: item.sizeLabel,
+            textContent:
+              item.textContent ||
+              `Image title: "${item.title}" (${item.fileName}). Source URL: ${item.imageUrl}`,
+          };
+    } else if (item.fileDataUrl || item.textContent) {
+      att = {
+        base64: item.fileDataUrl,
+        mimeType: item.mimeType || (item.fileDataUrl ? 'application/pdf' : 'text/plain'),
+        name: item.fileName,
+        size: item.sizeLabel,
+        textContent: item.textContent,
+      };
+    }
+
+    if (!att) {
+      showToastMessage('⚠️ Iyi dosiye nta makuru afite yo gusesengura.');
+      return;
+    }
+
+    modalReturnStackRef.current = [];
+    setShowLibraryModal(false);
+
+    if (mode === 'attach') {
+      if (att.mimeType.startsWith('image/') && att.base64?.startsWith('data:')) {
+        setAttachedImages((prev) => [...prev, att!]);
+      } else {
+        setAttachedImage(att);
+      }
+      showToastMessage(`📎 "${item.title}" yashyizwe mu butumwa!`);
+      return;
+    }
+
+    const analyzePrompt =
+      item.kind === 'image'
+        ? `Sesengura neza iyi foto "${item.title}" unsobanurire ibiyigaragaramo n'ibyanditseho byose.`
+        : `Sesengura neza iyi dosiye "${item.title}" utange incamake y'ingenzi n'ibiyikubiyemo byose.`;
+    void handleSendMessage(analyzePrompt, att);
+  };
 
   const [previewImage, setPreviewImage] = useState<string | null>(null);
 
@@ -1556,6 +1775,7 @@ export default function App() {
     | 'email'
     | 'whatsapp'
     | 'liveScore'
+    | 'library'
     | 'assistantOverlay'
     | 'about'
     | 'help'
@@ -1579,6 +1799,7 @@ export default function App() {
       case 'email': setShowEmailModal(open); break;
       case 'whatsapp': setShowWhatsAppModal(open); break;
       case 'liveScore': setShowLiveScoreModal(open); break;
+      case 'library': setShowLibraryModal(open); break;
       case 'assistantOverlay': setShowAssistantOverlay(open); break;
       case 'about': setShowAbout(open); break;
       case 'help': setShowHelpModal(open); break;
@@ -2386,6 +2607,7 @@ export default function App() {
     if (showProfileModal && Boolean(authUid || userName)) { closeModalStep('profileModal'); return; }
     if (showEmailModal) { closeModalStep('email'); return; }
     if (showWhatsAppModal) { closeModalStep('whatsapp'); return; }
+    if (showLibraryModal) { closeModalStep('library'); return; }
     if (showLiveScoreModal) { closeModalStep('liveScore'); return; }
     if (showAssistantOverlay) { closeModalStep('assistantOverlay'); return; }
     if (showAgentModal) { closeModalStep('agent'); return; }
@@ -2593,6 +2815,8 @@ export default function App() {
   newsEnabledRef.current = newsEnabled;
   const aiMemoryEnabledRef = useRef(aiMemoryEnabled);
   aiMemoryEnabledRef.current = aiMemoryEnabled;
+  const advancedAiSettingsRef = useRef<AdvancedAiSettings>(advancedAiSettings);
+  advancedAiSettingsRef.current = advancedAiSettings;
   const showSettingsModalRef = useRef(showSettingsModal);
   showSettingsModalRef.current = showSettingsModal;
   const showCustomInstructionsModalRef = useRef(showCustomInstructionsModal);
@@ -2717,6 +2941,19 @@ export default function App() {
       } else if (!prevMemoryEnabled && showAiMemoryModalRef.current) {
         void loadUserMemoriesForModal(true);
       }
+
+      const restoredAdvanced = saveAdvancedAiSettings({
+        fastAnswers: cloudSettings.fastAnswers === true,
+        personalizedSuggestions: cloudSettings.personalizedSuggestions !== false,
+        webSearchEnabled: cloudSettings.webSearchEnabled !== false,
+        voiceAudioOutput: cloudSettings.voiceAudioOutput === true,
+        referenceRecordHistory: cloudSettings.referenceRecordHistory !== false,
+      });
+      advancedAiSettingsRef.current = restoredAdvanced;
+      setAdvancedAiSettings(restoredAdvanced);
+      if (!restoredAdvanced.voiceAudioOutput) {
+        stopReplySpeech();
+      }
     } finally {
       settingsHydratedUidRef.current = uid;
       lastCloudSettingApplyTimerRef.current = window.setTimeout(() => {
@@ -2737,6 +2974,11 @@ export default function App() {
       favorites: FavoritesState;
       aiMemoryEnabled: boolean;
       newsEnabled: boolean;
+      fastAnswers: boolean;
+      personalizedSuggestions: boolean;
+      webSearchEnabled: boolean;
+      voiceAudioOutput: boolean;
+      referenceRecordHistory: boolean;
     }>
   ): Promise<void> => {
     const targetUid = auth.currentUser?.uid || authUid;
@@ -2758,6 +3000,11 @@ export default function App() {
       favorites: overrides?.favorites ?? getFavorites(),
       aiMemoryEnabled: overrides?.aiMemoryEnabled ?? aiMemoryEnabledRef.current,
       newsEnabled: overrides?.newsEnabled ?? newsEnabledRef.current,
+      fastAnswers: overrides?.fastAnswers ?? advancedAiSettingsRef.current.fastAnswers,
+      personalizedSuggestions: overrides?.personalizedSuggestions ?? advancedAiSettingsRef.current.personalizedSuggestions,
+      webSearchEnabled: overrides?.webSearchEnabled ?? advancedAiSettingsRef.current.webSearchEnabled,
+      voiceAudioOutput: overrides?.voiceAudioOutput ?? advancedAiSettingsRef.current.voiceAudioOutput,
+      referenceRecordHistory: overrides?.referenceRecordHistory ?? advancedAiSettingsRef.current.referenceRecordHistory,
     });
   };
 
@@ -2775,6 +3022,7 @@ export default function App() {
     localStorage.removeItem('izi_ai_football_favorites_v2');
     localStorage.removeItem(AI_MEMORY_ENABLED_STORAGE_KEY);
     localStorage.removeItem(NEWS_ENABLED_STORAGE_KEY);
+    localStorage.removeItem(ADVANCED_AI_SETTINGS_STORAGE_KEY);
 
     activeApiKeysUidRef.current = null;
     apiKeysHydratedUidRef.current = null;
@@ -2793,6 +3041,9 @@ export default function App() {
     clearAllGeminiApiKeys();
     setKeysPool({ ...EMPTY_KEYS_POOL });
     resetCloudSyncCache();
+    resetLibraryServiceCache();
+    setLibraryItems([]);
+    googleCloudLibrary.resetCloudSession();
 
     themeRef.current = 'light';
     setTheme('light');
@@ -2815,6 +3066,11 @@ export default function App() {
     setMemorySummaryText('');
     setMemoryAskReply('');
     setMemoryAskInput('');
+
+    const resetAdvanced: AdvancedAiSettings = { ...DEFAULT_ADVANCED_AI_SETTINGS };
+    advancedAiSettingsRef.current = resetAdvanced;
+    setAdvancedAiSettings(resetAdvanced);
+    stopReplySpeech();
 
     selectedModelRef.current = 'Kevin pro';
     setSelectedModel('Kevin pro');
@@ -2917,6 +3173,10 @@ export default function App() {
                 setNativeAgentStatus(getNativeAgentStatus());
                 saveFavorites({ matches: [], teams: [], leagues: [] }, { silent: true });
 
+                const defaultAdvanced = saveAdvancedAiSettings({ ...DEFAULT_ADVANCED_AI_SETTINGS });
+                advancedAiSettingsRef.current = defaultAdvanced;
+                setAdvancedAiSettings(defaultAdvanced);
+
                 void saveUserSettingsToCloud(uid, {
                   displayName: defaultName,
                   customInstructions: '',
@@ -2927,6 +3187,7 @@ export default function App() {
                   favorites: { matches: [], teams: [], leagues: [] },
                   aiMemoryEnabled: false,
                   newsEnabled: false,
+                  ...defaultAdvanced,
                 }).catch((err) => {
                   console.warn('Initial switched cloud settings save warning:', err);
                 });
@@ -2946,6 +3207,7 @@ export default function App() {
                 favorites: getFavorites(),
                 aiMemoryEnabled: aiMemoryEnabledRef.current,
                 newsEnabled: newsEnabledRef.current,
+                ...advancedAiSettingsRef.current,
               }).catch((err) => {
                 console.warn('Initial cloud settings save warning:', err);
               });
@@ -3028,6 +3290,21 @@ export default function App() {
               console.warn('Initial cloud chat migration warning:', err);
             });
           }
+
+          // 3. Hydrate per-user Library & backfill existing chat attachments/generated files
+          setIsLoadingLibrary(true);
+          void fetchUserLibraryFromCloud(uid)
+            .then((cloudLib) => {
+              if (!active || auth.currentUser?.uid !== uid) return;
+              setLibraryItems(cloudLib);
+              return backfillLibraryFromChatSessions(uid, mergedSessions);
+            })
+            .catch((err) => {
+              console.warn('Library hydration warning:', err);
+            })
+            .finally(() => {
+              if (active) setIsLoadingLibrary(false);
+            });
         }
 
         if (active && auth.currentUser?.uid === uid) {
@@ -3185,6 +3462,11 @@ export default function App() {
       void refreshChatsFromCloudQuietly();
     });
 
+    const unsubLibrary = subscribeToUserLibraryInCloud(authUid, (cloudLibraryItems) => {
+      if (!active || auth.currentUser?.uid !== authUid) return;
+      setLibraryItems(cloudLibraryItems);
+    });
+
     const syncOnResumeOrFocus = () => {
       if (!active || auth.currentUser?.uid !== authUid) return;
       if (document.visibilityState === 'hidden') return;
@@ -3223,6 +3505,7 @@ export default function App() {
       unsubApiKeys();
       unsubMemories();
       unsubChats();
+      unsubLibrary();
       window.removeEventListener('focus', syncOnResumeOrFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
@@ -3261,6 +3544,7 @@ export default function App() {
           favorites: getFavorites(),
           aiMemoryEnabled: aiMemoryEnabledRef.current,
           newsEnabled: newsEnabledRef.current,
+          ...advancedAiSettingsRef.current,
         }).catch(() => undefined);
       }
     };
@@ -3297,6 +3581,7 @@ export default function App() {
         favorites: getFavorites(),
         aiMemoryEnabled,
         newsEnabled,
+        ...advancedAiSettings,
       }).catch((err) => {
         console.warn('Cloud settings sync warning:', err);
       });
@@ -3312,6 +3597,7 @@ export default function App() {
     agentPermissions,
     aiMemoryEnabled,
     newsEnabled,
+    advancedAiSettings,
   ]);
 
   // Sync live football favorites to Firestore when user favorites teams/matches
@@ -3335,6 +3621,7 @@ export default function App() {
         favorites: detail,
         aiMemoryEnabled: aiMemoryEnabledRef.current,
         newsEnabled: newsEnabledRef.current,
+        ...advancedAiSettingsRef.current,
       }).catch((err) => {
         console.warn('Cloud favorites sync warning:', err);
       });
@@ -3624,6 +3911,51 @@ export default function App() {
     
     updateSessionMessages([...messages, userMessage]);
 
+    // Auto-save user-attached images & documents to per-user Firestore Library
+    const activeLibraryUid = auth.currentUser?.uid || authUid;
+    if (activeLibraryUid && selectedAttachments.length > 0) {
+      void (async () => {
+        for (const attItem of selectedAttachments) {
+          if (!attItem || attItem instanceof Blob) continue;
+          const mime = attItem.mimeType || '';
+          const attName = attItem.name || (mime.startsWith('image/') ? 'Chat_Image.jpg' : 'Chat_Document');
+          if (mime.startsWith('image/') && attItem.base64) {
+            await upsertLibraryItemInCloud(activeLibraryUid, {
+              title: attName,
+              fileName: attName,
+              kind: 'image',
+              mimeType: mime,
+              sizeLabel: attItem.size || 'Image',
+              folderName: 'Images',
+              source: 'chat_upload',
+              imageUrl: attItem.base64,
+              textContent: attItem.textContent,
+            }).catch(() => undefined);
+          } else if (!mime.startsWith('audio/') && (attItem.textContent || attItem.base64)) {
+            let docText = attItem.textContent || '';
+            if (!docText && mime === 'application/pdf' && attItem.base64) {
+              docText = await extractLibraryFileContentViaApi({
+                base64: attItem.base64,
+                mimeType: mime,
+                fileName: attName,
+              });
+            }
+            await upsertLibraryItemInCloud(activeLibraryUid, {
+              title: attName,
+              fileName: attName,
+              kind: 'document',
+              mimeType: mime || 'application/octet-stream',
+              sizeLabel: attItem.size || 'Document',
+              folderName: 'Documents',
+              source: 'chat_upload',
+              fileDataUrl: attItem.base64,
+              textContent: docText || undefined,
+            }).catch(() => undefined);
+          }
+        }
+      })();
+    }
+
 
     // Handle Kevin Creator Photo Requests
     if (isKevinPhotoRequest(textToSend) && selectedAttachments.length === 0) {
@@ -3686,6 +4018,20 @@ export default function App() {
         const newMessages = [...messages, userMessage, aiMessage];
         updateSessionMessages(newMessages);
         playWhatsAppSound('receive');
+        const activeImgLibUid = auth.currentUser?.uid || authUid;
+        if (activeImgLibUid && imageUrl) {
+          void upsertLibraryItemInCloud(activeImgLibUid, {
+            itemId: `lib_gen_${aiMessageId}`,
+            title: cleanPrompt.slice(0, 120),
+            fileName: `${cleanPrompt.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 60) || 'ai_image'}.jpg`,
+            kind: 'image',
+            mimeType: 'image/jpeg',
+            sizeLabel: 'AI Image',
+            folderName: 'AI Generated',
+            source: 'ai_generated',
+            imageUrl,
+          }).catch(() => undefined);
+        }
         return;
       } catch (imgErr) {
         console.warn("AI Image Generation failed, proceeding with text response:", imgErr);
@@ -3791,6 +4137,7 @@ export default function App() {
         lowerText.includes('txt')
       );
       
+        let finalSpeakableText = aiReplyText;
       if (isDocReq && aiReplyText.trim().length > 10) {
         let format: 'pdf' | 'docx' | 'txt' = 'pdf';
         if (lowerText.includes('word') || lowerText.includes('docx') || lowerText.includes('doc')) format = 'docx';
@@ -3819,6 +4166,7 @@ export default function App() {
           ? `📄 **Dore dosiye ya ${format.toUpperCase()} wasabye iratunganye neza!**\n\nKanda kuri dosiye ya **${docName}** hano hasi kugira ngo uyimanure (download) uyisome neza.`
           : `📄 **Here is your generated ${format.toUpperCase()} document!**\n\nClick the **${docName}** file below to download and view the complete document.`;
 
+        finalSpeakableText = cleanNotification;
         setMessages(prev => prev.map(m => m.id === aiMessageId ? {
           ...m,
           text: cleanNotification,
@@ -3832,6 +4180,29 @@ export default function App() {
             format: format
           }
         } : m));
+        const activeDocLibUid = auth.currentUser?.uid || authUid;
+        if (activeDocLibUid) {
+          void upsertLibraryItemInCloud(activeDocLibUid, {
+            itemId: `lib_doc_${aiMessageId}`,
+            title: docTitle,
+            fileName: docName,
+            kind: 'document',
+            mimeType: format === 'pdf' ? 'application/pdf' : format === 'docx' ? 'application/msword' : 'text/plain',
+            sizeLabel: docSize,
+            folderName: 'AI Reports',
+            source: 'ai_generated',
+            textContent: aiReplyText,
+          }).catch(() => undefined);
+        }
+      }
+
+      if (
+        advancedAiSettingsRef.current.voiceAudioOutput
+        && finalSpeakableText.trim()
+        && !finalSpeakableText.trim().startsWith('⚠️')
+        && !finalSpeakableText.trim().startsWith('🔑')
+      ) {
+        handleSpeakMessage(aiMessageId, finalSpeakableText, 'female');
       }
     } catch (error: any) {
       console.error("Error:", error);
@@ -3843,14 +4214,8 @@ export default function App() {
         if (parsed?.error?.message) errMsg = String(parsed.error.message);
         else if (parsed?.error && typeof parsed.error === 'string') errMsg = parsed.error;
       } catch {}
-      const isLocalPreview = typeof window !== 'undefined' && (
-        window.location.hostname === 'localhost'
-        || window.location.hostname === '127.0.0.1'
-        || window.location.hostname.includes('ais-dev')
-        || window.location.hostname.includes('ais-pre')
-      ) && !isCapacitorApkRuntime();
       const isApkMissingKey = errMsg.includes('APK_NO_API_KEY')
-        || (getGeminiApiKeysArray().length === 0 && !isLocalPreview && (errMsg.includes('Nta Gemini API key') || errMsg.includes('API key') || errMsg.includes('Failed to fetch')));
+        || (isCapacitorApkRuntime() && getGeminiApiKeysArray().length === 0 && (errMsg.includes('Nta Gemini API key') || errMsg.includes('API key') || errMsg.includes('Failed to fetch')));
       const isQuotaError = errMsg.toLowerCase().includes('resource_exhausted') || errMsg.includes('Quota exceeded') || errMsg.includes('429') || errMsg.toLowerCase().includes('quota');
       const isHighDemandError = errMsg.includes('503') || errMsg.toLowerCase().includes('high demand') || errMsg.toLowerCase().includes('unavailable');
       const isAuthError = errMsg.includes('API key not valid') || errMsg.includes('401') || errMsg.includes('UNAUTHENTICATED') || errMsg.includes('Secrets') || errMsg.includes('Nta Gemini API key');
@@ -3863,9 +4228,9 @@ export default function App() {
       } else if (isHighDemandError) {
         displayMsg = "⚠️ Seriveri irimo gukoreshwa n'abantu benshi cyane muri aka kanya. Nyamuneka ongera wohereze nyuma y'amasegonda make.";
       } else if (isAuthError) {
-        displayMsg = isCapacitorApkRuntime() || !isLocalPreview
+        displayMsg = (isCapacitorApkRuntime() || getGeminiApiKeysArray().length > 0)
           ? "⚠️ API Key yawe ntiyemeye cyangwa ntabwo irashyirwaho. Nyamuneka genzura keys zawe muri Settings > IZI API Key."
-          : "⚠️ Nta IZI API Key yabonetse cyangwa ntabwo yashyizweho neza. Nyamuneka yishyireho muri Settings > IZI API Keys";
+          : "⚠️ Nta Gemini API Key yabonetse cyangwa ntabwo yashyizweho neza. Nyamuneka shyiramo key yawe muri Settings > IZI API Key cyangwa genzura Settings > Secrets.";
       } else if (errMsg && errMsg.length < 360 && !errMsg.includes("[object")) {
         displayMsg = `⚠️ ${errMsg}`;
       }
@@ -4012,6 +4377,14 @@ export default function App() {
         }
       );
       playWhatsAppSound('receive');
+      if (
+        advancedAiSettingsRef.current.voiceAudioOutput
+        && aiReplyText.trim()
+        && !aiReplyText.trim().startsWith('⚠️')
+        && !aiReplyText.trim().startsWith('🔑')
+      ) {
+        handleSpeakMessage(newAiMessageId, aiReplyText, 'female');
+      }
     } catch (error: any) {
       console.error('Retry error:', error);
       const rawErrMsg = error?.message || String(error);
@@ -4590,6 +4963,30 @@ export default function App() {
                   </button>
                 )}
               </div>
+
+              {/* Library Quick Access (Files, Images & Folders) */}
+              <button
+                type="button"
+                onClick={() => navigateModalStep('drawer', 'library')}
+                className="w-full mb-3 p-2.5 rounded-xl flex items-center justify-between gap-2 text-left transition-all cursor-pointer bg-white dark:bg-[#1f2c34] hover:bg-gray-50 dark:hover:bg-[#24333d] border border-gray-200/90 dark:border-[#2f3b43] shadow-xs"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-[#075E54]/10 dark:bg-[#00a884]/20 text-[#075E54] dark:text-[#00FF88] flex items-center justify-center shrink-0">
+                    <FolderOpen size={16} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-gray-900 dark:text-white truncate">
+                      Library
+                    </div>
+                    <div className="text-[10px] text-gray-500 dark:text-[#8696a0] truncate">
+                      Amadosiye, Amafoto · Drive & Photos
+                    </div>
+                  </div>
+                </div>
+                <span className="text-[11px] font-semibold text-[#075E54] dark:text-[#00FF88] shrink-0">
+                  {libraryItems.filter((i) => i.kind !== 'folder').length}
+                </span>
+              </button>
 
               {/* Pinned Dedicated Single News Channel */}
               {(() => {
@@ -6151,6 +6548,19 @@ export default function App() {
                 } 
               }}/>
             </label>
+            <button
+              type="button"
+              onClick={() => {
+                setAttachmentPopupOpen(false);
+                navigateModalStep(null, 'library');
+              }}
+              className="flex flex-col items-center gap-1 cursor-pointer"
+            >
+              <div className="w-10 h-10 rounded-full bg-white flex items-center justify-center">
+                <FolderOpen className="w-5 h-5 text-[#075E54]" />
+              </div>
+              <span className="text-white font-medium text-[10px]">Library</span>
+            </button>
           </div>
         )}
       </footer>
@@ -6916,36 +7326,195 @@ export default function App() {
                   )
                 ) : isLoadingMemories ? (
                   <MemoryBookFlipLoader label="Generating" />
-                ) : savedMemoriesList.length === 0 ? (
-                  <div className="p-5 rounded-2xl bg-gray-50 dark:bg-[#2a2a2a] border border-dashed border-gray-200 dark:border-white/10 text-center text-xs text-gray-500 dark:text-[#9ca3af]">
-                    Nta makuru aragerwamo muri memory yawe.
-                  </div>
                 ) : (
-                  <div className="space-y-2">
-                    {savedMemoriesList.map((mem) => (
-                      <div
-                        key={mem.memoryId}
-                        className="p-3 rounded-xl bg-gray-50 dark:bg-[#2a2a2a] border border-gray-200 dark:border-white/10 flex items-start justify-between gap-2.5"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <span className="inline-block text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 mb-1">
-                            {mem.category}
-                          </span>
-                          <p className="text-xs text-gray-800 dark:text-[#e9edef] leading-relaxed break-words">
-                            {mem.content}
-                          </p>
+                  (() => {
+                    const layerCounts = {
+                      all: savedMemoriesList.length,
+                      long_term: savedMemoriesList.filter((m) => mapCategoryToMemoryLayer(m.category) === 'long_term').length,
+                      episodic: savedMemoriesList.filter((m) => mapCategoryToMemoryLayer(m.category) === 'episodic').length,
+                      preference: savedMemoriesList.filter((m) => mapCategoryToMemoryLayer(m.category) === 'preference').length,
+                    };
+                    const shortTermPreview = buildShortTermConversationWindow(
+                      messages.map((m) => ({ sender: m.sender, text: m.text, image: m.image })),
+                      14
+                    );
+                    const filteredMemories =
+                      memoryLayerFilter === 'all'
+                        ? savedMemoriesList
+                        : memoryLayerFilter === 'short_term'
+                          ? []
+                          : savedMemoriesList.filter((m) => mapCategoryToMemoryLayer(m.category) === memoryLayerFilter);
+
+                    const filterChips: Array<{ id: 'all' | MemoryLayer; label: string; count?: number }> = [
+                      { id: 'all', label: 'All', count: layerCounts.all },
+                      { id: 'long_term', label: 'Long-Term', count: layerCounts.long_term },
+                      { id: 'episodic', label: 'Episodic', count: layerCounts.episodic },
+                      { id: 'preference', label: 'Preference', count: layerCounts.preference },
+                      { id: 'short_term', label: 'Short-Term' },
+                    ];
+
+                    return (
+                      <div className="space-y-2.5">
+                        {/* 4-Layer Memory Type Filter Bar */}
+                        <div className="flex flex-wrap gap-1.5 pb-1">
+                          {filterChips.map((chip) => (
+                            <button
+                              key={chip.id}
+                              type="button"
+                              onClick={() => setMemoryLayerFilter(chip.id)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                                memoryLayerFilter === chip.id
+                                  ? 'bg-[#00a884] text-white'
+                                  : 'bg-gray-100 dark:bg-[#2a2a2a] text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-[#353535]'
+                              }`}
+                            >
+                              {chip.label}
+                              {typeof chip.count === 'number' ? ` (${chip.count})` : ''}
+                            </button>
+                          ))}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteSingleMemory(mem.memoryId)}
-                          className="p-1.5 text-gray-400 hover:text-red-500 rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors cursor-pointer shrink-0"
-                          title="Siba iyi memory"
-                        >
-                          <Trash2 size={14} />
-                        </button>
+
+                        {memoryLayerFilter === 'short_term' ? (
+                          <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                                Short-Term Context (Active Chat Only)
+                              </span>
+                              <span className="text-[10px] text-gray-500 dark:text-gray-400">
+                                {shortTermPreview.recentCount} recent / {shortTermPreview.condensedCount} condensed
+                              </span>
+                            </div>
+                            <p className="text-xs text-gray-700 dark:text-[#e9edef] whitespace-pre-wrap leading-relaxed">
+                              {shortTermPreview.summaryText || 'Nta kiganiro gihari muri iyi chat; ibiganiro byo muri iyi chat byibukwa muri iki kiganiro gusa.'}
+                            </p>
+                          </div>
+                        ) : filteredMemories.length === 0 ? (
+                          <div className="p-5 rounded-2xl bg-gray-50 dark:bg-[#2a2a2a] border border-dashed border-gray-200 dark:border-white/10 text-center text-xs text-gray-500 dark:text-[#9ca3af]">
+                            Nta makuru aragerwamo muri iki cyiciro cya memory.
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {filteredMemories.map((mem) => {
+                              const layer = mapCategoryToMemoryLayer(mem.category);
+                              const layerLabel =
+                                layer === 'long_term'
+                                  ? 'Long-Term'
+                                  : layer === 'episodic'
+                                    ? 'Episodic'
+                                    : 'Preference';
+                              const layerBadgeClass =
+                                layer === 'long_term'
+                                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
+                                  : layer === 'episodic'
+                                    ? 'bg-sky-500/12 text-sky-700 dark:text-sky-400'
+                                    : 'bg-violet-500/12 text-violet-700 dark:text-violet-400';
+                              const isEditing = editingMemoryId === mem.memoryId;
+                              const dateLabel = mem.updatedAtMs || mem.createdAtMs
+                                ? new Date(mem.updatedAtMs || mem.createdAtMs || 0).toLocaleDateString()
+                                : '';
+
+                              return (
+                                <div
+                                  key={mem.memoryId}
+                                  className="p-3 rounded-xl bg-gray-50 dark:bg-[#2a2a2a] border border-gray-200 dark:border-white/10"
+                                >
+                                  {isEditing ? (
+                                    <div className="space-y-2">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <select
+                                          value={editingMemoryCategory}
+                                          onChange={(e) => setEditingMemoryCategory(e.target.value as MemoryCategory)}
+                                          className="text-xs rounded-lg bg-white dark:bg-[#1f1f1f] border border-gray-300 dark:border-white/15 px-2 py-1 text-gray-800 dark:text-[#e9edef] focus:outline-none focus:border-[#00a884]"
+                                        >
+                                          <option value="identity">Long-Term: Identity</option>
+                                          <option value="fact">Long-Term: Fact & Skills</option>
+                                          <option value="episodic">Episodic: Project / Event</option>
+                                          <option value="context">Episodic: Context</option>
+                                          <option value="preference">Preference: Style / Likes</option>
+                                          <option value="instruction">Preference: Instruction</option>
+                                        </select>
+                                        <div className="flex items-center gap-1">
+                                          <button
+                                            type="button"
+                                            disabled={isSavingEditedMemory || !editingMemoryContent.trim()}
+                                            onClick={() => void handleSaveEditedMemory(mem)}
+                                            className="p-1.5 rounded-lg bg-[#00a884] text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                                            title="Bika impinduka"
+                                          >
+                                            {isSavingEditedMemory ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={isSavingEditedMemory}
+                                            onClick={handleCancelEditMemory}
+                                            className="p-1.5 rounded-lg bg-gray-200 dark:bg-white/10 text-gray-600 dark:text-gray-300 hover:opacity-90 cursor-pointer"
+                                            title="Hagarika"
+                                          >
+                                            <X size={13} />
+                                          </button>
+                                        </div>
+                                      </div>
+                                      <textarea
+                                        value={editingMemoryContent}
+                                        onChange={(e) => setEditingMemoryContent(e.target.value)}
+                                        rows={2}
+                                        maxLength={600}
+                                        className="w-full rounded-lg bg-white dark:bg-[#1f1f1f] border border-gray-300 dark:border-white/15 px-2.5 py-1.5 text-xs text-gray-900 dark:text-[#e9edef] focus:outline-none focus:border-[#00a884] resize-none"
+                                      />
+                                    </div>
+                                  ) : (
+                                    <div className="flex items-start justify-between gap-2.5">
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                                          <span className={`inline-block text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded ${layerBadgeClass}`}>
+                                            {layerLabel}
+                                          </span>
+                                          <span className="text-[10px] font-medium text-gray-500 dark:text-gray-400">
+                                            {mem.category}
+                                          </span>
+                                          {typeof mem.importance === 'number' && (
+                                            <span className="text-[10px] text-gray-400 dark:text-gray-500">
+                                              • Imp {mem.importance}/10
+                                            </span>
+                                          )}
+                                          {dateLabel && (
+                                            <span className="text-[10px] text-gray-400 dark:text-gray-500">
+                                              • {dateLabel}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <p className="text-xs text-gray-800 dark:text-[#e9edef] leading-relaxed break-words">
+                                          {mem.content}
+                                        </p>
+                                      </div>
+                                      <div className="flex items-center gap-0.5 shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleStartEditMemory(mem)}
+                                          className="p-1.5 text-gray-400 hover:text-[#00a884] rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-500/10 transition-colors cursor-pointer"
+                                          title="Hindura iyi memory"
+                                        >
+                                          <Pencil size={13} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleDeleteSingleMemory(mem.memoryId)}
+                                          className="p-1.5 text-gray-400 hover:text-red-500 rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors cursor-pointer"
+                                          title="Siba iyi memory"
+                                        >
+                                          <Trash2 size={14} />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
-                    ))}
-                  </div>
+                    );
+                  })()
                 )}
               </div>
 
@@ -6999,10 +7568,10 @@ export default function App() {
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#313d45] shadow-2xl rounded-2xl p-5 sm:p-6 w-full max-w-md"
+              className="bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#313d45] shadow-2xl rounded-2xl p-5 sm:p-6 w-full max-w-md max-h-[88vh] flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center justify-between mb-4 shrink-0">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-xl bg-[#00a884]/15 text-[#00a884] flex items-center justify-center">
                     <Settings size={20} />
@@ -7021,7 +7590,7 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 overflow-y-auto pr-0.5 flex-1">
                 {/* Direct Nickname Editor Box in Settings */}
                 <div className="p-3 rounded-2xl bg-gray-50 dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] space-y-2">
                   <div className="flex items-center justify-between">
@@ -7146,6 +7715,161 @@ export default function App() {
                       <span
                         className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
                           aiMemoryEnabled ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Advanced ChatGPT-like Settings Toggles */}
+                <div className="my-2 p-3 rounded-2xl bg-gray-50 dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] space-y-2">
+                  <div className="flex items-center justify-between px-0.5 pb-1 border-b border-gray-200/80 dark:border-[#2a3942]">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-[#8696a0]">
+                      Advanced Settings
+                    </span>
+                    <span className="text-[10px] text-[#00a884] font-medium">Synced</span>
+                  </div>
+
+                  {/* 1. Fast answers */}
+                  <div className="flex items-center justify-between gap-3 py-1">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <Zap size={16} className="text-amber-500 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">Fast answers</div>
+                        <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
+                          Gutanga ibisubizo byihuse bishingiye ku bumenyi rusange bwa AI.
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={advancedAiSettings.fastAnswers}
+                      aria-label="Fast answers"
+                      onClick={() => handleToggleAdvancedAiSetting('fastAnswers')}
+                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                        advancedAiSettings.fastAnswers ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                          advancedAiSettings.fastAnswers ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* 2. Personalized suggestions */}
+                  <div className="flex items-center justify-between gap-3 py-1">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <Sparkles size={16} className="text-purple-500 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">Personalized suggestions</div>
+                        <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
+                          Gutanga inama zihariye zishingiye ku biganiro bya user.
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={advancedAiSettings.personalizedSuggestions}
+                      aria-label="Personalized suggestions"
+                      onClick={() => handleToggleAdvancedAiSetting('personalizedSuggestions')}
+                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                        advancedAiSettings.personalizedSuggestions ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                          advancedAiSettings.personalizedSuggestions ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* 3. Web search */}
+                  <div className="flex items-center justify-between gap-3 py-1">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <Globe size={16} className="text-sky-500 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">Web search</div>
+                        <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
+                          Kwemerera AI gusohoka igashakisha amakuru agezweho kuri Interineti.
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={advancedAiSettings.webSearchEnabled}
+                      aria-label="Web search"
+                      onClick={() => handleToggleAdvancedAiSetting('webSearchEnabled')}
+                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                        advancedAiSettings.webSearchEnabled ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                          advancedAiSettings.webSearchEnabled ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* 4. ChatGPT Voice / Audio Output */}
+                  <div className="flex items-center justify-between gap-3 py-1">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <Volume2 size={16} className="text-emerald-500 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">ChatGPT Voice / Audio Output</div>
+                        <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
+                          Kuvugana na AI mu ijwi cyangwa kumva ibisubizo mu ijwi.
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={advancedAiSettings.voiceAudioOutput}
+                      aria-label="ChatGPT Voice / Audio Output"
+                      onClick={() => handleToggleAdvancedAiSetting('voiceAudioOutput')}
+                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                        advancedAiSettings.voiceAudioOutput ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                          advancedAiSettings.voiceAudioOutput ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* 5. Reference record history */}
+                  <div className="flex items-center justify-between gap-3 py-1">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <History size={16} className="text-indigo-500 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">Reference record history</div>
+                        <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
+                          Gushingira ku mateka y&apos;amajwi cyangwa notisi za mbere.
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={advancedAiSettings.referenceRecordHistory}
+                      aria-label="Reference record history"
+                      onClick={() => handleToggleAdvancedAiSetting('referenceRecordHistory')}
+                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                        advancedAiSettings.referenceRecordHistory ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                          advancedAiSettings.referenceRecordHistory ? 'translate-x-4' : 'translate-x-0'
                         }`}
                       />
                     </button>
@@ -8073,6 +8797,21 @@ export default function App() {
         }}
         focusedMatchId={focusedLiveScoreMatchId}
         onClearFocusedMatchId={() => setFocusedLiveScoreMatchId(null)}
+      />
+
+      <LibraryModal
+        isOpen={showLibraryModal}
+        onClose={() => closeModalStep('library')}
+        authUid={auth.currentUser?.uid || authUid}
+        items={libraryItems}
+        isLoading={isLoadingLibrary}
+        onCreateFolder={handleCreateLibraryFolder}
+        onMoveItemToFolder={handleMoveLibraryItemFolder}
+        onDeleteItem={handleDeleteLibraryItem}
+        onAnalyzeItem={(item, mode) => { void handleAnalyzeLibraryItem(item, mode); }}
+        onPreviewImage={(url) => setPreviewImage(url)}
+        onToast={showToastMessage}
+        cloudIntegration={googleCloudLibrary}
       />
 
       <AssistantOverlay

@@ -37,6 +37,11 @@ export interface UserCloudSettings {
   favoriteLeagues: string[];
   aiMemoryEnabled: boolean;
   newsEnabled: boolean;
+  fastAnswers: boolean;
+  personalizedSuggestions: boolean;
+  webSearchEnabled: boolean;
+  voiceAudioOutput: boolean;
+  referenceRecordHistory: boolean;
 }
 
 export interface CloudChatMessage {
@@ -110,6 +115,11 @@ export function normalizeCloudSettings(input: Partial<UserCloudSettings>): UserC
     favoriteLeagues: sanitizeFavoritesList(input.favoriteLeagues),
     aiMemoryEnabled: input.aiMemoryEnabled === true,
     newsEnabled: input.newsEnabled === true,
+    fastAnswers: input.fastAnswers === true,
+    personalizedSuggestions: input.personalizedSuggestions !== false,
+    webSearchEnabled: input.webSearchEnabled !== false,
+    voiceAudioOutput: input.voiceAudioOutput === true,
+    referenceRecordHistory: input.referenceRecordHistory !== false,
   };
 }
 
@@ -193,6 +203,11 @@ export async function saveUserSettingsToCloud(
     favoriteLeagues: settings.favorites?.leagues ?? settings.favoriteLeagues,
     aiMemoryEnabled: settings.aiMemoryEnabled,
     newsEnabled: settings.newsEnabled,
+    fastAnswers: settings.fastAnswers,
+    personalizedSuggestions: settings.personalizedSuggestions,
+    webSearchEnabled: settings.webSearchEnabled,
+    voiceAudioOutput: settings.voiceAudioOutput,
+    referenceRecordHistory: settings.referenceRecordHistory,
   });
 
   const nextSig = JSON.stringify(normalized);
