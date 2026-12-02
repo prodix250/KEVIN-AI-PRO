@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect, useRef } from 'react';
-import { Send, Mic, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain, Zap, FolderOpen, AudioLines } from 'lucide-react';
+import { Send, Mic, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain, Zap, FolderOpen, AudioLines, ListChecks } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { App as CapApp } from '@capacitor/app';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
@@ -18,6 +18,7 @@ import LiveScoreModal from './components/LiveScoreModal';
 import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import LibraryModal from './components/LibraryModal';
 import LiveVoiceModal, { type LiveTranscriptTurn } from './components/LiveVoiceModal';
+import DecisionStudioModal from './components/DecisionStudioModal';
 import { signInWithGoogleForGmail } from './services/gmailService';
 import {
   backfillLibraryFromChatSessions,
@@ -381,11 +382,12 @@ type Message = {
   status?: MessageStatus;
   action?: DeviceAction;
   sources?: GroundingSource[];
+  searchQueries?: string[];
 };
 
-const SearchSourcesBadge = ({ sources }: { sources: GroundingSource[] }) => {
+const SearchSourcesBadge = ({ sources, searchQueries }: { sources: GroundingSource[]; searchQueries?: string[] }) => {
   const [isExpanded, setIsExpanded] = useState(false);
-  if (!sources || sources.length === 0) return null;
+  if ((!sources || sources.length === 0) && (!searchQueries || searchQueries.length === 0)) return null;
 
   return (
     <div className="my-2 pt-2 border-t border-black/5 dark:border-white/5">
@@ -393,10 +395,10 @@ const SearchSourcesBadge = ({ sources }: { sources: GroundingSource[] }) => {
         type="button"
         onClick={() => setIsExpanded(!isExpanded)}
         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 hover:bg-emerald-500/20 text-[#075E54] dark:text-[#00FF88] border border-[#00a884]/30 transition-all cursor-pointer group shadow-2xs"
-        title="Kanda urebe amasoko y'amakuru (Search sources)"
+        title="Kanda urebe amasoko y'amakuru n'ubushakashatsi bwa Google"
       >
         <Globe size={13} className="text-[#00a884] group-hover:rotate-12 transition-transform shrink-0" />
-        <span>Sources ({sources.length})</span>
+        <span>Google Search • Sources ({sources.length})</span>
         <ChevronDown
           size={12}
           className={`transition-transform duration-200 shrink-0 ${isExpanded ? 'rotate-180' : ''}`}
@@ -404,7 +406,20 @@ const SearchSourcesBadge = ({ sources }: { sources: GroundingSource[] }) => {
       </button>
 
       {isExpanded && (
-        <div className="mt-2 space-y-1.5 max-h-52 overflow-y-auto pr-1">
+        <div className="mt-2 space-y-2 max-h-56 overflow-y-auto pr-1">
+          {searchQueries && searchQueries.length > 0 && (
+            <div className="p-2 rounded-xl bg-emerald-500/5 dark:bg-emerald-500/10 border border-emerald-500/20 text-[11px]">
+              <p className="font-semibold text-[#075E54] dark:text-[#00FF88] mb-1">Google Search Queries Executed:</p>
+              <div className="flex flex-wrap gap-1">
+                {searchQueries.map((q, qIdx) => (
+                  <span key={qIdx} className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-gray-800 dark:text-[#e9edef] font-mono text-[10px]">
+                    "{q}"
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           {sources.map((s, idx) => {
             let domain = '';
             try {
@@ -978,6 +993,7 @@ export default function App() {
 
   const handleGoogleAuthLogin = async (loginHint?: unknown) => {
     const resolvedHint = typeof loginHint === 'string' && loginHint.trim() ? loginHint.trim() : undefined;
+    setLoginError('');
     try {
       const result = await signInWithGoogleForGmail(resolvedHint);
       const firebaseUser = auth.currentUser;
@@ -1023,8 +1039,21 @@ export default function App() {
       }
       showToastMessage(`✨ Ikaze kuri Izi AI, ${nameToUse}!`);
     } catch (err: any) {
-      if (err?.code !== 'auth/popup-closed-by-user') {
-        showToastMessage(`⚠️ Kwinjira na Google byanze: ${err?.message || 'Unknown error'}`);
+      if (err?.code === 'auth/unauthorized-domain') {
+        const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+        const domainMsg = currentHost
+          ? `Domain "${currentHost}" ntabwo yemewe muri Firebase Authorized Domains. Yishyire muri Firebase Console → Authentication → Settings → Authorized domains.`
+          : 'Iyi domain ntabwo yemewe muri Firebase Authorized Domains.';
+        setLoginError(domainMsg);
+        showToastMessage(`⚠️ ${domainMsg}`);
+      } else if (err?.code === 'auth/popup-blocked') {
+        const msg = 'Browser yafunze popup ya Google. Emerera popups kuri iyi site wongere ugerageze.';
+        setLoginError(msg);
+        showToastMessage(`⚠️ ${msg}`);
+      } else if (err?.code !== 'auth/popup-closed-by-user') {
+        const msg = `Kwinjira na Google byanze: ${err?.message || 'Unknown error'}`;
+        setLoginError(msg);
+        showToastMessage(`⚠️ ${msg}`);
       }
     }
   };
@@ -1477,6 +1506,8 @@ export default function App() {
   const [showLiveScoreModal, setShowLiveScoreModal] = useState(false);
   const [showLibraryModal, setShowLibraryModal] = useState(false);
   const [showLiveVoiceModal, setShowLiveVoiceModal] = useState(false);
+  const [showDecisionModal, setShowDecisionModal] = useState(false);
+  const [forceWebSearch, setForceWebSearch] = useState(false);
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
   const [isLoadingLibrary, setIsLoadingLibrary] = useState(false);
   const [hasMoreLibraryItems, setHasMoreLibraryItems] = useState(false);
@@ -1931,6 +1962,7 @@ export default function App() {
     | 'liveScore'
     | 'library'
     | 'liveVoice'
+    | 'decision'
     | 'assistantOverlay'
     | 'about'
     | 'help'
@@ -1956,6 +1988,7 @@ export default function App() {
       case 'liveScore': setShowLiveScoreModal(open); break;
       case 'library': setShowLibraryModal(open); break;
       case 'liveVoice': setShowLiveVoiceModal(open); break;
+      case 'decision': setShowDecisionModal(open); break;
       case 'assistantOverlay': setShowAssistantOverlay(open); break;
       case 'about': setShowAbout(open); break;
       case 'help': setShowHelpModal(open); break;
@@ -2765,6 +2798,7 @@ export default function App() {
     if (showWhatsAppModal) { closeModalStep('whatsapp'); return; }
     if (showLibraryModal) { closeModalStep('library'); return; }
     if (showLiveVoiceModal) { closeModalStep('liveVoice'); return; }
+    if (showDecisionModal) { closeModalStep('decision'); return; }
     if (showLiveScoreModal) { closeModalStep('liveScore'); return; }
     if (showAssistantOverlay) { closeModalStep('assistantOverlay'); return; }
     if (showAgentModal) { closeModalStep('agent'); return; }
@@ -4478,10 +4512,10 @@ export default function App() {
           ));
           return updatedMessages;
         });
-      }, audioBase64, audioMimeType, (sources) => {
+      }, audioBase64, audioMimeType, (sources, searchQueries) => {
         setMessages(prevMessages => {
           const updatedMessages = prevMessages.map(message =>
-            message.id === aiMessageId ? { ...message, sources } : message
+            message.id === aiMessageId ? { ...message, sources, searchQueries } : message
           );
           setSessions(prev => prev.map(session =>
             session.id === currentSessionId ? { ...session, messages: updatedMessages } : session
@@ -4880,6 +4914,20 @@ export default function App() {
           <div className="pointer-events-auto flex items-center gap-2 relative">
             <button
               type="button"
+              onClick={() => handleToggleAdvancedAiSetting('webSearchEnabled')}
+              aria-label="Toggle Google Search Grounding"
+              title={advancedAiSettings.webSearchEnabled ? 'Google Search Grounding (ON)' : 'Google Search Grounding (OFF)'}
+              className={`px-2.5 py-1.5 rounded-full border shadow-sm backdrop-blur-xs flex items-center gap-1.5 text-xs font-bold transition-all cursor-pointer ${
+                advancedAiSettings.webSearchEnabled
+                  ? 'bg-emerald-500/20 dark:bg-emerald-500/25 border-emerald-500 text-[#075E54] dark:text-[#00FF88]'
+                  : 'bg-white/85 dark:bg-[#202c33]/90 border-gray-300 dark:border-gray-700 text-gray-500 dark:text-gray-400'
+              }`}
+            >
+              <Globe size={15} className={advancedAiSettings.webSearchEnabled ? 'text-[#00a884] animate-pulse' : ''} />
+              <span>{advancedAiSettings.webSearchEnabled ? 'Search ON' : 'Search'}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => navigateModalStep(null, 'liveVoice')}
               aria-label="Start Live Voice Conversation"
               title="Vugana na Izi AI mu ijwi ako kanya (Live Voice)"
@@ -4935,14 +4983,14 @@ export default function App() {
                     </div>
                     <div
                       className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center justify-between gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200"
-                      onClick={() => { setMenuOpen(false); navigateModalStep(null, 'liveScore'); }}
+                      onClick={() => { setMenuOpen(false); navigateModalStep(null, 'decision'); }}
                     >
                       <div className="flex items-center gap-2.5">
-                        <Trophy size={16} className="text-emerald-500" />
-                        <span>Live Score</span>
+                        <ListChecks size={16} className="text-[#00a884]" />
+                        <span>Sort, Score & Decide</span>
                       </div>
-                      <span className="text-[10px] font-medium text-gray-500 dark:text-[#8696a0]">
-                        Europe · Africa
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-[#075E54] dark:text-[#00FF88]">
+                        DECISION 1
                       </span>
                     </div>
                     <div
@@ -6048,6 +6096,7 @@ export default function App() {
 
             <div className="grid grid-cols-2 gap-2.5 sm:gap-3 w-full max-w-md mx-auto">
               {[
+                { id: 'decision_studio', q: "Sort, Score & Decide", s: "⚖️ Triage, Rubric & Fact Check", isDecision: true },
                 { id: 'football_livescore', q: "Football Live Score", s: "⚽ Scores, Lineups & Table", isFootball: true },
                 { id: 'yt_yatapita', q: "Nshurangira", s: "Yatapita by Diamond Platnumz", isYoutube: true },
                 { id: 'whatsapp_agent', q: "WhatsApp Agent", s: "💬 AI WhatsApp Auto Reply", isWhatsApp: true },
@@ -6056,9 +6105,13 @@ export default function App() {
               ].map((card, i) => (
                 <div
                   key={card.id || i}
-                  className="bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#222e35] p-2.5 sm:p-3 rounded-2xl cursor-pointer hover:shadow-md hover:border-[#25D366] dark:hover:border-[#00a884] transition-all text-left group flex flex-col justify-center"
+                  className={`bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#222e35] p-2.5 sm:p-3 rounded-2xl cursor-pointer hover:shadow-md hover:border-[#25D366] dark:hover:border-[#00a884] transition-all text-left group flex flex-col justify-center ${
+                    card.isDecision ? 'col-span-2 bg-gradient-to-r from-emerald-500/10 to-[#00FF88]/10 border-emerald-500/30' : ''
+                  }`}
                   onClick={() => {
-                    if ((card as any).isFootball) {
+                    if ((card as any).isDecision) {
+                      setShowDecisionModal(true);
+                    } else if ((card as any).isFootball) {
                       setShowLiveScoreModal(true);
                     } else if (card.id === 'yt_yatapita') {
                       handleWelcomeYoutubePlay();
@@ -6074,6 +6127,9 @@ export default function App() {
                 >
                   <p className="text-xs sm:text-sm font-semibold text-gray-800 dark:text-[#e9edef] group-hover:text-[#075E54] dark:group-hover:text-[#00FF88] transition-colors flex items-center gap-1.5">
                     <span>{card.q}</span>
+                    {card.isDecision && (
+                      <ListChecks size={16} className="text-[#00a884] shrink-0" />
+                    )}
                     {(card as any).isFootball && (
                       <SoccerPlayerShootingIcon size={16} className="text-[#075E54] dark:text-[#00FF88] shrink-0" />
                     )}
@@ -6557,8 +6613,8 @@ export default function App() {
                       </div>
                     )}
                     <MarkdownRenderer content={message.text} />
-                    {message.sources && message.sources.length > 0 && (
-                      <SearchSourcesBadge sources={message.sources} />
+                    {((message.sources && message.sources.length > 0) || (message.searchQueries && message.searchQueries.length > 0)) && (
+                      <SearchSourcesBadge sources={message.sources || []} searchQueries={message.searchQueries} />
                     )}
                     <div className="text-xs text-gray-500 dark:text-[#8696a0] flex items-center justify-end gap-2.5 mt-1.5 font-medium">
                       <CopyButton text={message.text} />
@@ -6697,7 +6753,7 @@ export default function App() {
       </div>
 
       {/* Input Area */}
-      <footer className="p-2.5 bg-[#F0F2F5] dark:bg-[#202c33] dark:border-t dark:border-[#222e35] flex flex-col gap-2 sticky bottom-0 relative">
+      <footer className="px-2 py-2.5 sm:p-2.5 bg-[#F0F2F5] dark:bg-[#202c33] dark:border-t dark:border-[#222e35] flex flex-col gap-2 sticky bottom-0 relative">
         <input
           id="universal-file-input"
           type="file"
@@ -6764,18 +6820,18 @@ export default function App() {
             <X size={18} className="cursor-pointer text-gray-400 dark:text-[#8696a0] hover:text-red-500" onClick={() => setAttachedImage(null)} />
           </div>
         )}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 w-full">
           {!isRecording && (
             <>
-              <div ref={emojiButtonRef} className="inline-flex items-center">
-                <Smile className="w-6 h-6 text-gray-500 dark:text-[#8696a0] cursor-pointer shrink-0" onClick={() => setEmojiPickerOpen(!emojiPickerOpen)} />
+              <div ref={emojiButtonRef} className="inline-flex items-center shrink-0">
+                <Smile className="w-5 h-5 sm:w-6 sm:h-6 text-gray-500 dark:text-[#8696a0] cursor-pointer shrink-0" onClick={() => setEmojiPickerOpen(!emojiPickerOpen)} />
               </div>
-              <Paperclip className="w-6 h-6 text-gray-500 dark:text-[#8696a0] cursor-pointer shrink-0" onClick={() => setAttachmentPopupOpen(!attachmentPopupOpen)} />
+              <Paperclip className="w-5 h-5 sm:w-6 sm:h-6 text-gray-500 dark:text-[#8696a0] cursor-pointer shrink-0" onClick={() => setAttachmentPopupOpen(!attachmentPopupOpen)} />
             </>
           )}
           
           {isRecording ? (
-            <div className="flex-1 px-3 py-2 rounded-full bg-white dark:bg-[#2a3942] text-sm sm:text-base flex items-center justify-between gap-2 shadow-inner">
+            <div className="flex-1 min-w-0 w-full px-3 py-2 rounded-full bg-white dark:bg-[#2a3942] text-sm sm:text-base flex items-center justify-between gap-2 shadow-inner">
               <div className="flex items-center gap-2 text-red-500 min-w-0">
                 <button
                   type="button"
@@ -6814,7 +6870,7 @@ export default function App() {
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
               placeholder="Type a message..."
-              className="flex-1 px-4 py-2.5 rounded-full bg-white dark:bg-[#2a3942] text-[15px] sm:text-base font-bold focus:outline-none text-gray-900 dark:text-[#e9edef] placeholder:text-gray-400 dark:placeholder:text-[#8696a0] placeholder:font-normal"
+              className="flex-1 min-w-0 w-full px-3 sm:px-4 py-2.5 rounded-full bg-white dark:bg-[#2a3942] text-[15px] sm:text-base font-bold focus:outline-none text-gray-900 dark:text-[#e9edef] placeholder:text-gray-400 dark:placeholder:text-[#8696a0] placeholder:font-normal"
             />
           )}
 
@@ -6822,7 +6878,7 @@ export default function App() {
             <button
               type="button"
               aria-label="Send message"
-              className="pointer-events-auto z-[50] w-10 h-10 rounded-full bg-[#075E54] dark:bg-[#00a884] flex items-center justify-center cursor-pointer shadow-md transform transition-transform hover:scale-105 touch-manipulation relative"
+              className="pointer-events-auto z-[50] shrink-0 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#075E54] dark:bg-[#00a884] flex items-center justify-center cursor-pointer shadow-md transform transition-transform hover:scale-105 touch-manipulation relative"
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -6835,7 +6891,7 @@ export default function App() {
           <button
             type="button"
             aria-label={isRecording ? 'Stop listening' : 'Start listening'}
-            className={`pointer-events-auto z-[50] w-10 h-10 rounded-full flex items-center justify-center cursor-pointer shadow-md transform transition-transform hover:scale-105 touch-manipulation relative ${
+            className={`pointer-events-auto z-[50] shrink-0 w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center cursor-pointer shadow-md transform transition-transform hover:scale-105 touch-manipulation relative ${
               isRecording ? 'bg-red-500 animate-pulse' : 'bg-[#075E54] dark:bg-[#00a884]'
             }`}
             onClick={(event) => {
@@ -6852,7 +6908,7 @@ export default function App() {
               aria-label="Live voice conversation"
               title="Ikiganiro cy'ijwi ako kanya (Live Voice)"
               onClick={() => navigateModalStep(null, 'liveVoice')}
-              className="pointer-events-auto z-[50] w-10 h-10 rounded-full bg-gray-900 dark:bg-[#111b21] border border-[#00a884]/50 text-[#00FF88] flex items-center justify-center cursor-pointer shadow-md transform transition-transform hover:scale-105 touch-manipulation"
+              className="pointer-events-auto z-[50] shrink-0 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-gray-900 dark:bg-[#111b21] border border-[#00a884]/50 text-[#00FF88] flex items-center justify-center cursor-pointer shadow-md transform transition-transform hover:scale-105 touch-manipulation"
             >
               <AudioLines className="w-5 h-5" />
             </button>
@@ -9239,6 +9295,33 @@ export default function App() {
           }));
           updateSessionMessages([...messages, ...mapped]);
         }}
+      />
+
+      <DecisionStudioModal
+        isOpen={showDecisionModal}
+        onClose={() => closeModalStep('decision')}
+        onVerifyWithGoogleSearch={(queryText) => {
+          closeModalStep('decision');
+          setInput(queryText);
+          void handleSendMessage(queryText);
+        }}
+        onSendSummaryToChat={(summaryText) => {
+          closeModalStep('decision');
+          const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          const newMsgs: Message[] = [
+            ...messages,
+            {
+              id: Date.now().toString(),
+              text: `⚖️ [Decision Studio Report & Results]:\n\n${summaryText}`,
+              sender: 'kevin',
+              timestamp: nowStr,
+              status: 'read',
+            },
+          ];
+          updateSessionMessages(newMsgs);
+          playWhatsAppSound('receive');
+        }}
+        onToast={showToastMessage}
       />
 
       <AssistantOverlay

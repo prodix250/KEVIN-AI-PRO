@@ -19,6 +19,7 @@ import {
   DeviceAction,
   executeDeviceAction,
   runDeviceAction,
+  searchGoogleGrounded,
 } from '../services/geminiService';
 
 export type LiveVoiceName = 'Zephyr' | 'Kore' | 'Puck' | 'Charon' | 'Fenrir';
@@ -130,6 +131,7 @@ const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
 
   const isMicMutedRef = useRef(isMicMuted);
   const isSpeakerMutedRef = useRef(isSpeakerMuted);
+  const isReadyRef = useRef(false);
   const isUnmountedRef = useRef(false);
   const sessionRef = useRef<ReturnType<typeof connectGeminiLiveSession> | null>(null);
   const inputAudioCtxRef = useRef<AudioContext | null>(null);
@@ -236,6 +238,7 @@ const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
   };
 
   const cleanupSession = () => {
+    isReadyRef.current = false;
     stopCamera();
     stopAllOutputAudio();
 
@@ -309,6 +312,7 @@ const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
     }
 
     isUnmountedRef.current = false;
+    isReadyRef.current = false;
     setConnectionState('connecting');
     setErrorMessage('');
     setMicLevel(0);
@@ -391,6 +395,7 @@ const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
             .join('\n'),
           onReady: () => {
             if (cancelled) return;
+            isReadyRef.current = true;
             setConnectionState('ready');
           },
           onAudio: (base64Pcm) => {
@@ -449,25 +454,45 @@ const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
               setLiveAiDraft(liveAiDraftRef.current);
             }
           },
-          onToolCall: (functionCalls) => {
+          onToolCall: async (functionCalls) => {
             if (cancelled || !Array.isArray(functionCalls)) return;
             const responses: any[] = [];
             for (const fc of functionCalls) {
               let actionResult: DeviceAction | null = null;
-              if (fc?.name) {
+              let toolRespPayload: any = { ok: true };
+              if (fc?.name === 'search_google') {
+                try {
+                  const searchRes = await searchGoogleGrounded(fc.args?.query || '');
+                  actionResult = {
+                    name: 'search_google',
+                    args: fc.args || {},
+                    label: `Google Search: "${fc.args?.query || ''}"`,
+                    status: 'executed',
+                  };
+                  toolRespPayload = {
+                    ok: true,
+                    summary: searchRes.summary || searchRes.contextText?.slice(0, 300) || 'Found',
+                    sources: searchRes.sources || [],
+                    searchQueries: searchRes.searchQueries || [],
+                  };
+                } catch (err: any) {
+                  toolRespPayload = { ok: false, error: err?.message || 'Search failed' };
+                }
+              } else if (fc?.name) {
                 actionResult = executeDeviceAction(fc.name, fc.args || {});
                 if (actionResult) {
                   runDeviceAction(actionResult, true);
                 }
+                toolRespPayload = {
+                  ok: true,
+                  executed: Boolean(actionResult),
+                  label: actionResult?.label || fc.name || 'executed',
+                };
               }
               responses.push({
                 id: fc.id,
                 name: fc.name,
-                response: {
-                  ok: true,
-                  executed: Boolean(actionResult),
-                  label: actionResult?.label || fc.name || 'executed',
-                },
+                response: toolRespPayload,
               });
             }
             if (responses.length > 0) {
@@ -485,11 +510,13 @@ const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
           },
           onError: (errMsg) => {
             if (cancelled) return;
+            isReadyRef.current = false;
             setConnectionState('error');
             setErrorMessage(errMsg || 'Ntibyashobotse guhuza na Live Voice.');
           },
           onClose: () => {
             if (cancelled) return;
+            isReadyRef.current = false;
             setAiSpeaking(false);
             setConnectionState((prev) => (prev === 'error' ? 'error' : 'closed'));
           },
@@ -517,7 +544,7 @@ const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
             setMicLevel(isMicMutedRef.current ? 0 : Math.min(1, rms * 6));
           }
 
-          if (isMicMutedRef.current) return;
+          if (isMicMutedRef.current || !isReadyRef.current) return;
           const base64Pcm = downsampleAndEncodePcm16Base64(channelData, inputCtx.sampleRate);
           sessionRef.current?.sendAudio(base64Pcm, 'audio/pcm;rate=16000');
         };
@@ -577,7 +604,7 @@ const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
         videoIntervalRef.current = setInterval(() => {
           const video = videoElemRef.current;
           const canvas = videoCanvasRef.current;
-          if (!video || !canvas || !sessionRef.current || video.readyState < 2) return;
+          if (!isReadyRef.current || !video || !canvas || !sessionRef.current || video.readyState < 2) return;
           const width = 480;
           const height = Math.max(270, Math.round((video.videoHeight / Math.max(1, video.videoWidth)) * width));
           canvas.width = width;
@@ -857,13 +884,15 @@ const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
               <p className="mt-3 text-xs sm:text-sm text-center text-white/75 max-w-xs">
                 {connectionState === 'error'
                   ? errorMessage
-                  : connectionState === 'connecting'
-                    ? 'Turi guhuza ijwi ryawe na Izi AI...'
-                    : aiSpeaking
-                      ? 'Izi AI iri kuvuga... (vuga igihe cyose ushaka kuyica mu ijambo)'
-                      : isMicMuted
-                        ? 'Mikoro ifunze. Kanda buto ya mikoro hasi wongere uvuge.'
-                        : 'Vuga mu Kinyarwanda cyangwa mu Cyongereza — ndakumva ako kanya.'}
+                  : connectionState === 'closed'
+                    ? 'Ikiganiro cyahagaze. Kanda "Ongera uhuze (Reconnect)" kugira ngo mukomeze.'
+                    : connectionState === 'connecting'
+                      ? 'Turi guhuza ijwi ryawe na Izi AI...'
+                      : aiSpeaking
+                        ? 'Izi AI iri kuvuga... (vuga igihe cyose ushaka kuyica mu ijambo)'
+                        : isMicMuted
+                          ? 'Mikoro ifunze. Kanda buto ya mikoro hasi wongere uvuge.'
+                          : 'Vuga mu Kinyarwanda cyangwa mu Cyongereza — ndakumva ako kanya.'}
               </p>
 
               {(connectionState === 'error' || connectionState === 'closed') && (

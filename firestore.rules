@@ -583,7 +583,7 @@ service cloud.firestore {
 
       // --- Subcollection: /users/{userId}/memories/{memoryId} (Per-User AI Memory) ---
       match /memories/{memoryId} {
-        allow get: if isSignedIn() && isValidId(userId) && isValidId(memoryId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(memoryId) && isOwner(userId) && (resource == null || existing().userId == request.auth.uid);
         allow list: if isSignedIn() && isOwner(userId) && existing().userId == request.auth.uid;
 
         allow create: if isSignedIn() &&
@@ -615,7 +615,7 @@ service cloud.firestore {
 
       // --- Subcollection: /users/{userId}/library/{itemId} (Per-User Library Files & Images) ---
       match /library/{itemId} {
-        allow get: if isSignedIn() && isValidId(userId) && isValidId(itemId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(itemId) && isOwner(userId) && (resource == null || existing().userId == request.auth.uid);
         allow list: if isSignedIn() && isOwner(userId) && existing().userId == request.auth.uid;
 
         allow create: if isSignedIn() &&
@@ -670,7 +670,7 @@ service cloud.firestore {
 
       // --- Subcollection: /users/{userId}/libraryChunks/{chunkId} (Per-User Indexed Chunks for AI Retrieval) ---
       match /libraryChunks/{chunkId} {
-        allow get: if isSignedIn() && isValidId(userId) && isValidId(chunkId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(chunkId) && isOwner(userId) && (resource == null || existing().userId == request.auth.uid);
         allow list: if isSignedIn() && isOwner(userId) && existing().userId == request.auth.uid;
 
         allow create: if isSignedIn() &&
@@ -722,7 +722,7 @@ service cloud.firestore {
           isValidId(integrationId) &&
           integrationId in ['googleDrive', 'googlePhotos'] &&
           isOwner(userId) &&
-          existing().userId == request.auth.uid;
+          (resource == null || existing().userId == request.auth.uid);
 
         allow list: if false;
 

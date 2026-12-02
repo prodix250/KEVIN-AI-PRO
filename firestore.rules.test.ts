@@ -207,4 +207,20 @@ export const DIRTY_DOZEN_PAYLOADS: DirtyDozenCase[] = [
     },
     expectedOutcome: 'PERMISSION_DENIED',
   },
+  {
+    id: 15,
+    name: 'Cross-user library item read (even if doc does not exist)',
+    operation: 'get',
+    path: '/users/victimUid/library/lib_msg_doc_1',
+    auth: { uid: 'attackerUid', token: { email_verified: true } },
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
+  {
+    id: 16,
+    name: 'Cross-user integration metadata snooping',
+    operation: 'get',
+    path: '/users/victimUid/integrations/googleDrive',
+    auth: { uid: 'attackerUid', token: { email_verified: true } },
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
 ];

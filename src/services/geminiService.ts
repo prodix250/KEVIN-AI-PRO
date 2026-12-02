@@ -2669,7 +2669,7 @@ export async function transcribeAudioWithSTT(
 
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 11500);
+    const timer = setTimeout(() => controller.abort(new Error('Audio transcription timed out')), 20000);
     const res = await fetch(getEndpoint('/api/stt'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2798,8 +2798,8 @@ export async function sendMessageToGemini(
   onAction?: (action: DeviceAction) => void,
   audioBase64?: string,
   audioMimeType?: string,
-  onSources?: (sources: GroundingSource[]) => void,
-  options?: { skipMemoryExtraction?: boolean }
+  onSources?: (sources: GroundingSource[], searchQueries?: string[]) => void,
+  options?: { skipMemoryExtraction?: boolean; forceWebSearch?: boolean }
 ): Promise<string> {
   const advancedSettings = getAdvancedAiSettings();
   const effectiveHistory = advancedSettings.referenceRecordHistory ? history : [];
@@ -2983,8 +2983,11 @@ export async function sendMessageToGemini(
 
   const executeChatRequest = async (requestContents: any[], includeAudioFlag: boolean) => {
     const controller = new AbortController();
-    const connectTimeoutMs = isApk ? 20000 : 35000;
-    const connectTimer = setTimeout(() => controller.abort(), connectTimeoutMs);
+    const connectTimeoutMs = isApk ? 45000 : 65000;
+    const connectTimer = setTimeout(
+      () => controller.abort(new Error('Chat connection timed out while waiting for server response')),
+      connectTimeoutMs
+    );
     let res: Response;
     try {
       res = await fetch(getEndpoint('/api/chat'), {
@@ -2996,15 +2999,21 @@ export async function sendMessageToGemini(
           customInstructions,
           userMemories: userMemoriesContext,
           hasAudioAttachment: includeAudioFlag,
-          selectedModel: selectedModel || 'Kevin 1.3 Pro',
+          selectedModel: selectedModel || 'Kevin pro',
           customApiKey,
           customApiKeys,
           agentPermissions: perms,
           savedContacts: effectiveContacts,
           advancedSettings,
+          forceWebSearch: options?.forceWebSearch,
         }),
         signal: controller.signal,
       });
+    } catch (fetchErr: any) {
+      if (fetchErr?.name === 'AbortError' || /aborted/i.test(String(fetchErr?.message || ''))) {
+        throw new Error('503 Izi AI yatinze gusubiza kubera umuvuduko cyangwa umuyoboro (Request timeout). Ongera ugerageze.');
+      }
+      throw fetchErr;
     } finally {
       clearTimeout(connectTimer);
     }
@@ -3031,6 +3040,7 @@ export async function sendMessageToGemini(
     let streamedText = '';
     const streamedActions: DeviceAction[] = [];
     const streamedSources: GroundingSource[] = [];
+    const streamedSearchQueries: string[] = [];
 
     while (true) {
       const { value, done } = await reader.read();
@@ -3055,13 +3065,20 @@ export async function sendMessageToGemini(
           if (action) {
             streamedActions.push(action);
           }
-        } else if (data.type === 'sources' && Array.isArray(data.sources)) {
-          for (const s of data.sources) {
-            if (s?.url && !streamedSources.some(existing => existing.url === s.url)) {
-              streamedSources.push({ title: s.title || s.url, url: s.url });
+        } else if (data.type === 'sources' && (Array.isArray(data.sources) || Array.isArray(data.searchQueries))) {
+          if (Array.isArray(data.sources)) {
+            for (const s of data.sources) {
+              if (s?.url && !streamedSources.some(existing => existing.url === s.url)) {
+                streamedSources.push({ title: s.title || s.url, url: s.url });
+              }
             }
           }
-          onSources?.(streamedSources);
+          if (Array.isArray(data.searchQueries)) {
+            for (const sq of data.searchQueries) {
+              if (sq && !streamedSearchQueries.includes(sq)) streamedSearchQueries.push(sq);
+            }
+          }
+          onSources?.([...streamedSources], [...streamedSearchQueries]);
         } else if (data.type === 'error') {
           throw new Error(data.error || 'Stream error');
         }
@@ -3072,7 +3089,7 @@ export async function sendMessageToGemini(
       const textSources = extractMarkdownUrls(streamedText);
       if (textSources.length > 0) {
         streamedSources.push(...textSources);
-        onSources?.(streamedSources);
+        onSources?.([...streamedSources], [...streamedSearchQueries]);
       }
     }
 
@@ -3198,7 +3215,7 @@ export function connectGeminiLiveSession(callbacks: GeminiLiveSessionCallbacks) 
     const raw = JSON.stringify(payload);
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(raw);
-    } else if (ws.readyState === WebSocket.CONNECTING) {
+    } else if (ws.readyState === WebSocket.CONNECTING && pendingQueue.length < 40) {
       pendingQueue.push(raw);
     }
   };
@@ -3335,6 +3352,87 @@ function createEnglishImagePrompt(text: string): string {
   }
 
   return `${translatedPrompt}, cinematic composition, photorealistic, ultra-detailed, 8k photography`;
+}
+
+export interface DecisionQuestionSpec {
+  type: 'noul' | 'choice' | 'score';
+  instructions: string;
+  criteria?: Record<string, string> | string[];
+}
+
+export interface DecisionAnswer {
+  type?: 'noul' | 'choice' | 'score';
+  noul?: number;
+  choice?: string;
+  score?: number;
+  confidence?: number;
+  reasoning?: string;
+  probabilities?: Record<string, number>;
+  legend?: Record<string, string>;
+}
+
+export interface DecisionRunResponse {
+  model: string;
+  answers: Record<string, DecisionAnswer>;
+  usage?: any;
+}
+
+export async function searchGoogleGrounded(query: string): Promise<{
+  contextText: string;
+  summary: string;
+  searchQueries: string[];
+  sources: GroundingSource[];
+  groundedBy: string;
+}> {
+  const customApiKey = getUserCustomApiKey();
+  const customApiKeys = getGeminiApiKeysArray();
+  try {
+    const res = await fetch(resolveApiEndpoint('/api/web-search'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, customApiKey, customApiKeys }),
+    });
+    if (!res.ok) {
+      throw new Error(`Web search failed: HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    return {
+      contextText: typeof data.contextText === 'string' ? data.contextText : '',
+      summary: typeof data.summary === 'string' ? data.summary : '',
+      searchQueries: Array.isArray(data.searchQueries) ? data.searchQueries : [query],
+      sources: Array.isArray(data.sources) ? data.sources : [],
+      groundedBy: typeof data.groundedBy === 'string' ? data.groundedBy : 'search',
+    };
+  } catch (err: any) {
+    throw new Error(err?.message || 'Google Search failed');
+  }
+}
+
+export async function evaluateWithGeminiDecision1(params: {
+  input: string | any[];
+  questions: Record<string, DecisionQuestionSpec>;
+}): Promise<DecisionRunResponse> {
+  const customApiKey = getUserCustomApiKey();
+  const customApiKeys = getGeminiApiKeysArray();
+  const res = await fetch(resolveApiEndpoint('/api/decision'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      input: params.input,
+      questions: params.questions,
+      customApiKey,
+      customApiKeys,
+    }),
+  });
+  if (!res.ok) {
+    let errMessage = `Decision Studio error: HTTP ${res.status}`;
+    try {
+      const errJson = await res.json();
+      if (errJson.error) errMessage = errJson.error;
+    } catch {}
+    throw new Error(errMessage);
+  }
+  return await res.json();
 }
 
 export function compressImage(_file: any): Promise<any> { return Promise.resolve({ base64: "", mimeType: "" }); }

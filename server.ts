@@ -1025,26 +1025,43 @@ function cleanWikiInfoboxValue(rawVal: string): string {
     .trim();
 }
 
-async function fetchWikipediaLiveFacts(cleanQuery: string, signal: AbortSignal): Promise<{
+async function fetchWikipediaLiveFacts(cleanQuery: string, rawQuery: string, signal: AbortSignal): Promise<{
   factLines: string[];
   sources: Array<{ title: string; url: string }>;
 }> {
   try {
+    const looksSportsClub = /\b(?:fc|afc|sc|cf|united|city|real|bayern|arsenal|chelsea|liverpool|barcelona|psg|juventus|milan|inter|tottenham|rayon|apr|amavubi|umupira|umukino|imikino|shampiyona|champiyona|umutoza|abatoza|coach|manager|transfer|standings|score|scores)\b/i.test(rawQuery);
+    const wikiQuery = looksSportsClub && cleanQuery.split(/\s+/).length <= 2 && !/\b(?:fc|football|soccer|club)\b/i.test(cleanQuery)
+      ? `${cleanQuery} football club`
+      : cleanQuery;
     const wikiUrl = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
-      cleanQuery
-    )}&gsrlimit=2&prop=revisions|extracts|info&inprop=url&rvprop=content&rvsection=0&exintro=1&explaintext=1&exchars=500&format=json&origin=*`;
-    const res = await fetch(wikiUrl, { signal });
+      wikiQuery
+    )}&gsrlimit=3&prop=revisions|extracts|info&inprop=url&rvprop=content&rvsection=0&exintro=1&explaintext=1&exchars=500&format=json&origin=*`;
+    const res = await fetch(wikiUrl, {
+      signal,
+      headers: {
+        'User-Agent': 'IziAI-WebSearch/1.0',
+      },
+    });
     if (!res.ok) return { factLines: [], sources: [] };
     const data: any = await res.json().catch(() => null);
     const pages: any[] = Object.values(data?.query?.pages || {});
     if (pages.length === 0) return { factLines: [], sources: [] };
     pages.sort((a, b) => (a?.index ?? 99) - (b?.index ?? 99));
 
+    const filteredPages = looksSportsClub
+      ? pages.filter((p, idx) => {
+          const txt = `${String(p?.title || '')} ${String(p?.extract || '')}`.toLowerCase();
+          return /\b(?:football|soccer|club|f\.c\.|league|premier|manager|coach|stadium|player)\b/.test(txt) || idx === 0 && !/\b(?:armoury|armory|weapons|ammunition)\b/.test(txt);
+        })
+      : pages;
+    const chosenPages = (filteredPages.length > 0 ? filteredPages : pages).slice(0, 2);
+
     const factLines: string[] = [];
     const sources: Array<{ title: string; url: string }> = [];
     const infoboxKeyRegex = /^\s*\|\s*(manager|head_coach|coach|mgrtitle|captain|chairman|owner|president|prime_minister|incumbent|leader_name\d*|leader_title\d*|ceo|currentclub|club|team|league|position|capital|population_estimate)\s*=\s*(.+)$/i;
 
-    for (const p of pages) {
+    for (const p of chosenPages) {
       const title = String(p?.title || '').trim();
       const url = String(p?.fullurl || (title ? `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/\s+/g, '_'))}` : ''));
       const extract = String(p?.extract || '').trim();
@@ -1127,7 +1144,7 @@ async function fetchLiveWebSearchContext(rawQuery: string): Promise<{
     };
 
     const [wikiRes, rssItems] = await Promise.all([
-      fetchWikipediaLiveFacts(cleanQuery, controller.signal),
+      fetchWikipediaLiveFacts(cleanQuery, rawQuery, controller.signal),
       fetchRss(),
     ]);
     clearTimeout(timer);
@@ -1210,14 +1227,157 @@ async function startServer() {
     res.json(resolved);
   });
 
+  async function performGroundedWebSearch(rawQuery: string, customApiKeys?: string[] | string): Promise<{
+    contextText: string;
+    summary: string;
+    searchQueries: string[];
+    sources: Array<{ title: string; url: string }>;
+    groundedBy: string;
+  }> {
+    const availableKeys = getServerApiKeys(customApiKeys);
+    const fallback = await fetchLiveWebSearchContext(rawQuery);
+    if (availableKeys.length === 0) {
+      return {
+        contextText: fallback.contextText,
+        summary: fallback.contextText.slice(0, 500),
+        searchQueries: [rawQuery],
+        sources: fallback.sources,
+        groundedBy: 'rss_wikipedia_fallback',
+      };
+    }
+
+    for (const key of availableKeys) {
+      try {
+        const ai = new GoogleGenAI({
+          apiKey: key,
+          apiVersion: 'v1beta',
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        });
+        const resp = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: `Perform a comprehensive live Google Search for: "${rawQuery}". Today in Rwanda is ${getKigaliTodayLabel()}. Provide exact up-to-date facts, scores, or news.`,
+          config: {
+            tools: [{ googleSearch: {} }],
+            systemInstruction: `You are a real-time web search research assistant. Retrieve verified live information.`,
+          },
+        });
+        const cand = (resp as any).candidates?.[0];
+        const gm = cand?.groundingMetadata || (resp as any).groundingMetadata;
+        const webSearchQueries = Array.isArray(gm?.webSearchQueries) ? gm.webSearchQueries : [rawQuery];
+        const chunks = gm?.groundingChunks || [];
+        const sources: Array<{ title: string; url: string }> = [];
+        const seen = new Set<string>();
+        for (const gc of chunks) {
+          const uri = gc?.web?.uri || gc?.maps?.uri;
+          const title = gc?.web?.title || gc?.maps?.title || uri;
+          if (uri && !seen.has(uri)) {
+            seen.add(uri);
+            sources.push({ title, url: uri });
+          }
+        }
+        for (const fs of fallback.sources) {
+          if (fs.url && !seen.has(fs.url)) {
+            seen.add(fs.url);
+            sources.push(fs);
+          }
+        }
+        const text = resp.text || '';
+        return {
+          contextText: text ? `[Google Grounded Web Search Result]:\n${text}` : fallback.contextText,
+          summary: text.slice(0, 600),
+          searchQueries: webSearchQueries,
+          sources,
+          groundedBy: 'gemini-4-hydrogen+googleSearch',
+        };
+      } catch {
+        // try next key
+      }
+    }
+
+    return {
+      contextText: fallback.contextText,
+      summary: fallback.contextText.slice(0, 500),
+      searchQueries: [rawQuery],
+      sources: fallback.sources,
+      groundedBy: 'rss_wikipedia_fallback',
+    };
+  }
+
   app.get('/api/web-search', async (req: Request, res: Response) => {
     const q = typeof req.query.q === 'string' ? req.query.q : '';
     if (!q.trim()) {
       res.status(400).json({ error: 'Missing query parameter q' });
       return;
     }
-    const result = await fetchLiveWebSearchContext(q);
+    const result = await performGroundedWebSearch(q, typeof req.query.customApiKey === 'string' ? req.query.customApiKey : undefined);
     res.json(result);
+  });
+
+  app.post('/api/web-search', async (req: Request, res: Response) => {
+    const { query, q, customApiKey, customApiKeys } = (req.body || {}) as {
+      query?: string;
+      q?: string;
+      customApiKey?: string;
+      customApiKeys?: string[];
+    };
+    const targetQ = query || q || '';
+    if (!targetQ.trim()) {
+      res.status(400).json({ error: 'Missing query' });
+      return;
+    }
+    const result = await performGroundedWebSearch(targetQ, customApiKeys || customApiKey);
+    res.json(result);
+  });
+
+  app.post('/api/decision', async (req: Request, res: Response) => {
+    try {
+      const { input, questions, customApiKey, customApiKeys } = req.body as {
+        input?: any;
+        questions?: Record<string, any>;
+        customApiKey?: string;
+        customApiKeys?: string[];
+      };
+      if (!input || !questions || typeof questions !== 'object' || Object.keys(questions).length === 0) {
+        res.status(400).json({ error: 'Missing input or questions spec.' });
+        return;
+      }
+      const availableKeys = getServerApiKeys(customApiKeys || customApiKey);
+      if (availableKeys.length === 0) {
+        res.status(401).json({ error: 'Nta Gemini API Key yabonetse kuri server cyangwa settings.' });
+        return;
+      }
+
+      let lastErr: unknown = null;
+      for (const key of availableKeys) {
+        try {
+          const ai = new GoogleGenAI({
+            apiKey: key,
+            apiVersion: 'v1beta',
+            httpOptions: {
+              headers: { 'User-Agent': 'aistudio-build' },
+            },
+          });
+          const result = await ai.decisions.create({
+            model: 'gemini-decision-1',
+            input,
+            questions,
+          });
+          if (result?.answers) {
+            res.json({ model: 'gemini-decision-1', answers: result.answers, usage: result.usage || null });
+            return;
+          }
+          if (result?.prompt_feedback) {
+            res.status(400).json({ error: 'Decision blocked by prompt feedback', promptFeedback: result.prompt_feedback });
+            return;
+          }
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      res.status(500).json({ error: extractReadableError(lastErr) || 'gemini-decision-1 execution failed.' });
+    } catch (err: any) {
+      res.status(500).json({ error: extractReadableError(err) });
+    }
   });
 
   app.post('/api/news-briefings/sync', async (req: Request, res: Response) => {
@@ -2608,6 +2768,14 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
   });
 
   app.post('/api/chat', async (req: Request, res: Response) => {
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    const stopPingTimer = () => {
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+    };
+    res.on('close', stopPingTimer);
     try {
       const {
         contents,
@@ -2659,6 +2827,23 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         });
         return;
       }
+
+      if (!res.headersSent) {
+        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Connection', 'keep-alive');
+        res.flushHeaders?.();
+      }
+      if (!res.writableEnded) {
+        res.write(JSON.stringify({ type: 'ping' }) + '\n');
+      }
+      pingTimer = setInterval(() => {
+        if (!res.writableEnded) {
+          try {
+            res.write(JSON.stringify({ type: 'ping' }) + '\n');
+          } catch {}
+        }
+      }, 8000);
 
       const now = new Date();
       const calYesterday = getKigaliCalendarDay(-1);
@@ -2892,7 +3077,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
           }
         }
 
-        lines.push('\n[CRITICAL FOOTBALL DATA RULE]: NEVER fabricate, guess, or invent football fixtures, match times, dates, or scores. Use ONLY the verified LiveScore match data above, keeping EVERY match strictly on its exact date and weekday shown above (NEVER move tomorrow\'s match onto today\'s date, and NEVER mismatch weekday names with dates). All kickoff times are Rwanda Time (CAT).');
+        lines.push('\n[CRITICAL FOOTBALL DATA RULE]: NEVER fabricate, guess, or invent football fixtures, match times, dates, or scores. For matches shown in the verified LiveScore list above, keep EVERY match strictly on its exact date, kickoff time (Rwanda Time CAT), and weekday shown above. If the user asks about a league, team, coach, transfer, injury, or recent match NOT listed in the LiveScore table above (e.g. Rwanda Premier League, Rayon Sports, APR, Amavubi, managers, transfers), use Google Search Grounding to find verified real-time facts instead of refusing.');
         return lines.join('\n');
       };
 
@@ -2999,8 +3184,16 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
       const sanitizedContents: any[] = [];
       for (const turn of (contents as any[])) {
         if (!turn || !Array.isArray(turn.parts) || turn.parts.length === 0) continue;
+        const cleanParts = turn.parts.filter(
+          (p: any) => p && (
+            Boolean(p.inlineData?.data)
+            || Boolean(p.fileData?.fileUri)
+            || (typeof p.text === 'string' && p.text.length > 0)
+          )
+        );
+        if (cleanParts.length === 0) continue;
         const role = turn.role === 'model' ? 'model' : 'user';
-        const firstText = String(turn.parts[0]?.text || '').trim();
+        const firstText = String(cleanParts[0]?.text || '').trim();
         if (role === 'model' && (
           firstText.startsWith('⚠️')
           || firstText.startsWith('🔑 Nta Gemini API Key')
@@ -3011,9 +3204,9 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
         if (sanitizedContents.length === 0 && role !== 'user') continue;
         const prev = sanitizedContents[sanitizedContents.length - 1];
         if (prev && prev.role === role) {
-          prev.parts = [...prev.parts, ...turn.parts];
+          prev.parts = [...prev.parts, ...cleanParts];
         } else {
-          sanitizedContents.push({ role, parts: turn.parts });
+          sanitizedContents.push({ role, parts: cleanParts });
         }
       }
       const effectiveContents = sanitizedContents.length > 0 ? sanitizedContents : (contents as any[]);
@@ -3021,23 +3214,35 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
       let lastErr: unknown = null;
       const chatModelErrors: string[] = [];
       let streamStarted = false;
-      const isExplicitWebSearchAsk = /\b(?:google|search|news|weather|forecast|score|scores|standings|price|exchange\s*rate|latest|today|current)\b|(?:shakish|nshakir|amakuru|ikirere|ibiciro|uyu\s*munsi|mu\s*mahanga)/i.test(latestUserText);
+      const isExplicitWebSearchAsk = /\b(?:google|search|internet|online|news|weather|forecast|score|scores|standings|results?|winners?|won|price|prices|exchange\s*rate|rate|latest|today|yesterday|tomorrow|current|currently|live|update|updates|trending|ceo|founder|president|prime\s*minister|version|release|released|btc|bitcoin|eth|crypto|rwf|usd|eur|stock|gold|202[5-9]|203[0-9])\b|(?:shakish|nshakir|amakuru|ikirere|iteganyagihe|imvura|ibiciro|igiciro|idorari|ishoramari|shampiyona|champiyona|umukino|imikino|amanota|ibitego|umutoza|perezida|minisitiri|uyoboye|watsinze|yatsinze|batsinze|uyu\s*munsi|mu\s*mahanga|kuri\s*internet|ubungubu)/i.test(latestUserText);
       const isExplicitDeviceCommand = !isVideoLinkTurn && !isExplicitWebSearchAsk && (
-        /(?:hamagar|terefon|mpamagar|oherez.*(?:sms|ubutumwa|whatsapp)|subiriz.*whatsapp|budasubij|curang|indirimbo|muzika|umuzik|miziki|auto[\s_-]*reply|fungur(?:a|ira)\s+(?:youtube|whatsapp|lark|audiomack|camera|kamera|instagram|tiktok|spotify|maps|facebook|chrome|settings))/i.test(latestUserText)
-        || /\b(call|dial|sms|whatsapp|youtube|audiomack|lark\s*player|larkplayer|playlist|shuffle|repeat|loop|equalizer|eq|bass\s*boost|virtualizer|surround|reverb|loudness|preamp|treble|sleep\s*timer|lyrics|queue|kamera|camera|auto[\s_-]*reply|unread)\b/i.test(latestUserText)
-        || /\b(play|open)\s+(?:youtube|whatsapp|lark|audiomack|camera|music|song|instagram|tiktok|spotify|maps|facebook|chrome|settings)\b/i.test(latestUserText)
+        /(?:hamagar|terefon|mpamagar|oherez.*(?:sms|ubutumwa|whatsapp)|subiriz.*whatsapp|budasubij|auto[\s_-]*reply|curang.*(?:indirimbo|muzika|umuzik|miziki|youtube|lark|audiomack)|fungur(?:a|ira)\s+(?:youtube|whatsapp|lark|audiomack|camera|kamera|instagram|tiktok|spotify|maps|facebook|chrome|settings))/i.test(latestUserText)
+        || /(?:^|\b(?:please|plz|can\s+you|could\s+you)\s+)(?:call|dial)\s+(?:\+?\d[\d\s-]{4,}|[a-z])/i.test(latestUserText)
+        || /\b(?:make\s+a?\s*call|send\s+(?:an?\s+)?sms|send\s+(?:a\s+)?whatsapp|open\s+whatsapp|scan\s+whatsapp|open\s+camera|take\s+a?\s*photo|open\s+(?:youtube|lark\s*player|larkplayer|audiomack|spotify|instagram|tiktok|maps|facebook|chrome|settings)|play\s+.+\s+on\s+(?:youtube|audiomack|lark))\b/i.test(latestUserText)
+        || (
+          /\b(?:set|turn|enable|disable|toggle|increase|decrease|boost|open|pause|resume|stop|skip|next|previous|shuffle|repeat|loop|mute|unmute|create\s+playlist|add\s+to\s+playlist)\b|(?:ongera|gabanya|shyira|hindur|fungur|funga|zimya|hagarik)/i.test(latestUserText)
+          && /\b(?:equalizer|eq|bass\s*boost|virtualizer|surround|reverb|loudness|preamp|treble|sleep\s*timer|lark\s*player|larkplayer|audiomack|playlist|queue)\b/i.test(latestUserText)
+        )
         || /(?:60\s*hz|230\s*hz|910\s*hz|3\.6\s*khz|14\s*khz)/i.test(latestUserText)
         || (/\bbass\b/i.test(latestUserText) && /(?:ongera|gabanya|shyira|hindur|fungur|funga|zimya|\bboost\b|\bset\b|\d+\s*%)/i.test(latestUserText))
       );
       const isAmakuruGreeting = /^(?:amakuru\s*(?:ki|yawe|yanyu|meza|ni\s*meza|gute)?|bite\s*(?:se)?|muraho|mwaramutse|mwiriwe)[\s?!.,]*$/i.test(latestUserText);
+      const isPlaceholderAudioPrompt = Boolean(
+        hasAudioAttachment
+        && (!latestUserText || /^\[.*(?:audio|voice|recording).*\]$/i.test(latestUserText.trim()) || latestUserText.trim().length <= 2)
+      );
+      const shouldUseHybridVoiceTools = Boolean(
+        hasAudioAttachment
+        && webSearchAllowed
+        && !isVideoLinkTurn
+        && !isExplicitDeviceCommand
+      );
       const shouldTryWebSearch = Boolean(
         webSearchAllowed
-        && latestUserText
         && !isVideoLinkTurn
-        && !hasAudioAttachment
         && !isExplicitDeviceCommand
         && !isAmakuruGreeting
-        && latestUserText.trim().length > 2
+        && (hasAudioAttachment || (latestUserText && latestUserText.trim().length > 2))
       );
       const needsDeepVideoModel = Boolean(
         isVideoLinkTurn
@@ -3068,15 +3273,15 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
         : fastAnswersEnabled && !shouldTryWebSearch
           ? 4500
           : shouldTryWebSearch
-            ? 11000
-            : (hasAudioAttachment ? 10500 : 6500);
+            ? 20000
+            : (hasAudioAttachment ? 18000 : 6500);
 
       const ensureStreamHeaders = () => {
-        if (!streamStarted && !res.headersSent) {
+        if (!res.headersSent) {
           res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
           res.setHeader('Cache-Control', 'no-cache');
           res.setHeader('Connection', 'keep-alive');
-          streamStarted = true;
+          res.flushHeaders?.();
         }
       };
 
@@ -3102,6 +3307,8 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
             }
           }
           ensureStreamHeaders();
+          streamStarted = true;
+          stopPingTimer();
           res.write(JSON.stringify({
             type: 'action',
             name: functionCall.name,
@@ -3110,6 +3317,8 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
         }
         if (textChunk) {
           ensureStreamHeaders();
+          streamStarted = true;
+          stopPingTimer();
           res.write(JSON.stringify({
             type: 'text',
             text: textChunk,
@@ -3118,16 +3327,18 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
       };
 
       const invalidKeys = new Set<string>();
-      type ChatPhase = 'search' | 'rss_text' | 'device' | 'video_media' | 'video_url_context' | 'video_fallback';
+      type ChatPhase = 'search' | 'hybrid' | 'rss_text' | 'device' | 'video_media' | 'video_url_context' | 'video_fallback';
       const phases: ChatPhase[] = isVideoLinkTurn && videoAnalysis
         ? (videoAnalysis.mediaParts.length > 0
             ? ['video_media', 'video_fallback']
             : ['video_url_context', 'video_fallback'])
-        : shouldTryWebSearch
-          ? ['search', 'rss_text']
-          : ['device'];
+        : shouldUseHybridVoiceTools
+          ? ['hybrid', 'search', ...(isPlaceholderAudioPrompt ? [] : ['rss_text' as ChatPhase]), 'device']
+          : shouldTryWebSearch
+            ? ['search', 'rss_text']
+            : ['device'];
 
-      const rssPromise: Promise<{ contextText: string; sources: Array<{ title: string; url: string }> }> | null = shouldTryWebSearch
+      const rssPromise: Promise<{ contextText: string; sources: Array<{ title: string; url: string }> }> | null = (shouldTryWebSearch && !isPlaceholderAudioPrompt)
         ? fetchLiveWebSearchContext(latestUserText).catch(() => ({ contextText: '', sources: [] }))
         : null;
       let rssCache: { contextText: string; sources: Array<{ title: string; url: string }> } | null = null;
@@ -3220,9 +3431,10 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
               },
             });
 
+            const hasNextValidKey = availableKeys.slice(keyIdx + 1).some((k) => !invalidKeys.has(k));
             const isLastAttemptOverall = (phase === phases[phases.length - 1])
               && !hasFallbackModel
-              && keyIdx === availableKeys.length - 1;
+              && !hasNextValidKey;
             const maxAttempts = isLastAttemptOverall ? 2 : 1;
             let abortModelLoop = false;
 
@@ -3235,28 +3447,39 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                   collectedSources.push(ps);
                 }
               }
+              const effectiveSystemInstruction = (phase === 'search' || phase === 'hybrid')
+                ? `${systemInstruction}\n\n[MANDATORY LIVE GOOGLE SEARCH]: Today in Rwanda (CAT) is ${getKigaliTodayLabel()}. Whenever the user asks about current events, live scores/matches, leaders, prices, weather, software versions, or facts that may have changed, you MUST use Google Search to retrieve verified, up-to-date real-time information before answering. NEVER guess from outdated 2023/2024/2025 training knowledge and NEVER mismatch weekday names with dates.`
+                : systemInstruction;
               let accumulatedText = '';
               let emittedFunctionCallCount = 0;
               let googleSearchChunkCount = 0;
+              let webSearchQueryCount = 0;
               try {
                 const bufferedSearchChunks: Array<{ functionCalls: any[]; textChunk?: string }> = [];
-                const effectiveSystemInstruction = phase === 'search'
-                  ? `${systemInstruction}\n\n[MANDATORY LIVE GOOGLE SEARCH]: Today in Rwanda (CAT) is ${getKigaliTodayLabel()}. You MUST execute Google Search right now to find the CURRENT, LIVE real-time facts on the internet before answering. NEVER guess from outdated 2023/2024/2025 training knowledge (e.g., former coaches, former leaders, or old rosters) and NEVER mismatch weekday names with dates.`
-                  : systemInstruction;
 
-                const consumeStream = async (toolMode: 'search' | 'url_context' | 'device' | 'none') => {
+                const buildToolsConfig = (toolMode: 'search' | 'hybrid' | 'url_context' | 'device' | 'none') => (
+                  toolMode === 'search'
+                    ? { tools: [{ googleSearch: {} }] }
+                    : toolMode === 'hybrid'
+                      ? {
+                          tools: [{ googleSearch: {} }, { functionDeclarations: deviceActionDeclarations }],
+                          toolConfig: { includeServerSideToolInvocations: true },
+                        }
+                      : toolMode === 'url_context'
+                        ? { tools: [{ urlContext: {} }] }
+                        : toolMode === 'device'
+                          ? { tools: [{ functionDeclarations: deviceActionDeclarations }] }
+                          : {}
+                );
+
+                const shouldBufferPhase = phase === 'search' || phase === 'hybrid';
+                const consumeStream = async (toolMode: 'search' | 'hybrid' | 'url_context' | 'device' | 'none') => {
                   const streamPromise = ai.models.generateContentStream({
                     model: modelName,
                     contents: phaseContents as any,
                     config: {
                       systemInstruction: effectiveSystemInstruction,
-                      ...(toolMode === 'search'
-                        ? { tools: [{ googleSearch: {} }] }
-                        : toolMode === 'url_context'
-                          ? { tools: [{ urlContext: {} }] }
-                          : toolMode === 'device'
-                            ? { tools: [{ functionDeclarations: deviceActionDeclarations }] }
-                            : {}),
+                      ...buildToolsConfig(toolMode),
                       ...modelThinkingConfig,
                     },
                   });
@@ -3279,6 +3502,9 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                     emittedFunctionCallCount += functionCalls.length;
                     const candidate = (chunk as any).candidates?.[0];
                     const gm = candidate?.groundingMetadata || (chunk as any).groundingMetadata;
+                    if (Array.isArray(gm?.webSearchQueries) && gm.webSearchQueries.length > 0) {
+                      webSearchQueryCount += gm.webSearchQueries.length;
+                    }
                     const gChunks = gm?.groundingChunks || [];
                     for (const gc of gChunks) {
                       const uri = gc?.web?.uri || gc?.maps?.uri;
@@ -3294,7 +3520,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                     if (chunk.text) {
                       accumulatedText += chunk.text;
                     }
-                    if (phase === 'search') {
+                    if (shouldBufferPhase) {
                       bufferedSearchChunks.push({ functionCalls, textChunk: chunk.text });
                     } else {
                       await writePayloadChunk(functionCalls, chunk.text);
@@ -3304,6 +3530,8 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
 
                 if (phase === 'search') {
                   await consumeStream('search');
+                } else if (phase === 'hybrid') {
+                  await consumeStream('hybrid');
                 } else if (phase === 'video_url_context') {
                   await consumeStream('url_context');
                 } else if (phase === 'rss_text' || phase === 'video_media' || phase === 'video_fallback') {
@@ -3322,10 +3550,13 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                   }
                 }
 
-                const needsFreshSearchCitations = isExplicitWebSearchAsk || /\b(202[5-9]|who\s+is\s+(?:the\s+)?(?:current|new|president|coach|manager|ceo)|happening|standings|results?|winners?|won)\b|(?:uyoboye|perezida|umutoza|amanota|ibitego|ikipe\s+yatsinze|ryari|ubu\s+kuri)/i.test(latestUserText);
+                const needsFreshSearchCitations = isExplicitWebSearchAsk || /\b(202[5-9]|203[0-9]|who\s+is\s+(?:the\s+)?(?:current|new|president|prime\s*minister|coach|manager|ceo|founder)|happening|standings|results?|winners?|won|price|weather|forecast|btc|bitcoin|rwf|usd|version|release)\b|(?:uyoboye|perezida|minisitiri|umutoza|amanota|ibitego|ikipe\s+yatsinze|ryari|ubu\s+kuri|igiciro|ibiciro|idorari|iteganyagihe|imvura|shampiyona|champiyona|umukino|imikino)/i.test(latestUserText);
                 // If search returned 0 grounding chunks on a live/timely question or empty output, fall back cleanly to RSS live context
                 if (phase === 'search' && googleSearchChunkCount === 0 && (needsFreshSearchCitations || !accumulatedText.trim())) {
                   throw new Error('UNGROUNDED_SEARCH_NO_CHUNKS');
+                }
+                if ((phase === 'hybrid' || phase === 'rss_text') && !accumulatedText.trim() && emittedFunctionCallCount === 0) {
+                  throw new Error('EMPTY_MODEL_RESPONSE');
                 }
 
                 if (collectedSources.length === 0 && accumulatedText) {
@@ -3341,10 +3572,14 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                   }
                 }
 
-                if (phase === 'search' && bufferedSearchChunks.length > 0) {
+                if (shouldBufferPhase && bufferedSearchChunks.length > 0) {
                   for (const item of bufferedSearchChunks) {
                     await writePayloadChunk(item.functionCalls, item.textChunk);
                   }
+                }
+
+                if (googleSearchChunkCount > 0 || webSearchQueryCount > 0) {
+                  console.info(`[Google Search Grounding] ${modelName} (${phase}) retrieved ${googleSearchChunkCount} chunks / ${webSearchQueryCount} queries.`);
                 }
 
                 if (collectedSources.length > 0) {
@@ -3434,7 +3669,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                   return;
                 }
 
-                if (phase === 'search' || phase === 'video_media' || phase === 'video_url_context') {
+                if (phase === 'search' || phase === 'hybrid' || phase === 'video_media' || phase === 'video_url_context') {
                   if (hasFallbackModel || phase !== phases[phases.length - 1]) {
                     console.info(`[${phase}] ${modelName} key #${keyIdx + 1} fallback (${errorText}).`);
                   } else {
@@ -3490,14 +3725,17 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                   }
                   // Try bounded non-streaming generateContent rescue across reliable GA fallback models
                   const rescueModels = Array.from(new Set([modelName, 'gemini-4-hydrogen', 'gemini-3.1-flash-lite']));
+                  const rescueToolConfig = phase === 'device'
+                    ? { tools: [{ functionDeclarations: deviceActionDeclarations }] }
+                    : {};
                   for (const rescueModel of rescueModels) {
                     try {
                       const fallbackPromise = ai.models.generateContent({
                         model: rescueModel,
                         contents: phaseContents as any,
                         config: {
-                          systemInstruction,
-                          ...(phase === 'device' ? { tools: [{ functionDeclarations: deviceActionDeclarations }] } : {}),
+                          systemInstruction: effectiveSystemInstruction,
+                          ...rescueToolConfig,
                           ...(rescueModel === 'gemini-4-hydrogen'
                             ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
                             : {}),
@@ -3507,7 +3745,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                       const fallbackRes = await Promise.race([
                         fallbackPromise,
                         new Promise<never>((_, reject) =>
-                          setTimeout(() => reject(new Error('503 Fallback timed out')), 8000)
+                          setTimeout(() => reject(new Error('503 Fallback timed out')), 10000)
                         ),
                       ]);
                       const fallbackCalls = (fallbackRes as any).functionCalls || [];
@@ -3555,7 +3793,15 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                   break;
                 }
 
-                throw error;
+                if (hasFallbackModel || phase !== phases[phases.length - 1]) {
+                  console.warn(`[${phase}] ${modelName} key #${keyIdx + 1} failed (${errorText}), trying fallback...`);
+                  abortModelLoop = true;
+                  break;
+                }
+                if (hasNextValidKey) {
+                  break;
+                }
+                console.warn(`[${phase}] ${modelName} key #${keyIdx + 1} final error (${errorText}).`);
               }
             }
             if (abortModelLoop) break;
@@ -3563,19 +3809,26 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
         }
       }
 
+      stopPingTimer();
+      const finalErrorMsg = chatModelErrors.join(' | ') || extractReadableError(lastErr) || 'Chat request failed.';
+      console.error(`All /api/chat models failed: ${finalErrorMsg}`);
       if (!res.headersSent) {
-        console.error('All /api/chat models failed:', chatModelErrors);
-        res.status(500).json({ error: chatModelErrors.join(' | ') || extractReadableError(lastErr) });
+        res.status(500).json({ error: finalErrorMsg });
+      } else if (!res.writableEnded) {
+        res.write(JSON.stringify({ type: 'error', error: finalErrorMsg }) + '\n');
+        res.end();
       }
     } catch (error: any) {
       console.error('Server /api/chat error:', error);
       const message = extractReadableError(error);
       if (!res.headersSent) {
         res.status(500).json({ error: message });
-      } else {
+      } else if (!res.writableEnded) {
         res.write(JSON.stringify({ type: 'error', error: message }) + '\n');
         res.end();
       }
+    } finally {
+      stopPingTimer();
     }
   });
 
@@ -4440,10 +4693,114 @@ Return strictly valid JSON matching the schema.`;
     }
   });
 
+  const liveDeviceDeclarations: FunctionDeclaration[] = [
+    {
+      name: 'search_google',
+      description: 'Search Google for real-time live information, news, weather, sports, or facts.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          query: { type: Type.STRING, description: 'Search query to look up on Google.' },
+        },
+        required: ['query'],
+      },
+    },
+    {
+      name: 'open_youtube',
+      description: 'Play a requested song or video on YouTube immediately.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          query: { type: Type.STRING, description: 'Song title, artist, or video search query.' },
+        },
+        required: ['query'],
+      },
+    },
+    {
+      name: 'open_audiomack',
+      description: 'Open Audiomack or play music on Audiomack.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          query: { type: Type.STRING, description: 'Song, artist, or playlist query.' },
+          action: { type: Type.STRING, description: 'Action such as play, open, pause, next, previous.' },
+        },
+      },
+    },
+    {
+      name: 'open_lark_player',
+      description: 'Open Lark Player or play local music on the user phone.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          query: { type: Type.STRING, description: 'Song title, artist, or playlist name.' },
+          action: { type: Type.STRING, description: 'Action such as play, open, pause, next, previous, equalizer.' },
+        },
+      },
+    },
+    {
+      name: 'make_call',
+      description: 'Place a phone call to a phone number or contact name.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          phone_number: { type: Type.STRING, description: 'Phone number to dial if known.' },
+          contact_name: { type: Type.STRING, description: 'Contact name to look up and dial.' },
+        },
+      },
+    },
+    {
+      name: 'send_sms',
+      description: 'Send an SMS text message to a phone number or contact.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          phone_number: { type: Type.STRING, description: 'Recipient phone number.' },
+          contact_name: { type: Type.STRING, description: 'Recipient contact name.' },
+          message: { type: Type.STRING, description: 'SMS message text.' },
+        },
+        required: ['message'],
+      },
+    },
+    {
+      name: 'open_whatsapp',
+      description: 'Send a WhatsApp message to a phone number or contact.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          phone_number: { type: Type.STRING, description: 'Recipient phone number with country code.' },
+          contact_name: { type: Type.STRING, description: 'Recipient contact name.' },
+          message: { type: Type.STRING, description: 'WhatsApp message text.' },
+        },
+        required: ['message'],
+      },
+    },
+    {
+      name: 'open_camera',
+      description: 'Open the device camera.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {},
+      },
+    },
+    {
+      name: 'open_app',
+      description: 'Open a requested app on the device.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          app_name: { type: Type.STRING, description: 'Name of the app to open.' },
+        },
+        required: ['app_name'],
+      },
+    },
+  ];
+
   liveWss.on('connection', (clientWs: WebSocket) => {
     let liveSession: Awaited<ReturnType<InstanceType<typeof GoogleGenAI>['live']['connect']>> | null = null;
     let isClosed = false;
     let isConnecting = false;
+    let setupReceived = false;
     const pendingClientMessages: Array<Record<string, any>> = [];
 
     const safeSend = (payload: Record<string, any>) => {
@@ -4451,6 +4808,13 @@ Return strictly valid JSON matching the schema.`;
         clientWs.send(JSON.stringify(payload));
       }
     };
+
+    // Keep Cloud Run / reverse-proxy WebSocket connections alive
+    const pingInterval = setInterval(() => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        try { clientWs.ping(); } catch {}
+      }
+    }, 20000);
 
     const forwardToSession = (msg: Record<string, any>) => {
       if (!liveSession || isClosed) return;
@@ -4483,33 +4847,37 @@ Return strictly valid JSON matching the schema.`;
       if (isConnecting || liveSession || isClosed) return;
       isConnecting = true;
 
-      const availableKeys = getServerApiKeys(setupMsg?.customApiKeys || setupMsg?.customApiKey);
-      if (availableKeys.length === 0) {
-        safeSend({ type: 'error', error: 'Nta Gemini API key yabonetse.' });
-        try { clientWs.close(); } catch {}
-        return;
-      }
+      try {
+        const availableKeys = getServerApiKeys(setupMsg?.customApiKeys || setupMsg?.customApiKey);
+        if (availableKeys.length === 0) {
+          safeSend({
+            type: 'error',
+            error: 'Nta Gemini API key yabonetse. Shyiramo API key muri Settings cyangwa ku rubuga kugira ngo Live Voice ikore.',
+          });
+          isClosed = true;
+          try { clientWs.close(); } catch {}
+          return;
+        }
 
-      const allowedVoices = new Set(['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr']);
-      const requestedVoice = typeof setupMsg?.voiceName === 'string' ? setupMsg.voiceName.trim() : '';
-      const voiceName = allowedVoices.has(requestedVoice) ? requestedVoice : 'Zephyr';
-      const setupCustom = typeof setupMsg?.customInstructions === 'string' && setupMsg.customInstructions.trim()
-        ? `\n\nUSER CUSTOM INSTRUCTIONS:\n${setupMsg.customInstructions.trim()}`
-        : '';
-      const setupUserName = typeof setupMsg?.userName === 'string' && setupMsg.userName.trim()
-        ? setupMsg.userName.trim()
-        : 'Incuti yanjye';
-      const liveTimeLine = `Today in Rwanda (CAT) is ${getKigaliTodayLabel()}. Keep voice replies concise, warm, clear, and conversational unless the user asks for deep detail.`;
-      const systemInstruction = typeof setupMsg?.systemInstruction === 'string' && setupMsg.systemInstruction.trim()
-        ? `${setupMsg.systemInstruction.trim()}\n\n${liveTimeLine}`
-        : `${KEVIN_SYSTEM_INSTRUCTION}\n\n${liveTimeLine}\n\nUser Name: '${setupUserName}'.${setupCustom}`;
+        const allowedVoices = new Set(['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr']);
+        const requestedVoice = typeof setupMsg?.voiceName === 'string' ? setupMsg.voiceName.trim() : '';
+        const voiceName = allowedVoices.has(requestedVoice) ? requestedVoice : 'Zephyr';
+        const setupCustom = typeof setupMsg?.customInstructions === 'string' && setupMsg.customInstructions.trim()
+          ? `\n\nUSER CUSTOM INSTRUCTIONS:\n${setupMsg.customInstructions.trim()}`
+          : '';
+        const setupUserName = typeof setupMsg?.userName === 'string' && setupMsg.userName.trim()
+          ? setupMsg.userName.trim()
+          : 'Incuti yanjye';
+        const liveTimeLine = `Today in Rwanda (CAT) is ${getKigaliTodayLabel()}. Keep voice replies concise, warm, clear, and conversational unless the user asks for deep detail.`;
+        const systemInstruction = typeof setupMsg?.systemInstruction === 'string' && setupMsg.systemInstruction.trim()
+          ? `${setupMsg.systemInstruction.trim()}\n\n${liveTimeLine}`
+          : `${KEVIN_SYSTEM_INSTRUCTION}\n\n${liveTimeLine}\n\nUser Name: '${setupUserName}'.${setupCustom}`;
 
-      let connected = false;
-      let lastConnectErr: unknown = null;
+        let connected = false;
+        let lastConnectErr: unknown = null;
+        let lastCloseDetail = '';
 
-      for (const apiKey of availableKeys) {
-        if (isClosed) break;
-        try {
+        const tryLiveConnect = async (apiKey: string, includeTools: boolean) => {
           const ai = new GoogleGenAI({
             apiKey,
             httpOptions: {
@@ -4517,23 +4885,29 @@ Return strictly valid JSON matching the schema.`;
               headers: { 'User-Agent': 'aistudio-build' },
             },
           });
+
+          let setupDone = false;
+          const config: Record<string, any> = {
+            responseModalities: [Modality.AUDIO],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName },
+              },
+            },
+            systemInstruction,
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+          };
+          if (includeTools) {
+            config.tools = [{ functionDeclarations: liveDeviceDeclarations }];
+          }
+
           const session = await ai.live.connect({
             model: 'gemini-3.8-live',
-            config: {
-              responseModalities: [Modality.AUDIO],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName },
-                },
-              },
-              systemInstruction,
-              inputAudioTranscription: {},
-              outputAudioTranscription: {},
-              tools: [{ functionDeclarations: deviceActionDeclarations }],
-            },
+            config,
             callbacks: {
               onopen: () => {
-                safeSend({ type: 'ready' });
+                // Wait for ai.live.connect() setupCompletePromise before signaling 'ready' to client.
               },
               onmessage: (msg: LiveServerMessage) => {
                 if (isClosed) return;
@@ -4569,50 +4943,108 @@ Return strictly valid JSON matching the schema.`;
                 }
               },
               onerror: (err: any) => {
-                safeSend({ type: 'error', error: extractReadableError(err) });
+                const readable = extractReadableError(err);
+                console.warn('[Live API] Upstream error:', readable);
+                if (setupDone && !isClosed) {
+                  safeSend({ type: 'error', error: readable });
+                }
               },
-              onclose: () => {
+              onclose: (ev: any) => {
+                const code = ev?.code;
+                const reason = typeof ev?.reason === 'string' ? ev.reason : '';
+                if (!setupDone) {
+                  // Do NOT close clientWs during setup failure so fallback configs and backup API keys can still be tried!
+                  if (code || reason) {
+                    lastCloseDetail = `Live setup closed (code ${code ?? 1006}${reason ? `: ${reason}` : ''})`;
+                  }
+                  return;
+                }
                 if (!isClosed) {
                   isClosed = true;
+                  if (code && code !== 1000 && reason) {
+                    safeSend({ type: 'error', error: reason });
+                  }
                   try { clientWs.close(); } catch {}
                 }
               },
             },
           });
 
-          if (isClosed) {
-            try { session.close(); } catch {}
-            return;
-          }
-          liveSession = session;
-          connected = true;
-          while (pendingClientMessages.length > 0) {
-            const nextMsg = pendingClientMessages.shift();
-            if (nextMsg) forwardToSession(nextMsg);
-          }
-          break;
-        } catch (err) {
-          lastConnectErr = err;
-        }
-      }
+          setupDone = true;
+          return session;
+        };
 
-      if (!connected && !isClosed) {
-        safeSend({ type: 'error', error: extractReadableError(lastConnectErr || 'Unable to connect Live API') });
-        try { clientWs.close(); } catch {}
+        for (const apiKey of availableKeys) {
+          if (isClosed) break;
+
+          // Attempt 1: Full Live config (audio + transcriptions + device tools)
+          try {
+            const session = await tryLiveConnect(apiKey, true);
+            if (isClosed) {
+              try { session.close(); } catch {}
+              return;
+            }
+            liveSession = session;
+            connected = true;
+            safeSend({ type: 'ready' });
+            while (pendingClientMessages.length > 0) {
+              const nextMsg = pendingClientMessages.shift();
+              if (nextMsg) forwardToSession(nextMsg);
+            }
+            break;
+          } catch (errWithTools: any) {
+            lastConnectErr = errWithTools;
+            const errMsg = extractReadableError(errWithTools);
+            console.warn('[Live API] Connect with tools failed:', errMsg);
+            const isAuthError = /api key|unauthorized|permission|quota|resource_exhausted|401|403/i.test(errMsg);
+
+            if (!isAuthError && !isClosed) {
+              // Attempt 2: Retry same key without tool declarations in case Live setup rejected tool schema
+              try {
+                const session = await tryLiveConnect(apiKey, false);
+                if (isClosed) {
+                  try { session.close(); } catch {}
+                  return;
+                }
+                liveSession = session;
+                connected = true;
+                safeSend({ type: 'ready' });
+                while (pendingClientMessages.length > 0) {
+                  const nextMsg = pendingClientMessages.shift();
+                  if (nextMsg) forwardToSession(nextMsg);
+                }
+                break;
+              } catch (errNoTools: any) {
+                lastConnectErr = errNoTools;
+                console.warn('[Live API] Connect without tools failed:', extractReadableError(errNoTools));
+              }
+            }
+          }
+        }
+
+        if (!connected && !isClosed) {
+          const finalErr = extractReadableError(lastConnectErr || lastCloseDetail || 'Unable to connect Live API');
+          safeSend({ type: 'error', error: finalErr });
+          isClosed = true;
+          try { clientWs.close(); } catch {}
+        }
+      } finally {
+        isConnecting = false;
       }
     };
 
     const autoConnectTimer = setTimeout(() => {
-      if (!isConnecting && !liveSession && !isClosed) {
+      if (!setupReceived && !isConnecting && !liveSession && !isClosed) {
         void connectUpstream();
       }
-    }, 200);
+    }, 5000);
 
     clientWs.on('message', (rawData) => {
       if (isClosed) return;
       try {
         const msg = JSON.parse(rawData.toString()) as Record<string, any>;
         if (msg.type === 'setup') {
+          setupReceived = true;
           clearTimeout(autoConnectTimer);
           void connectUpstream(msg);
           return;
@@ -4625,10 +5057,9 @@ Return strictly valid JSON matching the schema.`;
           return;
         }
         if (!liveSession) {
-          pendingClientMessages.push(msg);
-          if (!isConnecting) {
-            clearTimeout(autoConnectTimer);
-            void connectUpstream();
+          // Queue pre-ready frames safely while waiting for 'setup' / upstream handshake
+          if (pendingClientMessages.length < 40) {
+            pendingClientMessages.push(msg);
           }
           return;
         }
@@ -4640,6 +5071,7 @@ Return strictly valid JSON matching the schema.`;
 
     clientWs.on('close', () => {
       clearTimeout(autoConnectTimer);
+      clearInterval(pingInterval);
       isClosed = true;
       try { liveSession?.close(); } catch {}
       liveSession = null;
