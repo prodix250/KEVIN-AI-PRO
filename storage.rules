@@ -1,0 +1,56 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Global Safety Net (Default Deny Catch-All)
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSafeFileName(fileName) {
+      return fileName is string &&
+        fileName.size() >= 1 &&
+        fileName.size() <= 200 &&
+        !fileName.matches('.*[/\\\\].*') &&
+        fileName != '.' &&
+        fileName != '..';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Strict per-user Library file isolation: /users/{userId}/library/{itemId}/{fileName}
+    match /users/{userId}/library/{itemId}/{fileName} {
+      allow read: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidId(itemId) &&
+        isSafeFileName(fileName);
+
+      allow create, update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidId(itemId) &&
+        isSafeFileName(fileName) &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 50 * 1024 * 1024;
+
+      allow delete: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidId(itemId) &&
+        isSafeFileName(fileName);
+    }
+  }
+}

@@ -1,35 +1,54 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
+  QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
+import {
+  deleteObject,
+  getDownloadURL,
+  ref as storageRef,
+  uploadBytes,
+} from 'firebase/storage';
 import {
   GoogleAuthProvider,
   PopupRedirectResolver,
   reauthenticateWithPopup,
+  signInWithCredential,
   signInWithPopup,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { auth, db, handleFirestoreError, OperationType } from './firebaseClient';
-import { SafePopupRedirectResolver } from './gmailService';
+import { auth, db, handleFirestoreError, OperationType, storage } from './firebaseClient';
+import { requestNativeGoogleOAuthToken, SafePopupRedirectResolver } from './gmailService';
 import { toSafeFirestoreId } from './cloudSyncService';
-import { extractTextFromFile } from './documentService';
+import {
+  extractStructuredDocumentFromFile,
+  inferMimeTypeFromFileName,
+  validateDocumentFile,
+  validatePdfHeader,
+} from './documentService';
 import {
   cleanBase64,
   getGeminiApiKeysArray,
   getUserCustomApiKey,
+  isCapacitorApkRuntime,
   resolveApiEndpoint,
 } from './geminiService';
+import { clearUserChunksCache } from './libraryRetrievalService';
 
 export type LibraryItemKind = 'image' | 'document' | 'folder';
 export type LibraryItemSource =
@@ -39,6 +58,12 @@ export type LibraryItemSource =
   | 'google_drive'
   | 'google_photos';
 export type LibraryFilterTab = 'all' | 'images' | 'folders';
+export type LibraryIndexingStatus =
+  | 'unindexed'
+  | 'pending'
+  | 'processing'
+  | 'indexed'
+  | 'failed';
 
 export interface LibraryItem {
   itemId: string;
@@ -55,8 +80,45 @@ export interface LibraryItem {
   textContent?: string;
   externalUrl?: string;
   cloudFileId?: string;
+  subject?: string;
+  topics?: string[];
+  indexingStatus?: LibraryIndexingStatus;
+  chunkCount?: number;
+  storagePath?: string;
+  summary?: string;
+  processingStartedAtMs?: number;
+  indexedAtMs?: number;
+  lastProcessingError?: string;
+  previewText?: string;
+  hasFullText?: boolean;
+  hasBinaryFile?: boolean;
   createdAtMs: number;
   updatedAtMs: number;
+}
+
+export interface LibraryChunkRecord {
+  chunkId: string;
+  itemId: string;
+  userId: string;
+  chunkIndex: number;
+  subject: string;
+  title: string;
+  fileName: string;
+  pageOrSection: string;
+  mimeType: string;
+  content: string;
+  keywords: string[];
+  topics?: string[];
+  tokenCount?: number;
+  embedding?: number[];
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface LibraryMetadataPageResult {
+  items: LibraryItem[];
+  nextCursor: QueryDocumentSnapshot | null;
+  hasMore: boolean;
 }
 
 export interface UpsertLibraryItemInput {
@@ -70,9 +132,20 @@ export interface UpsertLibraryItemInput {
   source: LibraryItemSource;
   imageUrl?: string;
   fileDataUrl?: string;
+  rawBlob?: Blob;
   textContent?: string;
   externalUrl?: string;
   cloudFileId?: string;
+  subject?: string;
+  topics?: string[];
+  indexingStatus?: LibraryIndexingStatus;
+  chunkCount?: number;
+  storagePath?: string;
+  summary?: string;
+  markProcessingStarted?: boolean;
+  markIndexed?: boolean;
+  lastProcessingError?: string;
+  clearProcessingError?: boolean;
 }
 
 export interface GoogleDriveRemoteFile {
@@ -86,6 +159,7 @@ export interface GoogleDriveRemoteFile {
   webViewLink?: string;
   thumbnailLink?: string;
   parents?: string[];
+  parentId?: string;
 }
 
 export interface GooglePhotosRemoteItem {
@@ -98,10 +172,21 @@ export interface GooglePhotosRemoteItem {
 }
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
+const VALID_INDEXING_STATUSES = new Set<LibraryIndexingStatus>([
+  'unindexed',
+  'pending',
+  'processing',
+  'indexed',
+  'failed',
+]);
 const MAX_IMAGE_DATA_URL_CHARS = 280_000;
-const MAX_FILE_DATA_URL_CHARS = 16_000_000;
+const MAX_FILE_DATA_URL_CHARS = 335_000;
+const INLINE_FILE_FALLBACK_MAX_BYTES = 120 * 1024;
+const MAX_STORAGE_UPLOAD_BYTES = 50 * 1024 * 1024;
 const MAX_TEXT_CONTENT_CHARS = 140_000;
 const MAX_EXTERNAL_URL_CHARS = 1_900;
+const MAX_SUMMARY_CHARS = 1_900;
+const DEFAULT_LIBRARY_PAGE_SIZE = 30;
 
 const cachedLibraryByUid = new Map<string, LibraryItem[]>();
 const backfilledChatSessionsByUid = new Set<string>();
@@ -133,11 +218,35 @@ export function formatBytesLabel(bytes?: number | string): string {
 }
 
 function normalizeFolderName(raw?: string, kind?: LibraryItemKind): string {
-  const cleaned = String(raw || '').trim().replace(/\s+/g, ' ').slice(0, 64);
+  const cleaned = String(raw || '').trim().replace(/\s+/g, ' ').slice(0, 60);
   if (cleaned) return cleaned;
   if (kind === 'image') return 'Images';
   if (kind === 'document') return 'Documents';
   return 'General';
+}
+
+function toSafeStorageFileName(rawName: string): string {
+  const base = String(rawName || 'file')
+    .replace(/[/\\]+/g, '_')
+    .replace(/[^a-zA-Z0-9._ -]+/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/^\.+/, '')
+    .trim()
+    .slice(0, 140);
+  if (!base || base === '.' || base === '..') return 'library_file';
+  return base;
+}
+
+function normalizeTopics(raw?: string[]): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned = Array.from(
+    new Set(
+      raw
+        .map((t) => String(t || '').trim().slice(0, 75))
+        .filter((t) => t.length > 0)
+    )
+  ).slice(0, 25);
+  return cleaned.length > 0 ? cleaned : undefined;
 }
 
 function toTimestampMs(val: unknown): number {
@@ -151,6 +260,21 @@ function toTimestampMs(val: unknown): number {
     }
   }
   return Date.now();
+}
+
+function toOptionalTimestampMs(val: unknown): number | undefined {
+  if (val === null || val === undefined) return undefined;
+  if (val instanceof Timestamp) return val.toMillis();
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (val && typeof (val as any).toMillis === 'function') {
+    try {
+      const ms = Number((val as any).toMillis());
+      return Number.isFinite(ms) ? ms : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 function fromFirestoreDoc(docId: string, uid: string, data: Record<string, any>): LibraryItem | null {
@@ -167,6 +291,17 @@ function fromFirestoreDoc(docId: string, uid: string, data: Record<string, any>)
     data.source === 'google_photos'
       ? data.source
       : 'local_upload';
+  const indexingStatus: LibraryIndexingStatus | undefined =
+    typeof data.indexingStatus === 'string' && VALID_INDEXING_STATUSES.has(data.indexingStatus as LibraryIndexingStatus)
+      ? (data.indexingStatus as LibraryIndexingStatus)
+      : undefined;
+  const textContent = typeof data.textContent === 'string' && data.textContent ? data.textContent : undefined;
+  const fileDataUrl = typeof data.fileDataUrl === 'string' && data.fileDataUrl ? data.fileDataUrl : undefined;
+  const imageUrl = typeof data.imageUrl === 'string' && data.imageUrl ? data.imageUrl : undefined;
+  const storagePath = typeof data.storagePath === 'string' && data.storagePath ? data.storagePath : undefined;
+  const summary = typeof data.summary === 'string' && data.summary ? data.summary : undefined;
+  const previewText = summary || (textContent ? textContent.trim().slice(0, 260) : undefined);
+
   return {
     itemId: typeof data.itemId === 'string' && VALID_ID_REGEX.test(data.itemId) ? data.itemId : docId,
     userId: typeof data.userId === 'string' ? data.userId : uid,
@@ -177,14 +312,146 @@ function fromFirestoreDoc(docId: string, uid: string, data: Record<string, any>)
     sizeLabel: String(data.sizeLabel || 'File').slice(0, 32),
     folderName: normalizeFolderName(data.folderName, kind),
     source,
-    imageUrl: typeof data.imageUrl === 'string' && data.imageUrl ? data.imageUrl : undefined,
-    fileDataUrl: typeof data.fileDataUrl === 'string' && data.fileDataUrl ? data.fileDataUrl : undefined,
-    textContent: typeof data.textContent === 'string' && data.textContent ? data.textContent : undefined,
+    imageUrl,
+    fileDataUrl,
+    textContent,
     externalUrl: typeof data.externalUrl === 'string' && data.externalUrl ? data.externalUrl : undefined,
     cloudFileId: typeof data.cloudFileId === 'string' && data.cloudFileId ? data.cloudFileId : undefined,
+    subject: typeof data.subject === 'string' && data.subject ? data.subject : undefined,
+    topics: Array.isArray(data.topics)
+      ? data.topics.filter((t: unknown): t is string => typeof t === 'string' && t.trim().length > 0)
+      : undefined,
+    indexingStatus,
+    chunkCount: typeof data.chunkCount === 'number' && Number.isFinite(data.chunkCount) ? data.chunkCount : undefined,
+    storagePath,
+    summary,
+    processingStartedAtMs: toOptionalTimestampMs(data.processingStartedAt),
+    indexedAtMs: toOptionalTimestampMs(data.indexedAt),
+    lastProcessingError:
+      typeof data.lastProcessingError === 'string' && data.lastProcessingError
+        ? data.lastProcessingError
+        : undefined,
+    previewText,
+    hasFullText: Boolean(textContent && textContent.trim().length > 0),
+    hasBinaryFile: Boolean(storagePath || fileDataUrl || imageUrl),
     createdAtMs: toTimestampMs(data.createdAt),
     updatedAtMs: toTimestampMs(data.updatedAt),
   };
+}
+
+export function toLibraryMetadataItem(item: LibraryItem): LibraryItem {
+  const previewText =
+    item.previewText ||
+    item.summary ||
+    (item.textContent ? item.textContent.trim().slice(0, 260) : undefined);
+  return {
+    itemId: item.itemId,
+    userId: item.userId,
+    title: item.title,
+    fileName: item.fileName,
+    kind: item.kind,
+    mimeType: item.mimeType,
+    sizeLabel: item.sizeLabel,
+    folderName: item.folderName,
+    source: item.source,
+    imageUrl: item.imageUrl,
+    externalUrl: item.externalUrl,
+    cloudFileId: item.cloudFileId,
+    subject: item.subject,
+    topics: item.topics,
+    indexingStatus: item.indexingStatus,
+    chunkCount: item.chunkCount,
+    storagePath: item.storagePath,
+    summary: item.summary,
+    processingStartedAtMs: item.processingStartedAtMs,
+    indexedAtMs: item.indexedAtMs,
+    lastProcessingError: item.lastProcessingError,
+    previewText,
+    hasFullText: Boolean(item.hasFullText ?? (item.textContent && item.textContent.trim().length > 0)),
+    hasBinaryFile: Boolean(item.hasBinaryFile ?? (item.storagePath || item.fileDataUrl || item.imageUrl)),
+    createdAtMs: item.createdAtMs,
+    updatedAtMs: item.updatedAtMs,
+  };
+}
+
+function dataUrlToBlob(dataUrl: string): Blob | null {
+  try {
+    const match = dataUrl.match(/^data:([^;,]+)?(?:;charset=[^;,]+)?(;base64)?,(.*)$/s);
+    if (!match) return null;
+    const mimeType = match[1] || 'application/octet-stream';
+    const isBase64 = Boolean(match[2]);
+    const payload = match[3] || '';
+    if (!isBase64) {
+      return new Blob([decodeURIComponent(payload)], { type: mimeType });
+    }
+    const binaryStr = atob(payload);
+    const len = binaryStr.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binaryStr.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mimeType });
+  } catch {
+    return null;
+  }
+}
+
+export async function uploadLibraryFileToStorage(
+  uid: string,
+  itemId: string,
+  blob: Blob,
+  fileName: string,
+  mimeType?: string
+): Promise<{ storagePath: string } | null> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return null;
+  if (!itemId || !VALID_ID_REGEX.test(itemId)) return null;
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
+  if (!blob || blob.size <= 0 || blob.size > MAX_STORAGE_UPLOAD_BYTES) return null;
+
+  const safeName = toSafeStorageFileName(fileName);
+  const objectPath = `users/${uid}/library/${itemId}/${safeName}`.slice(0, 500);
+  try {
+    const refObj = storageRef(storage, objectPath);
+    await uploadBytes(refObj, blob, {
+      contentType: mimeType || blob.type || 'application/octet-stream',
+    });
+    return { storagePath: objectPath };
+  } catch (err) {
+    console.warn('Firebase Storage upload warning (falling back safely):', err);
+    return null;
+  }
+}
+
+export async function getLibraryStorageDownloadUrl(
+  uid: string,
+  storagePath?: string
+): Promise<string | null> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return null;
+  if (!storagePath || !storagePath.startsWith(`users/${uid}/library/`)) return null;
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
+
+  try {
+    return await getDownloadURL(storageRef(storage, storagePath));
+  } catch (err) {
+    console.warn('Firebase Storage download URL warning:', err);
+    return null;
+  }
+}
+
+export async function deleteLibraryStorageFile(
+  uid: string,
+  storagePath?: string
+): Promise<void> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return;
+  if (!storagePath || !storagePath.startsWith(`users/${uid}/library/`)) return;
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+
+  try {
+    await deleteObject(storageRef(storage, storagePath));
+  } catch (err: any) {
+    if (err?.code === 'storage/object-not-found') return;
+    console.warn('Firebase Storage delete warning:', err);
+  }
 }
 
 export async function compressImageDataUrlForLibrary(
@@ -204,32 +471,39 @@ export async function compressImageDataUrlForLibrary(
 
   if (typeof document === 'undefined') return undefined;
 
-  let objectUrl: string | null = null;
-  try {
-    let imgSrc = '';
-    if (typeof sourceDataUrlOrBlob === 'string') {
-      imgSrc = sourceDataUrlOrBlob.startsWith('data:')
-        ? sourceDataUrlOrBlob
-        : `data:image/jpeg;base64,${sourceDataUrlOrBlob}`;
-    } else {
-      objectUrl = URL.createObjectURL(sourceDataUrlOrBlob);
-      imgSrc = objectUrl;
-    }
-
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+  const loadImageElement = (src: string) =>
+    new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.crossOrigin = 'anonymous';
       el.onload = () => resolve(el);
       el.onerror = () => reject(new Error('Image decode failed'));
-      el.src = imgSrc;
+      el.src = src;
     });
+
+  let objectUrl: string | null = null;
+  try {
+    let img: HTMLImageElement;
+    if (typeof sourceDataUrlOrBlob === 'string') {
+      const imgSrc = sourceDataUrlOrBlob.startsWith('data:')
+        ? sourceDataUrlOrBlob
+        : `data:image/jpeg;base64,${sourceDataUrlOrBlob}`;
+      img = await loadImageElement(imgSrc);
+    } else {
+      objectUrl = URL.createObjectURL(sourceDataUrlOrBlob);
+      try {
+        img = await loadImageElement(objectUrl);
+      } catch {
+        const dataUrlFallback = await blobToDataUrl(sourceDataUrlOrBlob);
+        img = await loadImageElement(dataUrlFallback);
+      }
+    }
 
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
     if (!ctx) return undefined;
 
-    const maxDims = [1024, 800, 640, 480];
-    const qualities = [0.78, 0.64, 0.5, 0.38];
+    const maxDims = [1024, 800, 640, 480, 360, 240];
+    const qualities = [0.78, 0.64, 0.5, 0.38, 0.28];
 
     for (const maxDim of maxDims) {
       let width = img.naturalWidth || img.width || 640;
@@ -261,43 +535,192 @@ export async function compressImageDataUrlForLibrary(
   }
 }
 
-export async function fetchUserLibraryFromCloud(uid: string): Promise<LibraryItem[]> {
-  if (!uid || !VALID_ID_REGEX.test(uid)) return [];
-  if (!auth.currentUser || auth.currentUser.uid !== uid) return [];
+export async function fetchUserLibraryMetadataPage(
+  uid: string,
+  options?: {
+    pageSize?: number;
+    cursor?: QueryDocumentSnapshot | null;
+  }
+): Promise<LibraryMetadataPageResult> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) {
+    return { items: [], nextCursor: null, hasMore: false };
+  }
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    return { items: [], nextCursor: null, hasMore: false };
+  }
 
+  const pageSize = Math.min(80, Math.max(5, options?.pageSize ?? DEFAULT_LIBRARY_PAGE_SIZE));
   const path = `users/${uid}/library`;
   try {
-    const q = query(collection(db, 'users', uid, 'library'), where('userId', '==', uid));
+    const colRef = collection(db, 'users', uid, 'library');
+    const q = options?.cursor
+      ? query(colRef, where('userId', '==', uid), startAfter(options.cursor), limit(pageSize + 1))
+      : query(colRef, where('userId', '==', uid), limit(pageSize + 1));
     const snap = await getDocs(q);
+    const docs = snap.docs;
+    const hasMore = docs.length > pageSize;
+    const pageDocs = hasMore ? docs.slice(0, pageSize) : docs;
     const items: LibraryItem[] = [];
-    snap.forEach((d) => {
+    for (const d of pageDocs) {
       const parsed = fromFirestoreDoc(d.id, uid, d.data() as Record<string, any>);
-      if (parsed) items.push(parsed);
-    });
+      if (parsed) {
+        items.push(toLibraryMetadataItem(parsed));
+      }
+    }
     items.sort((a, b) => (b.updatedAtMs || b.createdAtMs) - (a.updatedAtMs || a.createdAtMs));
-    cachedLibraryByUid.set(uid, items);
-    return items;
+    const nextCursor = hasMore && pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
+    if (!options?.cursor) {
+      cachedLibraryByUid.set(uid, items);
+    } else {
+      const existing = cachedLibraryByUid.get(uid) || [];
+      const mergedMap = new Map<string, LibraryItem>();
+      for (const item of existing) mergedMap.set(item.itemId, item);
+      for (const item of items) mergedMap.set(item.itemId, item);
+      const merged = Array.from(mergedMap.values()).sort(
+        (a, b) => (b.updatedAtMs || b.createdAtMs) - (a.updatedAtMs || a.createdAtMs)
+      );
+      cachedLibraryByUid.set(uid, merged);
+    }
+    return { items, nextCursor, hasMore };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
 
+export async function fetchUserLibraryFromCloud(
+  uid: string,
+  pageSize = DEFAULT_LIBRARY_PAGE_SIZE
+): Promise<LibraryItem[]> {
+  const page = await fetchUserLibraryMetadataPage(uid, { pageSize });
+  return page.items;
+}
+
+export async function fetchLibraryItemFullContent(
+  uid: string,
+  itemId: string
+): Promise<(LibraryItem & { storageDownloadUrl?: string }) | null> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return null;
+  if (!itemId || !VALID_ID_REGEX.test(itemId)) return null;
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
+
+  const path = `users/${uid}/library/${itemId}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'library', itemId));
+    if (!snap.exists()) return null;
+    const fullItem = fromFirestoreDoc(snap.id, uid, snap.data() as Record<string, any>);
+    if (!fullItem) return null;
+    const storageDownloadUrl = fullItem.storagePath
+      ? (await getLibraryStorageDownloadUrl(uid, fullItem.storagePath)) || undefined
+      : undefined;
+    return {
+      ...fullItem,
+      storageDownloadUrl,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function fetchLibraryChunksForItem(
+  uid: string,
+  itemId: string,
+  maxChunks = 200
+): Promise<LibraryChunkRecord[]> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return [];
+  if (!itemId || !VALID_ID_REGEX.test(itemId)) return [];
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return [];
+
+  const path = `users/${uid}/libraryChunks`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'libraryChunks'),
+      where('userId', '==', uid),
+      where('itemId', '==', itemId),
+      limit(Math.min(500, Math.max(1, maxChunks)))
+    );
+    const snap = await getDocs(q);
+    const chunks: LibraryChunkRecord[] = [];
+    snap.forEach((d) => {
+      const data = d.data() as Record<string, any>;
+      if (!data || typeof data.content !== 'string') return;
+      chunks.push({
+        chunkId: typeof data.chunkId === 'string' ? data.chunkId : d.id,
+        itemId: String(data.itemId || itemId),
+        userId: String(data.userId || uid),
+        chunkIndex: typeof data.chunkIndex === 'number' ? data.chunkIndex : 0,
+        subject: String(data.subject || 'General'),
+        title: String(data.title || ''),
+        fileName: String(data.fileName || ''),
+        pageOrSection: String(data.pageOrSection || ''),
+        mimeType: String(data.mimeType || 'text/plain'),
+        content: data.content,
+        keywords: Array.isArray(data.keywords)
+          ? data.keywords.filter((k: unknown): k is string => typeof k === 'string')
+          : [],
+        topics: Array.isArray(data.topics)
+          ? data.topics.filter((t: unknown): t is string => typeof t === 'string')
+          : undefined,
+        tokenCount: typeof data.tokenCount === 'number' ? data.tokenCount : undefined,
+        embedding: Array.isArray(data.embedding)
+          ? data.embedding.filter((n: unknown): n is number => typeof n === 'number')
+          : undefined,
+        createdAtMs: toTimestampMs(data.createdAt),
+        updatedAtMs: toTimestampMs(data.updatedAt),
+      });
+    });
+    chunks.sort((a, b) => a.chunkIndex - b.chunkIndex);
+    return chunks;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deleteLibraryChunksForItem(uid: string, itemId: string): Promise<void> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return;
+  if (!itemId || !VALID_ID_REGEX.test(itemId)) return;
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'libraryChunks'),
+      where('userId', '==', uid),
+      where('itemId', '==', itemId),
+      limit(450)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+    clearUserChunksCache(uid);
+  } catch (err) {
+    console.warn('Library chunks cleanup warning:', err);
+  }
+}
+
 export function subscribeToUserLibraryInCloud(
   uid: string,
-  onUpdate: (items: LibraryItem[]) => void
+  onUpdate: (items: LibraryItem[]) => void,
+  maxSnapshotItems = 40
 ): () => void {
   if (!uid || !VALID_ID_REGEX.test(uid)) return () => undefined;
   if (!auth.currentUser || auth.currentUser.uid !== uid) return () => undefined;
 
   const path = `users/${uid}/library`;
-  const q = query(collection(db, 'users', uid, 'library'), where('userId', '==', uid));
+  const q = query(
+    collection(db, 'users', uid, 'library'),
+    where('userId', '==', uid),
+    limit(Math.min(100, Math.max(10, maxSnapshotItems)))
+  );
   return onSnapshot(
     q,
     (snap) => {
       const items: LibraryItem[] = [];
       snap.forEach((d) => {
         const parsed = fromFirestoreDoc(d.id, uid, d.data() as Record<string, any>);
-        if (parsed) items.push(parsed);
+        if (parsed) {
+          items.push(toLibraryMetadataItem(parsed));
+        }
       });
       items.sort((a, b) => (b.updatedAtMs || b.createdAtMs) - (a.updatedAtMs || a.createdAtMs));
       cachedLibraryByUid.set(uid, items);
@@ -317,8 +740,13 @@ export async function upsertLibraryItemInCloud(
   uid: string,
   input: UpsertLibraryItemInput
 ): Promise<LibraryItem | null> {
-  if (!uid || !VALID_ID_REGEX.test(uid)) return null;
-  if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
+  await auth.authStateReady().catch(() => undefined);
+  if (!uid || !VALID_ID_REGEX.test(uid)) {
+    throw new Error('Banza winjire muri konti yawe kugira ngo dosiye ibikwe muri Library.');
+  }
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Session ya konti yawe ntabwo irafunguka neza. Ongera winjire muri konti ubone kubika muri Library.');
+  }
 
   const kind: LibraryItemKind =
     input.kind === 'image' || input.kind === 'document' || input.kind === 'folder'
@@ -333,11 +761,11 @@ export async function upsertLibraryItemInCloud(
       ? input.source
       : 'local_upload';
 
-  const safeFileName = (String(input.fileName || input.title || 'file').trim() || 'file').slice(0, 200);
-  const safeTitle = (String(input.title || safeFileName).trim() || safeFileName).slice(0, 200);
+  const safeFileName = (String(input.fileName || input.title || 'file').trim() || 'file').slice(0, 180);
+  const safeTitle = (String(input.title || safeFileName).trim() || safeFileName).slice(0, 180);
   const safeFolder = normalizeFolderName(input.folderName, kind);
-  const safeMime = (String(input.mimeType || 'application/octet-stream').trim() || 'application/octet-stream').slice(0, 128);
-  const safeSize = (String(input.sizeLabel || 'File').trim() || 'File').slice(0, 32);
+  const safeMime = (String(input.mimeType || 'application/octet-stream').trim() || 'application/octet-stream').slice(0, 120);
+  const safeSize = (String(input.sizeLabel || 'File').trim() || 'File').slice(0, 30);
 
   const rawItemId = input.itemId
     || (input.cloudFileId
@@ -352,7 +780,42 @@ export async function upsertLibraryItemInCloud(
     safeImageUrl = await compressImageDataUrlForLibrary(input.imageUrl, MAX_IMAGE_DATA_URL_CHARS);
   }
 
+  // Offload original files (or oversized inline data URLs) to Firebase Storage
+  let resolvedStoragePath: string | undefined =
+    typeof input.storagePath === 'string' && input.storagePath.startsWith(`users/${uid}/library/`)
+      ? input.storagePath.slice(0, 490)
+      : undefined;
+
+  let blobForStorage: Blob | null = input.rawBlob ?? null;
+  if (!blobForStorage && kind !== 'folder' && typeof input.fileDataUrl === 'string' && input.fileDataUrl.startsWith('data:')) {
+    const isOversizedInline = input.fileDataUrl.length > MAX_FILE_DATA_URL_CHARS;
+    if (isOversizedInline) {
+      blobForStorage = dataUrlToBlob(input.fileDataUrl);
+    }
+  }
+
+  if (
+    !resolvedStoragePath &&
+    kind !== 'folder' &&
+    blobForStorage &&
+    blobForStorage.size > 0 &&
+    (blobForStorage.size > INLINE_FILE_FALLBACK_MAX_BYTES || Boolean(input.rawBlob))
+  ) {
+    const uploaded = await uploadLibraryFileToStorage(
+      uid,
+      itemId,
+      blobForStorage,
+      safeFileName,
+      safeMime
+    );
+    if (uploaded?.storagePath) {
+      resolvedStoragePath = uploaded.storagePath;
+    }
+  }
+
+  // Only keep compact fileDataUrl in Firestore when no Storage object exists or for small fallback docs
   const safeFileDataUrl =
+    !resolvedStoragePath &&
     typeof input.fileDataUrl === 'string' &&
     input.fileDataUrl.trim().length > 0 &&
     input.fileDataUrl.trim().length <= MAX_FILE_DATA_URL_CHARS
@@ -361,7 +824,7 @@ export async function upsertLibraryItemInCloud(
 
   const safeTextContent =
     typeof input.textContent === 'string' && input.textContent.trim().length > 0
-      ? input.textContent.trim().slice(0, MAX_TEXT_CONTENT_CHARS)
+      ? input.textContent.trim().slice(0, 120_000)
       : undefined;
 
   const safeExternalUrl =
@@ -374,6 +837,37 @@ export async function upsertLibraryItemInCloud(
       ? input.cloudFileId.trim().slice(0, 250)
       : undefined;
 
+  const safeSubject =
+    typeof input.subject === 'string' && input.subject.trim().length > 0
+      ? input.subject.trim().slice(0, 100)
+      : undefined;
+
+  const safeTopics = normalizeTopics(input.topics);
+
+  const safeIndexingStatus: LibraryIndexingStatus | undefined =
+    input.indexingStatus && VALID_INDEXING_STATUSES.has(input.indexingStatus)
+      ? input.indexingStatus
+      : kind === 'folder'
+        ? undefined
+        : 'unindexed';
+
+  const safeChunkCount =
+    typeof input.chunkCount === 'number' && Number.isFinite(input.chunkCount) && input.chunkCount >= 0
+      ? Math.floor(input.chunkCount)
+      : undefined;
+
+  const safeSummary =
+    typeof input.summary === 'string' && input.summary.trim().length > 0
+      ? input.summary.trim().slice(0, MAX_SUMMARY_CHARS)
+      : safeTextContent
+        ? safeTextContent.replace(/\s+/g, ' ').trim().slice(0, 260)
+        : undefined;
+
+  const safeLastError =
+    typeof input.lastProcessingError === 'string' && input.lastProcessingError.trim().length > 0
+      ? input.lastProcessingError.trim().slice(0, 380)
+      : undefined;
+
   let existingSnap;
   try {
     existingSnap = await getDoc(ref);
@@ -381,10 +875,16 @@ export async function upsertLibraryItemInCloud(
     handleFirestoreError(error, OperationType.GET, path);
   }
 
+  const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, any>) : null;
+  if (!resolvedStoragePath && existingData?.storagePath && typeof existingData.storagePath === 'string') {
+    resolvedStoragePath = existingData.storagePath;
+  }
+
   if (existingSnap.exists()) {
     const updatePayload: Record<string, unknown> = {
       title: safeTitle,
       fileName: safeFileName,
+      sizeLabel: safeSize,
       folderName: safeFolder,
       updatedAt: serverTimestamp(),
     };
@@ -392,6 +892,19 @@ export async function upsertLibraryItemInCloud(
     if (safeFileDataUrl !== undefined) updatePayload.fileDataUrl = safeFileDataUrl;
     if (safeTextContent !== undefined) updatePayload.textContent = safeTextContent;
     if (safeExternalUrl !== undefined) updatePayload.externalUrl = safeExternalUrl;
+    if (safeSubject !== undefined) updatePayload.subject = safeSubject;
+    if (safeTopics !== undefined) updatePayload.topics = safeTopics;
+    if (input.indexingStatus !== undefined) updatePayload.indexingStatus = input.indexingStatus;
+    if (safeChunkCount !== undefined) updatePayload.chunkCount = safeChunkCount;
+    if (resolvedStoragePath !== undefined) updatePayload.storagePath = resolvedStoragePath;
+    if (safeSummary !== undefined) updatePayload.summary = safeSummary;
+    if (input.markProcessingStarted) updatePayload.processingStartedAt = serverTimestamp();
+    if (input.markIndexed) updatePayload.indexedAt = serverTimestamp();
+    if (input.clearProcessingError && existingData && 'lastProcessingError' in existingData) {
+      updatePayload.lastProcessingError = deleteField();
+    } else if (safeLastError !== undefined) {
+      updatePayload.lastProcessingError = safeLastError;
+    }
 
     try {
       await updateDoc(ref, updatePayload);
@@ -417,6 +930,15 @@ export async function upsertLibraryItemInCloud(
     if (safeTextContent !== undefined) createPayload.textContent = safeTextContent;
     if (safeExternalUrl !== undefined) createPayload.externalUrl = safeExternalUrl;
     if (safeCloudFileId !== undefined) createPayload.cloudFileId = safeCloudFileId;
+    if (safeSubject !== undefined) createPayload.subject = safeSubject;
+    if (safeTopics !== undefined) createPayload.topics = safeTopics;
+    if (safeIndexingStatus !== undefined) createPayload.indexingStatus = safeIndexingStatus;
+    if (safeChunkCount !== undefined) createPayload.chunkCount = safeChunkCount;
+    if (resolvedStoragePath !== undefined) createPayload.storagePath = resolvedStoragePath;
+    if (safeSummary !== undefined) createPayload.summary = safeSummary;
+    if (input.markProcessingStarted) createPayload.processingStartedAt = serverTimestamp();
+    if (input.markIndexed) createPayload.indexedAt = serverTimestamp();
+    if (safeLastError !== undefined) createPayload.lastProcessingError = safeLastError;
 
     try {
       await setDoc(ref, createPayload);
@@ -426,7 +948,7 @@ export async function upsertLibraryItemInCloud(
   }
 
   const now = Date.now();
-  return {
+  const savedItem = toLibraryMetadataItem({
     itemId,
     userId: uid,
     title: safeTitle,
@@ -441,9 +963,30 @@ export async function upsertLibraryItemInCloud(
     textContent: safeTextContent,
     externalUrl: safeExternalUrl,
     cloudFileId: safeCloudFileId,
-    createdAtMs: now,
+    subject: safeSubject ?? (typeof existingData?.subject === 'string' ? existingData.subject : undefined),
+    topics: safeTopics,
+    indexingStatus:
+      input.indexingStatus ??
+      safeIndexingStatus ??
+      (typeof existingData?.indexingStatus === 'string'
+        ? (existingData.indexingStatus as LibraryIndexingStatus)
+        : undefined),
+    chunkCount: safeChunkCount ?? (typeof existingData?.chunkCount === 'number' ? existingData.chunkCount : undefined),
+    storagePath: resolvedStoragePath,
+    summary: safeSummary ?? (typeof existingData?.summary === 'string' ? existingData.summary : undefined),
+    processingStartedAtMs: input.markProcessingStarted ? now : toOptionalTimestampMs(existingData?.processingStartedAt),
+    indexedAtMs: input.markIndexed ? now : toOptionalTimestampMs(existingData?.indexedAt),
+    lastProcessingError: input.clearProcessingError ? undefined : safeLastError,
+    hasFullText: Boolean(safeTextContent || existingData?.textContent),
+    hasBinaryFile: Boolean(resolvedStoragePath || safeFileDataUrl || safeImageUrl),
+    createdAtMs: existingData ? toTimestampMs(existingData.createdAt) : now,
     updatedAtMs: now,
-  };
+  });
+
+  const prevCached = cachedLibraryByUid.get(uid) || [];
+  const nextCached = [savedItem, ...prevCached.filter((i) => i.itemId !== itemId)];
+  cachedLibraryByUid.set(uid, nextCached);
+  return savedItem;
 }
 
 export async function createLibraryFolderInCloud(uid: string, folderName: string): Promise<LibraryItem | null> {
@@ -493,8 +1036,22 @@ export async function deleteLibraryItemInCloud(uid: string, itemId: string): Pro
   if (!auth.currentUser || auth.currentUser.uid !== uid) return;
 
   const path = `users/${uid}/library/${itemId}`;
+  const docRef = doc(db, 'users', uid, 'library', itemId);
   try {
-    await deleteDoc(doc(db, 'users', uid, 'library', itemId));
+    const existingSnap = await getDoc(docRef).catch(() => null);
+    const storagePath =
+      existingSnap?.exists() && typeof existingSnap.data()?.storagePath === 'string'
+        ? (existingSnap.data()!.storagePath as string)
+        : undefined;
+
+    if (storagePath) {
+      await deleteLibraryStorageFile(uid, storagePath);
+    }
+    await deleteLibraryChunksForItem(uid, itemId);
+    await deleteDoc(docRef);
+
+    const prevCached = cachedLibraryByUid.get(uid) || [];
+    cachedLibraryByUid.set(uid, prevCached.filter((i) => i.itemId !== itemId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -512,13 +1069,29 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-export async function extractLibraryFileContentViaApi(params: {
+export interface RemoteExtractionResult {
+  textContent: string;
+  error?: string;
+  pageCount?: number;
+  model?: string;
+}
+
+export async function extractLibraryFileContentDetailedViaApi(params: {
   base64: string;
   mimeType: string;
   fileName: string;
-}): Promise<string> {
+  timeoutMs?: number;
+  preferOcr?: boolean;
+}): Promise<RemoteExtractionResult> {
   const cleaned = cleanBase64(params.base64);
-  if (!cleaned) return '';
+  if (!cleaned) {
+    return { textContent: '', error: `No file payload found for "${params.fileName}".` };
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutHandle =
+    controller && typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), params.timeoutMs ?? 25000)
+      : undefined;
   try {
     const endpoint = resolveApiEndpoint('/api/library/extract');
     const customApiKey = getUserCustomApiKey();
@@ -526,82 +1099,247 @@ export async function extractLibraryFileContentViaApi(params: {
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: controller?.signal,
       body: JSON.stringify({
         base64: cleaned,
         mimeType: params.mimeType,
         fileName: params.fileName,
+        preferOcr: params.preferOcr,
         customApiKey,
         customApiKeys,
       }),
     });
-    if (!res.ok) return '';
-    const data = (await res.json()) as { textContent?: string };
-    return typeof data?.textContent === 'string' ? data.textContent.trim().slice(0, MAX_TEXT_CONTENT_CHARS) : '';
-  } catch {
-    return '';
+    const data = (await res.json().catch(() => null)) as {
+      textContent?: string;
+      error?: string;
+      pageCount?: number;
+      model?: string;
+    } | null;
+    if (!res.ok) {
+      return {
+        textContent: '',
+        error: data?.error || `Extraction server error (${res.status}) for "${params.fileName}".`,
+      };
+    }
+    const textContent =
+      typeof data?.textContent === 'string'
+        ? data.textContent.trim().slice(0, MAX_TEXT_CONTENT_CHARS)
+        : '';
+    if (!textContent) {
+      return {
+        textContent: '',
+        error: `No readable text could be extracted from "${params.fileName}".`,
+      };
+    }
+    return {
+      textContent,
+      pageCount: typeof data?.pageCount === 'number' ? data.pageCount : undefined,
+      model: typeof data?.model === 'string' ? data.model : undefined,
+    };
+  } catch (err: any) {
+    const msg =
+      err?.name === 'AbortError'
+        ? `Extraction timed out for "${params.fileName}".`
+        : err instanceof Error
+          ? err.message
+          : 'Extraction request failed.';
+    return { textContent: '', error: msg };
+  } finally {
+    if (timeoutHandle !== undefined && typeof window !== 'undefined') {
+      window.clearTimeout(timeoutHandle);
+    }
   }
+}
+
+export async function extractLibraryFileContentViaApi(params: {
+  base64: string;
+  mimeType: string;
+  fileName: string;
+  timeoutMs?: number;
+}): Promise<string> {
+  const res = await extractLibraryFileContentDetailedViaApi(params);
+  return res.textContent;
 }
 
 export async function importLocalFileToLibraryItem(
   uid: string,
   file: File,
-  folderName?: string
+  folderName?: string,
+  onEnriched?: (item: LibraryItem) => void
 ): Promise<LibraryItem | null> {
   if (!uid || !file) return null;
-  const lowerName = file.name.toLowerCase();
-  const mime = file.type || (lowerName.endsWith('.pdf') ? 'application/pdf' : 'text/plain');
-  const isImage = mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(lowerName);
-  const isPdf = mime === 'application/pdf' || lowerName.endsWith('.pdf');
+  const rawName = (file.name || '').trim() || `file_${Date.now()}`;
+  const validation = validateDocumentFile(file);
+  if (!validation.valid) {
+    throw new Error(validation.error || `Unsupported or invalid file "${rawName}".`);
+  }
+
+  const mime = validation.mimeType;
+  const isImage = validation.category === 'image';
+  const isPdf = validation.category === 'pdf';
   const sizeLabel = formatBytesLabel(file.size);
 
   if (isImage) {
     const compressedUrl = await compressImageDataUrlForLibrary(file, MAX_IMAGE_DATA_URL_CHARS);
-    let extractedOcr = '';
-    if (compressedUrl) {
-      extractedOcr = await extractLibraryFileContentViaApi({
-        base64: compressedUrl,
-        mimeType: 'image/jpeg',
-        fileName: file.name,
-      });
+    if (!compressedUrl) {
+      throw new Error(`Ntibishobotse gutunganya ifoto "${rawName}". Gerageza indi foto.`);
     }
-    return upsertLibraryItemInCloud(uid, {
-      title: file.name,
-      fileName: file.name,
+    const savedImage = await upsertLibraryItemInCloud(uid, {
+      title: rawName,
+      fileName: rawName,
       kind: 'image',
       mimeType: mime,
       sizeLabel,
       folderName: folderName || 'Images',
       source: 'local_upload',
       imageUrl: compressedUrl,
-      textContent: extractedOcr || undefined,
+      rawBlob: file,
+      indexingStatus: 'processing',
+      markProcessingStarted: true,
     });
-  }
 
-  const rawDataUrl = await blobToDataUrl(file);
-  let extractedText = '';
-  if (isPdf) {
-    // Only send PDFs up to 18MB raw for server Gemini extraction
-    if (file.size <= 18 * 1024 * 1024) {
-      extractedText = await extractLibraryFileContentViaApi({
-        base64: rawDataUrl,
-        mimeType: 'application/pdf',
-        fileName: file.name,
-      });
+    if (savedImage) {
+      void extractLibraryFileContentDetailedViaApi({
+        base64: compressedUrl,
+        mimeType: 'image/jpeg',
+        fileName: rawName,
+        timeoutMs: 25000,
+      })
+        .then(async (ocrRes) => {
+          if (ocrRes.textContent) {
+            const updated = await upsertLibraryItemInCloud(uid, {
+              itemId: savedImage.itemId,
+              title: savedImage.title,
+              fileName: savedImage.fileName,
+              kind: 'image',
+              mimeType: savedImage.mimeType,
+              sizeLabel: savedImage.sizeLabel,
+              folderName: savedImage.folderName,
+              source: 'local_upload',
+              imageUrl: compressedUrl,
+              storagePath: savedImage.storagePath,
+              textContent: ocrRes.textContent,
+              indexingStatus: 'pending',
+              clearProcessingError: true,
+            }).catch(() => null);
+            if (updated) onEnriched?.(updated);
+          } else if (ocrRes.error) {
+            const failed = await upsertLibraryItemInCloud(uid, {
+              itemId: savedImage.itemId,
+              title: savedImage.title,
+              fileName: savedImage.fileName,
+              kind: 'image',
+              mimeType: savedImage.mimeType,
+              sizeLabel: savedImage.sizeLabel,
+              folderName: savedImage.folderName,
+              source: 'local_upload',
+              imageUrl: compressedUrl,
+              storagePath: savedImage.storagePath,
+              indexingStatus: 'failed',
+              lastProcessingError: ocrRes.error,
+            }).catch(() => null);
+            if (failed) onEnriched?.(failed);
+          }
+        })
+        .catch(() => undefined);
     }
-  } else {
-    extractedText = (await extractTextFromFile(file)).trim().slice(0, MAX_TEXT_CONTENT_CHARS);
+
+    return savedImage;
   }
 
+  const rawDataUrl = file.size <= MAX_FILE_DATA_URL_CHARS ? await blobToDataUrl(file) : '';
+  if (isPdf) {
+    await validatePdfHeader(file, rawName);
+    const savedPdf = await upsertLibraryItemInCloud(uid, {
+      title: rawName,
+      fileName: rawName,
+      kind: 'document',
+      mimeType: 'application/pdf',
+      sizeLabel,
+      folderName: folderName || 'Documents',
+      source: 'local_upload',
+      rawBlob: file,
+      fileDataUrl: rawDataUrl && rawDataUrl.length <= MAX_FILE_DATA_URL_CHARS ? rawDataUrl : undefined,
+      textContent:
+        !rawDataUrl || rawDataUrl.length > MAX_FILE_DATA_URL_CHARS
+          ? `[Document: ${rawName}]\n[Format: PDF Document (${sizeLabel})]`
+          : undefined,
+      indexingStatus: file.size <= 24 * 1024 * 1024 ? 'processing' : 'failed',
+      markProcessingStarted: file.size <= 24 * 1024 * 1024,
+      lastProcessingError:
+        file.size > 24 * 1024 * 1024
+          ? 'PDF exceeds 24 MB extraction payload limit; original file saved in Storage.'
+          : undefined,
+    });
+
+    if (savedPdf && file.size <= 24 * 1024 * 1024) {
+      const pdfDataUrl = rawDataUrl || (await blobToDataUrl(file));
+      void extractLibraryFileContentDetailedViaApi({
+        base64: pdfDataUrl,
+        mimeType: 'application/pdf',
+        fileName: rawName,
+        timeoutMs: 30000,
+      })
+        .then(async (pdfRes) => {
+          if (pdfRes.textContent) {
+            const updated = await upsertLibraryItemInCloud(uid, {
+              itemId: savedPdf.itemId,
+              title: savedPdf.title,
+              fileName: savedPdf.fileName,
+              kind: 'document',
+              mimeType: savedPdf.mimeType,
+              sizeLabel: savedPdf.sizeLabel,
+              folderName: savedPdf.folderName,
+              source: 'local_upload',
+              storagePath: savedPdf.storagePath,
+              fileDataUrl: savedPdf.fileDataUrl,
+              textContent: pdfRes.textContent,
+              indexingStatus: 'pending',
+              clearProcessingError: true,
+            }).catch(() => null);
+            if (updated) onEnriched?.(updated);
+          } else {
+            const failed = await upsertLibraryItemInCloud(uid, {
+              itemId: savedPdf.itemId,
+              title: savedPdf.title,
+              fileName: savedPdf.fileName,
+              kind: 'document',
+              mimeType: savedPdf.mimeType,
+              sizeLabel: savedPdf.sizeLabel,
+              folderName: savedPdf.folderName,
+              source: 'local_upload',
+              storagePath: savedPdf.storagePath,
+              fileDataUrl: savedPdf.fileDataUrl,
+              indexingStatus: 'failed',
+              lastProcessingError: pdfRes.error || 'PDF text extraction failed.',
+            }).catch(() => null);
+            if (failed) onEnriched?.(failed);
+          }
+        })
+        .catch(() => undefined);
+    }
+
+    return savedPdf;
+  }
+
+  // Office (XLSX, XLS, PPTX, DOCX, DOC), SQL, Code, GIS, Structured Text
+  const extracted = await extractStructuredDocumentFromFile(file);
   return upsertLibraryItemInCloud(uid, {
-    title: file.name,
-    fileName: file.name,
+    title: rawName,
+    fileName: rawName,
     kind: 'document',
-    mimeType: mime,
+    mimeType: extracted.mimeType || mime,
     sizeLabel,
-    folderName: folderName || 'Documents',
+    folderName: folderName || (extracted.category === 'gis' ? 'GIS' : 'Documents'),
     source: 'local_upload',
-    fileDataUrl: rawDataUrl.length <= MAX_FILE_DATA_URL_CHARS ? rawDataUrl : undefined,
-    textContent: extractedText || undefined,
+    rawBlob: file,
+    fileDataUrl: rawDataUrl && rawDataUrl.length <= MAX_FILE_DATA_URL_CHARS ? rawDataUrl : undefined,
+    textContent: extracted.structuredText.slice(0, MAX_TEXT_CONTENT_CHARS),
+    summary: extracted.summary,
+    subject: extracted.suggestedSubject,
+    topics: extracted.suggestedTopics,
+    indexingStatus: 'pending',
+    lastProcessingError: extracted.warnings?.[0],
   });
 }
 
@@ -700,16 +1438,78 @@ export async function backfillLibraryFromChatSessions(
 const GOOGLE_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 const GOOGLE_PHOTOS_SCOPE = 'https://www.googleapis.com/auth/photoslibrary.readonly';
 
-export async function requestGoogleCloudAccessToken(scope: string): Promise<string> {
+async function verifyRequestedGoogleScope(accessToken: string, scope: string): Promise<void> {
+  try {
+    const infoRes = await fetch(
+      `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
+    );
+    if (!infoRes.ok) return;
+    const info = (await infoRes.json()) as { scope?: string };
+    const grantedScopes = String(info?.scope || '');
+    if (
+      scope.includes('drive') &&
+      grantedScopes &&
+      !grantedScopes.includes('https://www.googleapis.com/auth/drive')
+    ) {
+      throw new Error(
+        'Ntabwo wemereye Izi AI uburenganzira bwo kureba Google Drive. Kuri Google popup emeza akadirishya ka Drive hanyuma wongere.'
+      );
+    }
+    if (
+      scope.includes('photoslibrary') &&
+      grantedScopes &&
+      !grantedScopes.includes('https://www.googleapis.com/auth/photoslibrary')
+    ) {
+      throw new Error(
+        'Ntabwo wemereye Izi AI uburenganzira bwo kureba Google Photos. Kuri Google emeza akadirishya ka Photos hanyuma wongere.'
+      );
+    }
+  } catch (scopeCheckErr: any) {
+    if (
+      scopeCheckErr instanceof Error &&
+      (scopeCheckErr.message.includes('Google Drive') || scopeCheckErr.message.includes('Google Photos'))
+    ) {
+      throw scopeCheckErr;
+    }
+  }
+}
+
+export async function requestGoogleCloudAccessToken(
+  scope: string,
+  options?: { loginHintEmail?: string; forceAccountSelect?: boolean }
+): Promise<string> {
+  const nativeBridge = typeof window !== 'undefined' ? (window as any).KevinAgentBridge : null;
+  if (isCapacitorApkRuntime() && typeof nativeBridge?.startGmailAuth === 'function') {
+    try {
+      const nativeAuth = await requestNativeGoogleOAuthToken([scope], {
+        loginHint: options?.loginHintEmail || auth.currentUser?.email || undefined,
+        forceAccountSelect: options?.forceAccountSelect,
+      });
+      await verifyRequestedGoogleScope(nativeAuth.accessToken, scope);
+      if (!auth.currentUser && nativeAuth.idToken) {
+        await signInWithCredential(
+          auth,
+          GoogleAuthProvider.credential(nativeAuth.idToken, nativeAuth.accessToken)
+        ).catch(() => undefined);
+      }
+      return nativeAuth.accessToken;
+    } catch (err: any) {
+      if (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') {
+        throw new Error('Guhuza Google byahagaritswe.');
+      }
+      throw new Error(err?.message || 'Byanze guhuza na Google.');
+    }
+  }
+
   const provider = new GoogleAuthProvider();
   provider.addScope(scope);
 
   const currentUser = auth.currentUser;
-  const userEmail = currentUser?.email || undefined;
+  const userEmail = options?.loginHintEmail || currentUser?.email || undefined;
   provider.setCustomParameters({
-    prompt: 'consent select_account',
+    prompt: options?.forceAccountSelect ? 'select_account consent' : 'consent select_account',
     include_granted_scopes: 'true',
-    ...(userEmail ? { login_hint: userEmail } : {}),
+    ...(userEmail && !options?.forceAccountSelect ? { login_hint: userEmail } : {}),
   });
 
   const resolver = SafePopupRedirectResolver as unknown as PopupRedirectResolver;
@@ -718,7 +1518,7 @@ export async function requestGoogleCloudAccessToken(scope: string): Promise<stri
     let result: any = null;
     const isGoogleLinked = currentUser?.providerData?.some((p) => p.providerId === 'google.com');
 
-    if (currentUser && isGoogleLinked) {
+    if (currentUser && isGoogleLinked && !options?.forceAccountSelect) {
       try {
         result = await reauthenticateWithPopup(currentUser, provider, resolver);
       } catch (reauthErr: any) {
@@ -735,6 +1535,9 @@ export async function requestGoogleCloudAccessToken(scope: string): Promise<stri
     if (!credential?.accessToken) {
       throw new Error('Nta Google OAuth access token yabonetse.');
     }
+
+    await verifyRequestedGoogleScope(credential.accessToken, scope);
+
     return credential.accessToken;
   } catch (err: any) {
     if (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') {
@@ -749,24 +1552,57 @@ export interface DriveFolderBreadcrumb {
   name: string;
 }
 
+export interface GoogleDriveAccountProfile {
+  emailAddress?: string;
+  displayName?: string;
+}
+
+export async function fetchGoogleDriveAccountProfile(
+  accessToken: string
+): Promise<GoogleDriveAccountProfile | null> {
+  if (!accessToken) return null;
+  try {
+    const res = await fetch(
+      'https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)',
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { user?: GoogleDriveAccountProfile };
+    return data?.user || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function listGoogleDriveFiles(
   accessToken: string,
-  options?: string | { searchTerm?: string; parentFolderId?: string }
+  options?: string | { searchTerm?: string; parentFolderId?: string; pageSize?: number }
 ): Promise<GoogleDriveRemoteFile[]> {
   const searchTerm = typeof options === 'string' ? options.trim() : (options?.searchTerm || '').trim();
   const parentFolderId = typeof options === 'object' && options?.parentFolderId ? options.parentFolderId.trim() : '';
+  const pageSize = typeof options === 'object' && options?.pageSize ? Math.min(100, Math.max(10, options.pageSize)) : 100;
 
-  let query = 'trashed = false';
+  let q = 'trashed = false';
   if (searchTerm) {
     const safeTerm = searchTerm.replace(/'/g, "\\'");
-    query += ` and name contains '${safeTerm}'`;
-  } else if (parentFolderId && parentFolderId !== 'all') {
-    query += ` and '${parentFolderId}' in parents`;
-  } else if (!parentFolderId || parentFolderId === 'root') {
-    query += " and 'root' in parents";
+    q += ` and name contains '${safeTerm}'`;
+  } else if (parentFolderId === 'all') {
+    q = 'trashed = false';
+  } else if (parentFolderId === 'shared') {
+    q = 'sharedWithMe = true and trashed = false';
+  } else if (parentFolderId && parentFolderId !== 'root') {
+    q += ` and '${parentFolderId}' in parents`;
+  } else {
+    q += " and 'root' in parents";
   }
 
-  const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&pageSize=75&orderBy=modifiedTime%20desc&fields=${encodeURIComponent('files(id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink,parents)')}`;
+  const url =
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}` +
+    `&pageSize=${pageSize}` +
+    `&includeItemsFromAllDrives=true&supportsAllDrives=true&corpora=user` +
+    `&orderBy=${encodeURIComponent('folder,modifiedTime desc')}` +
+    `&fields=${encodeURIComponent('files(id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink,parents)')}`;
+
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
@@ -779,6 +1615,15 @@ export async function listGoogleDriveFiles(
       errJson = JSON.parse(errText);
     } catch {}
     const msg = String(errJson?.error?.message || errText || res.statusText || '');
+    if (res.status === 401 || msg.toLowerCase().includes('invalid credentials')) {
+      throw new Error('DRIVE_TOKEN_EXPIRED');
+    }
+    if (
+      res.status === 403 &&
+      (msg.includes('insufficient') || msg.includes('ACCESS_TOKEN_SCOPE_INSUFFICIENT'))
+    ) {
+      throw new Error('DRIVE_SCOPE_INSUFFICIENT');
+    }
     if (
       res.status === 403 &&
       (msg.includes('not been used in project') ||
@@ -830,6 +1675,7 @@ export async function listGoogleDriveFiles(
       webViewLink: f.webViewLink,
       thumbnailLink: f.thumbnailLink,
       parents: f.parents,
+      parentId: Array.isArray(f.parents) && f.parents[0] ? f.parents[0] : undefined,
     };
   });
 
@@ -847,10 +1693,45 @@ export async function importGoogleDriveFileToLibrary(
   uid: string,
   accessToken: string,
   driveFile: GoogleDriveRemoteFile,
-  folderName = 'Google Drive'
+  folderName = 'Google Drive',
+  options?: {
+    skipExtractionBlock?: boolean;
+    onEnriched?: (item: LibraryItem) => void;
+    onChildSaved?: (item: LibraryItem) => void;
+  }
 ): Promise<LibraryItem | null> {
+  const skipExtractionBlock = options?.skipExtractionBlock !== false;
+
   if (driveFile.isFolder) {
-    return createLibraryFolderInCloud(uid, driveFile.name);
+    const folderItem = await createLibraryFolderInCloud(uid, driveFile.name);
+    // Import child files inside this Drive folder asynchronously so Bika responds immediately
+    void (async () => {
+      try {
+        const childFiles = await listGoogleDriveFiles(accessToken, {
+          parentFolderId: driveFile.id,
+          pageSize: 20,
+        });
+        const nonFolders = childFiles.filter((c) => !c.isFolder).slice(0, 15);
+        for (const child of nonFolders) {
+          const savedChild = await importGoogleDriveFileToLibrary(
+            uid,
+            accessToken,
+            child,
+            driveFile.name,
+            {
+              skipExtractionBlock: true,
+              onEnriched: options?.onEnriched,
+            }
+          ).catch(() => null);
+          if (savedChild) {
+            options?.onChildSaved?.(savedChild);
+          }
+        }
+      } catch {
+        // Ignore background child fetch errors so folder creation itself still succeeds
+      }
+    })();
+    return folderItem;
   }
 
   const isGoogleDoc = driveFile.mimeType === 'application/vnd.google-apps.document';
@@ -867,6 +1748,7 @@ export async function importGoogleDriveFileToLibrary(
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     if (!res.ok) {
+      if (res.status === 401) throw new Error('DRIVE_TOKEN_EXPIRED');
       throw new Error(`Byanze gusoma dosiye ya Google Workspace (${res.status}).`);
     }
     const text = (await res.text()).slice(0, MAX_TEXT_CONTENT_CHARS);
@@ -879,7 +1761,7 @@ export async function importGoogleDriveFileToLibrary(
       sizeLabel: formatBytesLabel(text.length),
       folderName,
       source: 'google_drive',
-      textContent: text,
+      textContent: text || `Google Drive file: ${driveFile.name}`,
       externalUrl: driveFile.webViewLink,
       cloudFileId: driveFile.id,
     });
@@ -891,85 +1773,185 @@ export async function importGoogleDriveFileToLibrary(
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (!res.ok) {
+    if (res.status === 401) throw new Error('DRIVE_TOKEN_EXPIRED');
     throw new Error(`Byanze gukurura dosiye muri Google Drive (${res.status}).`);
   }
   const blob = await res.blob();
 
-  // 3. Plain text / code / CSV / markdown directly
-  const isPlainText =
-    driveFile.mimeType.startsWith('text/') ||
-    driveFile.mimeType === 'application/json' ||
-    /\.(txt|md|csv|json|py|js|ts|html|css|yaml|yml|xml|log)$/i.test(driveFile.name);
-  if (isPlainText) {
-    const text = (await blob.text()).slice(0, MAX_TEXT_CONTENT_CHARS);
-    return upsertLibraryItemInCloud(uid, {
-      title: driveFile.name,
-      fileName: driveFile.name,
-      kind: 'document',
-      mimeType: driveFile.mimeType || 'text/plain',
-      sizeLabel: formatBytesLabel(blob.size),
-      folderName,
-      source: 'google_drive',
-      textContent: text,
-      externalUrl: driveFile.webViewLink,
-      cloudFileId: driveFile.id,
-    });
-  }
+  // 3. Binary & text documents + Office/SQL/Code/GIS/Image/PDF from Google Drive
+  const resolvedMime = inferMimeTypeFromFileName(driveFile.name, driveFile.mimeType);
+  const fileObj = new File([blob], driveFile.name, { type: resolvedMime });
 
   // 4. Image
   if (isImage) {
     const compressedUrl = await compressImageDataUrlForLibrary(blob, MAX_IMAGE_DATA_URL_CHARS);
-    const extractedOcr = compressedUrl
-      ? await extractLibraryFileContentViaApi({
-          base64: compressedUrl,
-          mimeType: 'image/jpeg',
-          fileName: driveFile.name,
-        })
-      : '';
-    return upsertLibraryItemInCloud(uid, {
+    let extractedOcr = '';
+    let ocrError: string | undefined;
+    if (!skipExtractionBlock && compressedUrl) {
+      const ocrRes = await extractLibraryFileContentDetailedViaApi({
+        base64: compressedUrl,
+        mimeType: 'image/jpeg',
+        fileName: driveFile.name,
+        timeoutMs: 25000,
+      });
+      extractedOcr = ocrRes.textContent;
+      ocrError = ocrRes.error;
+    }
+    const savedImg = await upsertLibraryItemInCloud(uid, {
       title: driveFile.name,
       fileName: driveFile.name,
       kind: 'image',
-      mimeType: driveFile.mimeType || 'image/jpeg',
+      mimeType: resolvedMime || 'image/jpeg',
       sizeLabel: formatBytesLabel(blob.size),
       folderName,
       source: 'google_drive',
       imageUrl: compressedUrl,
+      rawBlob: blob,
       textContent: extractedOcr || undefined,
+      indexingStatus: extractedOcr ? 'pending' : ocrError ? 'failed' : skipExtractionBlock ? 'processing' : 'unindexed',
+      markProcessingStarted: skipExtractionBlock && Boolean(compressedUrl),
+      lastProcessingError: ocrError,
       externalUrl: driveFile.webViewLink,
       cloudFileId: driveFile.id,
     });
+    if (skipExtractionBlock && savedImg && compressedUrl) {
+      void extractLibraryFileContentDetailedViaApi({
+        base64: compressedUrl,
+        mimeType: 'image/jpeg',
+        fileName: driveFile.name,
+        timeoutMs: 25000,
+      })
+        .then(async (bgRes) => {
+          const updated = await upsertLibraryItemInCloud(uid, {
+            itemId: savedImg.itemId,
+            title: savedImg.title,
+            fileName: savedImg.fileName,
+            kind: 'image',
+            mimeType: savedImg.mimeType,
+            sizeLabel: savedImg.sizeLabel,
+            folderName: savedImg.folderName,
+            source: 'google_drive',
+            imageUrl: compressedUrl,
+            storagePath: savedImg.storagePath,
+            textContent: bgRes.textContent || undefined,
+            indexingStatus: bgRes.textContent ? 'pending' : 'failed',
+            clearProcessingError: Boolean(bgRes.textContent),
+            lastProcessingError: bgRes.textContent ? undefined : bgRes.error || 'Image OCR failed.',
+            externalUrl: driveFile.webViewLink,
+            cloudFileId: driveFile.id,
+          }).catch(() => null);
+          if (updated) options?.onEnriched?.(updated);
+        })
+        .catch(() => undefined);
+    }
+    return savedImg;
   }
 
-  // 5. PDF & general documents
-  const fileObj = new File([blob], driveFile.name, { type: driveFile.mimeType || 'application/pdf' });
-  const rawDataUrl = await blobToDataUrl(blob);
+  // 5. PDF & general multi-format documents (Office, SQL, Code, GIS, Text)
+  const rawDataUrl = blob.size <= MAX_FILE_DATA_URL_CHARS ? await blobToDataUrl(blob) : '';
   let extractedText = '';
+  let extractedSummary: string | undefined;
+  let extractedSubject: string | undefined;
+  let extractedTopics: string[] | undefined;
+  let extractionError: string | undefined;
+
   if (isPdf) {
-    if (blob.size <= 18 * 1024 * 1024) {
-      extractedText = await extractLibraryFileContentViaApi({
-        base64: rawDataUrl,
+    if (!skipExtractionBlock && blob.size <= 24 * 1024 * 1024) {
+      const pdfDataUrl = rawDataUrl || (await blobToDataUrl(blob));
+      const pdfRes = await extractLibraryFileContentDetailedViaApi({
+        base64: pdfDataUrl,
         mimeType: 'application/pdf',
         fileName: driveFile.name,
+        timeoutMs: 25000,
       });
+      extractedText = pdfRes.textContent;
+      extractionError = pdfRes.error;
     }
   } else {
-    extractedText = (await extractTextFromFile(fileObj)).trim().slice(0, MAX_TEXT_CONTENT_CHARS);
+    try {
+      const structured = await extractStructuredDocumentFromFile(fileObj);
+      extractedText = structured.structuredText.slice(0, MAX_TEXT_CONTENT_CHARS);
+      extractedSummary = structured.summary;
+      extractedSubject = structured.suggestedSubject;
+      extractedTopics = structured.suggestedTopics;
+      extractionError = structured.warnings?.[0];
+    } catch (err) {
+      extractionError = err instanceof Error ? err.message : `Failed to parse "${driveFile.name}".`;
+    }
   }
 
-  return upsertLibraryItemInCloud(uid, {
+  const initialStatus: LibraryIndexingStatus = isPdf
+    ? extractedText
+      ? 'pending'
+      : extractionError
+        ? 'failed'
+        : skipExtractionBlock && blob.size <= 24 * 1024 * 1024
+          ? 'processing'
+          : 'unindexed'
+    : extractedText
+      ? 'pending'
+      : 'failed';
+
+  const savedDoc = await upsertLibraryItemInCloud(uid, {
     title: driveFile.name,
     fileName: driveFile.name,
     kind: 'document',
-    mimeType: driveFile.mimeType || 'application/pdf',
+    mimeType: resolvedMime || 'application/pdf',
     sizeLabel: formatBytesLabel(blob.size),
     folderName,
     source: 'google_drive',
-    fileDataUrl: rawDataUrl,
-    textContent: extractedText || undefined,
+    rawBlob: blob,
+    fileDataUrl: rawDataUrl && rawDataUrl.length <= MAX_FILE_DATA_URL_CHARS ? rawDataUrl : undefined,
+    textContent:
+      extractedText ||
+      (isPdf
+        ? `[Document: ${driveFile.name}]\n[Format: Google Drive PDF (${formatBytesLabel(blob.size)})]`
+        : undefined),
+    summary: extractedSummary,
+    subject: extractedSubject,
+    topics: extractedTopics,
+    indexingStatus: initialStatus,
+    markProcessingStarted: initialStatus === 'processing',
+    lastProcessingError: extractionError,
     externalUrl: driveFile.webViewLink,
     cloudFileId: driveFile.id,
   });
+
+  if (skipExtractionBlock && isPdf && savedDoc && blob.size <= 24 * 1024 * 1024) {
+    void (async () => {
+      const pdfDataUrl = rawDataUrl || (await blobToDataUrl(blob));
+      return extractLibraryFileContentDetailedViaApi({
+        base64: pdfDataUrl,
+        mimeType: 'application/pdf',
+        fileName: driveFile.name,
+        timeoutMs: 30000,
+      });
+    })()
+      .then(async (bgRes) => {
+        const updated = await upsertLibraryItemInCloud(uid, {
+          itemId: savedDoc.itemId,
+          title: savedDoc.title,
+          fileName: savedDoc.fileName,
+          kind: 'document',
+          mimeType: savedDoc.mimeType,
+          sizeLabel: savedDoc.sizeLabel,
+          folderName: savedDoc.folderName,
+          source: 'google_drive',
+          storagePath: savedDoc.storagePath,
+          fileDataUrl: savedDoc.fileDataUrl,
+          textContent: bgRes.textContent || undefined,
+          indexingStatus: bgRes.textContent ? 'pending' : 'failed',
+          clearProcessingError: Boolean(bgRes.textContent),
+          lastProcessingError: bgRes.textContent ? undefined : bgRes.error || 'PDF extraction failed.',
+          externalUrl: driveFile.webViewLink,
+          cloudFileId: driveFile.id,
+        }).catch(() => null);
+        if (updated) options?.onEnriched?.(updated);
+      })
+      .catch(() => undefined);
+  }
+
+  return savedDoc;
 }
 
 export async function listGooglePhotosMediaItems(
@@ -1008,8 +1990,13 @@ export async function listGooglePhotosMediaItems(
 export async function importGooglePhotoToLibrary(
   uid: string,
   photo: GooglePhotosRemoteItem,
-  folderName = 'Google Photos'
+  folderName = 'Google Photos',
+  options?: {
+    skipExtractionBlock?: boolean;
+    onEnriched?: (item: LibraryItem) => void;
+  }
 ): Promise<LibraryItem | null> {
+  const skipExtractionBlock = options?.skipExtractionBlock !== false;
   const fetchUrl = `${photo.baseUrl}=w1280-h1280`;
   const res = await fetch(fetchUrl);
   if (!res.ok) {
@@ -1017,14 +2004,19 @@ export async function importGooglePhotoToLibrary(
   }
   const blob = await res.blob();
   const compressedUrl = await compressImageDataUrlForLibrary(blob, MAX_IMAGE_DATA_URL_CHARS);
-  const extractedOcr = compressedUrl
-    ? await extractLibraryFileContentViaApi({
-        base64: compressedUrl,
-        mimeType: 'image/jpeg',
-        fileName: photo.filename,
-      })
-    : '';
-  return upsertLibraryItemInCloud(uid, {
+  let extractedOcr = '';
+  let ocrError: string | undefined;
+  if (!skipExtractionBlock && compressedUrl) {
+    const ocrRes = await extractLibraryFileContentDetailedViaApi({
+      base64: compressedUrl,
+      mimeType: 'image/jpeg',
+      fileName: photo.filename,
+      timeoutMs: 25000,
+    });
+    extractedOcr = ocrRes.textContent;
+    ocrError = ocrRes.error;
+  }
+  const savedPhoto = await upsertLibraryItemInCloud(uid, {
     title: photo.filename,
     fileName: photo.filename,
     kind: 'image',
@@ -1033,14 +2025,52 @@ export async function importGooglePhotoToLibrary(
     folderName,
     source: 'google_photos',
     imageUrl: compressedUrl,
+    rawBlob: blob,
     textContent: extractedOcr || undefined,
+    indexingStatus: extractedOcr ? 'pending' : ocrError ? 'failed' : skipExtractionBlock ? 'processing' : 'unindexed',
+    markProcessingStarted: skipExtractionBlock && Boolean(compressedUrl),
+    lastProcessingError: ocrError,
     externalUrl: photo.productUrl,
     cloudFileId: photo.id,
   });
+
+  if (skipExtractionBlock && savedPhoto && compressedUrl) {
+    void extractLibraryFileContentDetailedViaApi({
+      base64: compressedUrl,
+      mimeType: 'image/jpeg',
+      fileName: photo.filename,
+      timeoutMs: 25000,
+    })
+      .then(async (bgRes) => {
+        const updated = await upsertLibraryItemInCloud(uid, {
+          itemId: savedPhoto.itemId,
+          title: savedPhoto.title,
+          fileName: savedPhoto.fileName,
+          kind: 'image',
+          mimeType: savedPhoto.mimeType,
+          sizeLabel: savedPhoto.sizeLabel,
+          folderName: savedPhoto.folderName,
+          source: 'google_photos',
+          imageUrl: compressedUrl,
+          storagePath: savedPhoto.storagePath,
+          textContent: bgRes.textContent || undefined,
+          indexingStatus: bgRes.textContent ? 'pending' : 'failed',
+          clearProcessingError: Boolean(bgRes.textContent),
+          lastProcessingError: bgRes.textContent ? undefined : bgRes.error || 'Google Photo OCR failed.',
+          externalUrl: photo.productUrl,
+          cloudFileId: photo.id,
+        }).catch(() => null);
+        if (updated) options?.onEnriched?.(updated);
+      })
+      .catch(() => undefined);
+  }
+
+  return savedPhoto;
 }
 
 let memoryCachedDriveToken: string | null = null;
 let memoryCachedDriveFiles: GoogleDriveRemoteFile[] = [];
+let memoryCachedDriveAccountEmail: string | null = null;
 
 export function getCachedGoogleDriveToken(): string | null {
   return memoryCachedDriveToken;
@@ -1050,9 +2080,254 @@ export function getCachedGoogleDriveFiles(): GoogleDriveRemoteFile[] {
   return memoryCachedDriveFiles;
 }
 
-export function setCachedGoogleDriveData(token?: string | null, files?: GoogleDriveRemoteFile[]): void {
+export function getCachedGoogleDriveAccountEmail(): string | null {
+  return memoryCachedDriveAccountEmail;
+}
+
+export function setCachedGoogleDriveData(
+  token?: string | null,
+  files?: GoogleDriveRemoteFile[],
+  accountEmail?: string | null
+): void {
   if (token !== undefined) memoryCachedDriveToken = token;
   if (files !== undefined) memoryCachedDriveFiles = files;
+  if (accountEmail !== undefined) memoryCachedDriveAccountEmail = accountEmail;
+}
+
+interface PersistedDriveIntegrationRecord {
+  connected: boolean;
+  accountEmail?: string;
+  accountName?: string;
+  tokenExpiresAt?: number;
+  lastFolderId?: string;
+  lastFolderName?: string;
+  cachedItems?: GoogleDriveRemoteFile[];
+}
+
+function getDriveLocalCacheKey(uid: string): string {
+  return `izi_ai_drive_state_${uid}`;
+}
+
+function getOAuthSessionTokenKey(uid: string, provider: 'drive' | 'photos'): string {
+  return `izi_ai_${provider}_session_${uid}`;
+}
+
+function writeSessionOAuthToken(
+  uid: string,
+  provider: 'drive' | 'photos',
+  token: string | null,
+  expiresAt?: number
+): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    const key = getOAuthSessionTokenKey(uid, provider);
+    if (!token) {
+      window.sessionStorage.removeItem(key);
+      return;
+    }
+    window.sessionStorage.setItem(
+      key,
+      JSON.stringify({
+        token,
+        expiresAt: expiresAt || Date.now() + 55 * 60 * 1000,
+      })
+    );
+  } catch {
+    // ignore sessionStorage restrictions
+  }
+}
+
+function readSessionOAuthToken(
+  uid: string,
+  provider: 'drive' | 'photos'
+): { token: string; expiresAt?: number } | null {
+  if (typeof window === 'undefined' || !uid) return null;
+  try {
+    const raw = window.sessionStorage.getItem(getOAuthSessionTokenKey(uid, provider));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { token?: string; expiresAt?: number };
+    if (!parsed?.token || typeof parsed.token !== 'string') return null;
+    if (typeof parsed.expiresAt === 'number' && parsed.expiresAt <= Date.now()) {
+      window.sessionStorage.removeItem(getOAuthSessionTokenKey(uid, provider));
+      return null;
+    }
+    return { token: parsed.token, expiresAt: parsed.expiresAt };
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeCachedDriveItemsForFirestore(files: GoogleDriveRemoteFile[]): Array<Record<string, unknown>> {
+  return (files || []).slice(0, 100).map((f) => {
+    const entry: Record<string, unknown> = {
+      id: String(f.id || '').slice(0, 250),
+      name: String(f.name || 'Untitled').slice(0, 195),
+      mimeType: String(f.mimeType || 'application/octet-stream').slice(0, 120),
+      isFolder: Boolean(f.isFolder),
+      sizeLabel: String(f.sizeLabel || 'File').slice(0, 30),
+    };
+    const pid = f.parentId || (Array.isArray(f.parents) && f.parents[0] ? f.parents[0] : '');
+    if (pid) entry.parentId = String(pid).slice(0, 250);
+    if (f.webViewLink) entry.webViewLink = String(f.webViewLink).slice(0, 490);
+    return entry;
+  });
+}
+
+function writeDriveStateToLocalCache(uid: string, state: PersistedDriveIntegrationRecord): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    // Never persist private OAuth access tokens to localStorage
+    const sanitizedState: PersistedDriveIntegrationRecord = {
+      connected: Boolean(state.connected),
+      accountEmail: state.accountEmail,
+      accountName: state.accountName,
+      tokenExpiresAt: state.tokenExpiresAt,
+      lastFolderId: state.lastFolderId,
+      lastFolderName: state.lastFolderName,
+      cachedItems: state.cachedItems,
+    };
+    localStorage.setItem(getDriveLocalCacheKey(uid), JSON.stringify(sanitizedState));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function readDriveStateFromLocalCache(uid: string): PersistedDriveIntegrationRecord | null {
+  if (typeof window === 'undefined' || !uid) return null;
+  try {
+    const raw = localStorage.getItem(getDriveLocalCacheKey(uid));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, any>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const cleanRecord: PersistedDriveIntegrationRecord = {
+      connected: Boolean(parsed.connected),
+      accountEmail: typeof parsed.accountEmail === 'string' ? parsed.accountEmail : undefined,
+      accountName: typeof parsed.accountName === 'string' ? parsed.accountName : undefined,
+      tokenExpiresAt: typeof parsed.tokenExpiresAt === 'number' ? parsed.tokenExpiresAt : undefined,
+      lastFolderId: typeof parsed.lastFolderId === 'string' ? parsed.lastFolderId : undefined,
+      lastFolderName: typeof parsed.lastFolderName === 'string' ? parsed.lastFolderName : undefined,
+      cachedItems: Array.isArray(parsed.cachedItems) ? parsed.cachedItems : undefined,
+    };
+    if ('accessToken' in parsed) {
+      writeDriveStateToLocalCache(uid, cleanRecord);
+    }
+    return cleanRecord;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchUserDriveIntegrationFromCloud(
+  uid: string
+): Promise<PersistedDriveIntegrationRecord | null> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return null;
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
+
+  const path = `users/${uid}/integrations/googleDrive`;
+  const ref = doc(db, 'users', uid, 'integrations', 'googleDrive');
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, any>;
+
+    // Scrub any legacy OAuth accessToken previously persisted in Firestore
+    if ('accessToken' in data) {
+      void updateDoc(ref, {
+        accessToken: deleteField(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+    }
+
+    const cachedItems: GoogleDriveRemoteFile[] = Array.isArray(data.cachedItems)
+      ? data.cachedItems
+          .filter((item: any) => item && typeof item.id === 'string' && typeof item.name === 'string')
+          .map((item: any) => ({
+            id: String(item.id),
+            name: String(item.name),
+            mimeType: String(item.mimeType || 'application/octet-stream'),
+            isFolder: Boolean(item.isFolder),
+            sizeLabel: String(item.sizeLabel || (item.isFolder ? 'Folder' : 'File')),
+            webViewLink: typeof item.webViewLink === 'string' ? item.webViewLink : undefined,
+            parentId: typeof item.parentId === 'string' ? item.parentId : undefined,
+            parents: typeof item.parentId === 'string' ? [item.parentId] : undefined,
+          }))
+      : [];
+    const record: PersistedDriveIntegrationRecord = {
+      connected: Boolean(data.connected),
+      accountEmail: typeof data.accountEmail === 'string' && data.accountEmail ? data.accountEmail : undefined,
+      accountName: typeof data.accountName === 'string' && data.accountName ? data.accountName : undefined,
+      tokenExpiresAt: typeof data.tokenExpiresAt === 'number' ? data.tokenExpiresAt : undefined,
+      lastFolderId: typeof data.lastFolderId === 'string' && data.lastFolderId ? data.lastFolderId : undefined,
+      lastFolderName: typeof data.lastFolderName === 'string' && data.lastFolderName ? data.lastFolderName : undefined,
+      cachedItems,
+    };
+    writeDriveStateToLocalCache(uid, record);
+    return record;
+  } catch (err) {
+    try {
+      handleFirestoreError(err, OperationType.GET, path);
+    } catch {
+      console.warn('Drive integration load warning:', err);
+    }
+    return readDriveStateFromLocalCache(uid);
+  }
+}
+
+export async function saveUserDriveIntegrationToCloud(
+  uid: string,
+  state: PersistedDriveIntegrationRecord
+): Promise<void> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return;
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+
+  writeDriveStateToLocalCache(uid, state);
+
+  const path = `users/${uid}/integrations/googleDrive`;
+  const ref = doc(db, 'users', uid, 'integrations', 'googleDrive');
+  const sanitizedItems = state.cachedItems ? sanitizeCachedDriveItemsForFirestore(state.cachedItems) : [];
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as Record<string, any>;
+      const updatePayload: Record<string, unknown> = {
+        connected: Boolean(state.connected),
+        accountEmail: String(state.accountEmail || '').slice(0, 160),
+        accountName: String(state.accountName || '').slice(0, 120),
+        tokenExpiresAt: typeof state.tokenExpiresAt === 'number' && state.tokenExpiresAt >= 0 ? state.tokenExpiresAt : 0,
+        lastFolderId: String(state.lastFolderId || 'root').slice(0, 250),
+        lastFolderName: String(state.lastFolderName || 'My Drive').slice(0, 155),
+        cachedItems: sanitizedItems,
+        updatedAt: serverTimestamp(),
+      };
+      if ('accessToken' in existingData) {
+        updatePayload.accessToken = deleteField();
+      }
+      await updateDoc(ref, updatePayload);
+    } else {
+      const createPayload: Record<string, unknown> = {
+        integrationId: 'googleDrive',
+        userId: uid,
+        provider: 'google_drive',
+        connected: Boolean(state.connected),
+        accountEmail: String(state.accountEmail || '').slice(0, 160),
+        accountName: String(state.accountName || '').slice(0, 120),
+        tokenExpiresAt: typeof state.tokenExpiresAt === 'number' && state.tokenExpiresAt >= 0 ? state.tokenExpiresAt : 0,
+        lastFolderId: String(state.lastFolderId || 'root').slice(0, 250),
+        lastFolderName: String(state.lastFolderName || 'My Drive').slice(0, 155),
+        cachedItems: sanitizedItems,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(ref, createPayload);
+    }
+  } catch (err) {
+    try {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    } catch {
+      console.warn('Drive integration save warning:', err);
+    }
+  }
 }
 
 export async function fetchGoogleDriveFileText(
@@ -1080,10 +2355,9 @@ export async function fetchGoogleDriveFileText(
     const res = await fetch(downloadUrl, { headers: { Authorization: `Bearer ${activeToken}` } });
     if (!res.ok) return '';
     const blob = await res.blob();
-    if (mimeType.startsWith('text/') || /\.(txt|md|csv|json|py|js|ts|html|css|yaml|yml)$/i.test(fileName)) {
-      return (await blob.text()).slice(0, MAX_TEXT_CONTENT_CHARS);
-    }
+    const resolvedMime = inferMimeTypeFromFileName(fileName, mimeType);
     if (mimeType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf')) {
+      if (blob.size > 24 * 1024 * 1024) return '';
       const rawDataUrl = await blobToDataUrl(blob);
       return await extractLibraryFileContentViaApi({
         base64: rawDataUrl,
@@ -1091,21 +2365,115 @@ export async function fetchGoogleDriveFileText(
         fileName,
       });
     }
-    return '';
+    const fileObj = new File([blob], fileName, { type: resolvedMime });
+    const structured = await extractStructuredDocumentFromFile(fileObj).catch(() => null);
+    return structured ? structured.structuredText.slice(0, MAX_TEXT_CONTENT_CHARS) : '';
   } catch {
     return '';
   }
 }
 
-export function useGoogleCloudLibraryIntegration() {
-  // Persistent Google Drive session storage across page reloads & logouts
-  const [driveToken, setDriveToken] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return memoryCachedDriveToken;
-    return localStorage.getItem('izi_ai_drive_token') || memoryCachedDriveToken;
-  });
+export async function searchAllGoogleDriveForAi(
+  accessToken: string | null,
+  userQuery: string,
+  cachedFilesFallback: GoogleDriveRemoteFile[] = []
+): Promise<{
+  allFiles: GoogleDriveRemoteFile[];
+  directorySummary: string;
+  extractedDocs: Array<{ file: GoogleDriveRemoteFile; textContent: string }>;
+  tokenExpired: boolean;
+}> {
+  let allFiles = cachedFilesFallback;
+  let tokenExpired = false;
+
+  if (accessToken) {
+    try {
+      allFiles = await listGoogleDriveFiles(accessToken, { parentFolderId: 'all', pageSize: 100 });
+      if (allFiles.length > 0) {
+        memoryCachedDriveFiles = allFiles;
+      }
+    } catch (err: any) {
+      if (err?.message === 'DRIVE_TOKEN_EXPIRED') {
+        tokenExpired = true;
+      }
+    }
+  }
+
+  const folders = allFiles.filter((f) => f.isFolder);
+  const docs = allFiles.filter((f) => !f.isFolder);
+  const directorySummary = allFiles.length > 0
+    ? [
+        `Google Drive Index (${folders.length} folders, ${docs.length} files):`,
+        folders.length > 0 ? `Folders: ${folders.slice(0, 30).map((f) => f.name).join(', ')}` : 'Folders: none',
+        docs.length > 0
+          ? `Files:\n${docs.slice(0, 45).map((f, i) => `${i + 1}. ${f.name} (${f.sizeLabel})`).join('\n')}`
+          : 'Files: none',
+      ].join('\n')
+    : '';
+
+  const extractedDocs: Array<{ file: GoogleDriveRemoteFile; textContent: string }> = [];
+  if (accessToken && !tokenExpired && docs.length > 0) {
+    const lowerQ = userQuery.toLowerCase();
+    const stopWords = new Set([
+      'drive', 'google', 'muri', 'kureba', 'reba', 'isome', 'soma', 'please', 'yamu', 'yanjye',
+      'dosiye', 'files', 'folder', 'folders', 'amafolder', 'amadocument', 'pdf', 'docs', 'doc',
+      'ibiri', 'biri', 'mfasha', 'mbwira', 'uko', 'iki', 'iyi', 'izo', 'hose', 'yose', 'library',
+    ]);
+    const queryTokens = lowerQ
+      .replace(/[^a-z0-9\s._-]/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 2 && !stopWords.has(t));
+
+    const readableDocs = docs.filter((f) => {
+      const nameL = f.name.toLowerCase();
+      return (
+        f.mimeType === 'application/vnd.google-apps.document' ||
+        f.mimeType === 'application/vnd.google-apps.spreadsheet' ||
+        f.mimeType === 'application/vnd.google-apps.presentation' ||
+        f.mimeType === 'application/pdf' ||
+        f.mimeType.startsWith('text/') ||
+        /\.(pdf|docx?|xlsx?|pptx|sql|cs|py|jsx?|tsx?|java|cpp|c|html|css|json|xml|ya?ml|md|txt|csv|geojson|kml|kmz|gpx|gml|prj|dbf|shp|zip)$/i.test(nameL)
+      );
+    });
+
+    const scored = readableDocs
+      .map((file) => {
+        const fname = file.name.toLowerCase();
+        const score = queryTokens.reduce((acc, tok) => (fname.includes(tok) ? acc + 10 : acc), 0);
+        return { file, score };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    const targets = (scored[0]?.score > 0
+      ? scored.filter((s) => s.score > 0).slice(0, 3)
+      : scored.slice(0, 2)
+    ).map((s) => s.file);
+
+    for (const target of targets) {
+      const textContent = await fetchGoogleDriveFileText(
+        target.id,
+        target.mimeType,
+        target.name,
+        accessToken
+      );
+      if (textContent) {
+        extractedDocs.push({ file: target, textContent: textContent.slice(0, 28_000) });
+      }
+    }
+  }
+
+  return { allFiles, directorySummary, extractedDocs, tokenExpired };
+}
+
+export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
+  const [driveToken, setDriveToken] = useState<string | null>(() => memoryCachedDriveToken);
   const [photosToken, setPhotosToken] = useState<string | null>(null);
   const [driveFiles, setDriveFiles] = useState<GoogleDriveRemoteFile[]>(() => memoryCachedDriveFiles);
   const [photosItems, setPhotosItems] = useState<GooglePhotosRemoteItem[]>([]);
+  const [driveAccountEmail, setDriveAccountEmail] = useState<string | null>(() => memoryCachedDriveAccountEmail);
+  const [driveAccountName, setDriveAccountName] = useState<string | null>(null);
+  const [isDriveConnected, setIsDriveConnected] = useState<boolean>(false);
+  const [driveNeedsReauth, setDriveNeedsReauth] = useState<boolean>(false);
   const [isConnectingDrive, setIsConnectingDrive] = useState(false);
   const [isConnectingPhotos, setIsConnectingPhotos] = useState(false);
   const [cloudStatusMessage, setCloudStatusMessage] = useState<string | null>(null);
@@ -1114,59 +2482,298 @@ export function useGoogleCloudLibraryIntegration() {
     { id: 'root', name: 'My Drive' },
   ]);
   const activeSessionRef = useRef(0);
+  const currentUidRef = useRef<string | null>(authUid || null);
+  currentUidRef.current = authUid || null;
 
   const currentDriveFolder = driveFolderStack[driveFolderStack.length - 1] || { id: 'root', name: 'My Drive' };
 
+  const persistDriveState = useCallback(
+    (patch: Partial<PersistedDriveIntegrationRecord>) => {
+      const uid = currentUidRef.current;
+      if (!uid) return;
+      const existingLocal = readDriveStateFromLocalCache(uid);
+      const next: PersistedDriveIntegrationRecord = {
+        connected: patch.connected ?? existingLocal?.connected ?? true,
+        accountEmail: patch.accountEmail !== undefined ? patch.accountEmail : existingLocal?.accountEmail,
+        accountName: patch.accountName !== undefined ? patch.accountName : existingLocal?.accountName,
+        tokenExpiresAt: patch.tokenExpiresAt !== undefined ? patch.tokenExpiresAt : existingLocal?.tokenExpiresAt,
+        lastFolderId: patch.lastFolderId !== undefined ? patch.lastFolderId : existingLocal?.lastFolderId,
+        lastFolderName: patch.lastFolderName !== undefined ? patch.lastFolderName : existingLocal?.lastFolderName,
+        cachedItems: patch.cachedItems !== undefined ? patch.cachedItems : existingLocal?.cachedItems,
+      };
+      void saveUserDriveIntegrationToCloud(uid, next);
+    },
+    []
+  );
+
   const resetCloudSession = useCallback(() => {
+    // Only clears active in-memory/sessionStorage OAuth state on signout/switch; Firestore metadata stays intact per userId!
+    const uid = currentUidRef.current;
     activeSessionRef.current += 1;
     memoryCachedDriveToken = null;
     memoryCachedDriveFiles = [];
+    memoryCachedDriveAccountEmail = null;
     if (typeof window !== 'undefined') {
       localStorage.removeItem('izi_ai_drive_token');
+      if (uid) {
+        writeSessionOAuthToken(uid, 'drive', null);
+        writeSessionOAuthToken(uid, 'photos', null);
+      }
     }
     setDriveToken(null);
     setPhotosToken(null);
     setDriveFiles([]);
     setPhotosItems([]);
+    setDriveAccountEmail(null);
+    setDriveAccountName(null);
+    setIsDriveConnected(false);
+    setDriveNeedsReauth(false);
     setCloudStatusMessage(null);
     setDriveApiDisabledUrl(null);
     setDriveFolderStack([{ id: 'root', name: 'My Drive' }]);
   }, []);
 
+  const loadFilesWithAutoFallback = useCallback(
+    async (
+      token: string,
+      opts: { searchTerm?: string; parentFolderId: string; folderName?: string }
+    ): Promise<{ files: GoogleDriveRemoteFile[]; resolvedFolderId: string; resolvedFolderName: string }> => {
+      let files = await listGoogleDriveFiles(token, {
+        searchTerm: opts.searchTerm,
+        parentFolderId: opts.parentFolderId,
+        pageSize: 100,
+      });
+      let resolvedFolderId = opts.parentFolderId;
+      let resolvedFolderName = opts.folderName || (opts.parentFolderId === 'all' ? 'Drive Yose' : 'My Drive');
+
+      // If root My Drive returns empty, automatically check All Drive (shared / synced / nested folders)
+      if (!opts.searchTerm && opts.parentFolderId === 'root' && files.length === 0) {
+        const allFiles = await listGoogleDriveFiles(token, { parentFolderId: 'all', pageSize: 100 });
+        if (allFiles.length > 0) {
+          files = allFiles;
+          resolvedFolderId = 'all';
+          resolvedFolderName = 'Drive Yose (All)';
+        }
+      }
+      return { files, resolvedFolderId, resolvedFolderName };
+    },
+    []
+  );
+
+  // Automatically hydrate persisted Google Drive metadata & folders from Firestore while keeping OAuth tokens strictly in memory/sessionStorage
+  useEffect(() => {
+    const uid = authUid || null;
+    if (!uid) {
+      resetCloudSession();
+      return;
+    }
+
+    let cancelled = false;
+    const reqSession = ++activeSessionRef.current;
+
+    const sessionDrive = readSessionOAuthToken(uid, 'drive');
+    const sessionPhotos = readSessionOAuthToken(uid, 'photos');
+    if (sessionPhotos?.token) {
+      setPhotosToken(sessionPhotos.token);
+    }
+
+    // 1. Instant local metadata cache hydrate for zero-flicker UX (never stores accessToken in localStorage)
+    const localCached = readDriveStateFromLocalCache(uid);
+    if (localCached?.connected) {
+      setIsDriveConnected(true);
+      if (localCached.accountEmail) {
+        memoryCachedDriveAccountEmail = localCached.accountEmail;
+        setDriveAccountEmail(localCached.accountEmail);
+      }
+      if (localCached.accountName) setDriveAccountName(localCached.accountName);
+      if (Array.isArray(localCached.cachedItems) && localCached.cachedItems.length > 0) {
+        memoryCachedDriveFiles = localCached.cachedItems;
+        setDriveFiles(localCached.cachedItems);
+      }
+      if (sessionDrive?.token) {
+        memoryCachedDriveToken = sessionDrive.token;
+        setDriveToken(sessionDrive.token);
+        setDriveNeedsReauth(false);
+      } else {
+        setDriveNeedsReauth(true);
+      }
+      if (localCached.lastFolderId === 'all') {
+        setDriveFolderStack([{ id: 'all', name: localCached.lastFolderName || 'Drive Yose (All)' }]);
+      }
+    } else if (sessionDrive?.token) {
+      memoryCachedDriveToken = sessionDrive.token;
+      setDriveToken(sessionDrive.token);
+      setIsDriveConnected(true);
+      setDriveNeedsReauth(false);
+    }
+
+    // 2. Authoritative Firestore metadata hydrate & quiet live refresh when session token is present
+    void (async () => {
+      const cloudState = await fetchUserDriveIntegrationFromCloud(uid);
+      if (cancelled || reqSession !== activeSessionRef.current) return;
+
+      if (typeof window !== 'undefined' && localStorage.getItem('izi_ai_drive_token')) {
+        localStorage.removeItem('izi_ai_drive_token');
+      }
+
+      if (!cloudState || !cloudState.connected) {
+        return;
+      }
+
+      setIsDriveConnected(true);
+      if (cloudState.accountEmail) {
+        memoryCachedDriveAccountEmail = cloudState.accountEmail;
+        setDriveAccountEmail(cloudState.accountEmail);
+      }
+      if (cloudState.accountName) setDriveAccountName(cloudState.accountName);
+      if (Array.isArray(cloudState.cachedItems) && cloudState.cachedItems.length > 0) {
+        memoryCachedDriveFiles = cloudState.cachedItems;
+        setDriveFiles(cloudState.cachedItems);
+      }
+      if (cloudState.lastFolderId === 'all') {
+        setDriveFolderStack([{ id: 'all', name: cloudState.lastFolderName || 'Drive Yose (All)' }]);
+      } else {
+        setDriveFolderStack([{ id: 'root', name: 'My Drive' }]);
+      }
+
+      const liveSessionToken = readSessionOAuthToken(uid, 'drive')?.token || memoryCachedDriveToken;
+      if (liveSessionToken) {
+        memoryCachedDriveToken = liveSessionToken;
+        setDriveToken(liveSessionToken);
+        try {
+          const targetId = cloudState.lastFolderId || 'root';
+          const { files, resolvedFolderId, resolvedFolderName } = await loadFilesWithAutoFallback(
+            liveSessionToken,
+            { parentFolderId: targetId, folderName: cloudState.lastFolderName }
+          );
+          if (cancelled || reqSession !== activeSessionRef.current) return;
+          memoryCachedDriveFiles = files;
+          setDriveFiles(files);
+          setDriveNeedsReauth(false);
+          if (resolvedFolderId === 'all') {
+            setDriveFolderStack([{ id: 'all', name: resolvedFolderName }]);
+          }
+          const profile = !cloudState.accountEmail
+            ? await fetchGoogleDriveAccountProfile(liveSessionToken)
+            : null;
+          if (profile?.emailAddress) {
+            memoryCachedDriveAccountEmail = profile.emailAddress;
+            setDriveAccountEmail(profile.emailAddress);
+          }
+          if (profile?.displayName) setDriveAccountName(profile.displayName);
+
+          persistDriveState({
+            connected: true,
+            accountEmail: profile?.emailAddress || cloudState.accountEmail,
+            accountName: profile?.displayName || cloudState.accountName,
+            tokenExpiresAt: readSessionOAuthToken(uid, 'drive')?.expiresAt || Date.now() + 55 * 60 * 1000,
+            lastFolderId: resolvedFolderId,
+            lastFolderName: resolvedFolderName,
+            cachedItems: files,
+          });
+        } catch (err: any) {
+          if (cancelled || reqSession !== activeSessionRef.current) return;
+          if (err?.message === 'DRIVE_TOKEN_EXPIRED' || err?.message === 'DRIVE_SCOPE_INSUFFICIENT') {
+            memoryCachedDriveToken = null;
+            writeSessionOAuthToken(uid, 'drive', null);
+            setDriveToken(null);
+            setDriveNeedsReauth(true);
+            setCloudStatusMessage(
+              `Konti ya Google Drive${cloudState.accountEmail ? ` (${cloudState.accountEmail})` : ''} irahujwe. Kanda "Reconnect Drive" wongere ufungure session nshya ya Google.`
+            );
+          }
+        }
+      } else {
+        setDriveNeedsReauth(true);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authUid, loadFilesWithAutoFallback, persistDriveState, resetCloudSession]);
+
   const connectGoogleDrive = useCallback(
-    async (targetFolderId?: string) => {
+    async (targetFolderId?: string, opts?: { forceAccountSelect?: boolean; forcePopup?: boolean }) => {
       const reqSession = activeSessionRef.current;
+      const uid = currentUidRef.current;
       setIsConnectingDrive(true);
       setCloudStatusMessage(null);
       setDriveApiDisabledUrl(null);
       try {
-        const token = driveToken || memoryCachedDriveToken || (await requestGoogleCloudAccessToken(GOOGLE_DRIVE_SCOPE));
+        const mustReauth = Boolean(opts?.forcePopup || opts?.forceAccountSelect || driveNeedsReauth || !driveToken);
+        const token = !mustReauth && driveToken
+          ? driveToken
+          : await requestGoogleCloudAccessToken(GOOGLE_DRIVE_SCOPE, {
+              loginHintEmail: driveAccountEmail || undefined,
+              forceAccountSelect: opts?.forceAccountSelect,
+            });
         if (reqSession !== activeSessionRef.current) return;
+
+        const expiresAt = Date.now() + 55 * 60 * 1000;
         memoryCachedDriveToken = token;
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('izi_ai_drive_token', token);
-        }
+        if (uid) writeSessionOAuthToken(uid, 'drive', token, expiresAt);
         setDriveToken(token);
-        const folderId = targetFolderId || driveFolderStack[driveFolderStack.length - 1]?.id || 'root';
-        const files = await listGoogleDriveFiles(token, { parentFolderId: folderId });
+        setIsDriveConnected(true);
+        setDriveNeedsReauth(false);
+
+        const profile = await fetchGoogleDriveAccountProfile(token);
         if (reqSession !== activeSessionRef.current) return;
+        const resolvedEmail = profile?.emailAddress || driveAccountEmail || auth.currentUser?.email || undefined;
+        const resolvedName = profile?.displayName || driveAccountName || undefined;
+        if (resolvedEmail) {
+          memoryCachedDriveAccountEmail = resolvedEmail;
+          setDriveAccountEmail(resolvedEmail);
+        }
+        if (resolvedName) setDriveAccountName(resolvedName);
+
+        const requestedFolderId = targetFolderId || driveFolderStack[driveFolderStack.length - 1]?.id || 'root';
+        const { files, resolvedFolderId, resolvedFolderName } = await loadFilesWithAutoFallback(token, {
+          parentFolderId: requestedFolderId,
+        });
+        if (reqSession !== activeSessionRef.current) return;
+
         memoryCachedDriveFiles = files;
         setDriveFiles(files);
         setDriveApiDisabledUrl(null);
+        if (resolvedFolderId === 'all') {
+          setDriveFolderStack([{ id: 'all', name: resolvedFolderName }]);
+        } else if (resolvedFolderId === 'root') {
+          setDriveFolderStack([{ id: 'root', name: 'My Drive' }]);
+        }
+
+        persistDriveState({
+          connected: true,
+          accountEmail: resolvedEmail,
+          accountName: resolvedName,
+          tokenExpiresAt: expiresAt,
+          lastFolderId: resolvedFolderId,
+          lastFolderName: resolvedFolderName,
+          cachedItems: files,
+        });
+
         if (files.length === 0) {
-          setCloudStatusMessage('Google Drive ihujwe, ariko nta dosiye cyangwa folder bibonetse muri aka gace.');
+          setCloudStatusMessage('Google Drive ihujwe, ariko nta dosiye cyangwa folder bibonetse muri iyi konti.');
         }
       } catch (err: any) {
         if (reqSession !== activeSessionRef.current) return;
         const msg = err?.message || String(err || '');
-        if (msg.startsWith('DRIVE_API_DISABLED:')) {
+        if (msg === 'DRIVE_TOKEN_EXPIRED' || msg === 'DRIVE_SCOPE_INSUFFICIENT') {
+          memoryCachedDriveToken = null;
+          if (uid) writeSessionOAuthToken(uid, 'drive', null);
+          setDriveToken(null);
+          setDriveNeedsReauth(true);
+          setCloudStatusMessage(
+            'Uruhushya rwa Google Drive rwacyuye igihe cyangwa ntirwemejwe. Kanda "Authorize / Reconnect Drive" wongere wemeze.'
+          );
+        } else if (msg.startsWith('DRIVE_API_DISABLED:')) {
           const url = msg.replace('DRIVE_API_DISABLED:', '').trim();
           setDriveApiDisabledUrl(url);
           setCloudStatusMessage(
             'Google Drive API ntabwo irafungurwa muri Google Cloud ya project yawe (879633979254). Kanda kuri buto yo hasi uyifungure (Enable) mu masegonda abiri gusa.'
           );
         } else {
-          setDriveToken(null);
+          if (!isDriveConnected) setDriveToken(null);
           setCloudStatusMessage(
             err instanceof Error ? err.message : 'Ntibishobotse guhuza Google Drive muri aka kanya.'
           );
@@ -1175,26 +2782,75 @@ export function useGoogleCloudLibraryIntegration() {
         setIsConnectingDrive(false);
       }
     },
-    [driveToken, driveFolderStack]
+    [driveToken, driveNeedsReauth, driveAccountEmail, driveAccountName, driveFolderStack, isDriveConnected, loadFilesWithAutoFallback, persistDriveState]
   );
+
+  const disconnectGoogleDrive = useCallback(async () => {
+    const uid = currentUidRef.current;
+    memoryCachedDriveToken = null;
+    memoryCachedDriveFiles = [];
+    memoryCachedDriveAccountEmail = null;
+    if (typeof window !== 'undefined' && uid) {
+      localStorage.removeItem(getDriveLocalCacheKey(uid));
+      writeSessionOAuthToken(uid, 'drive', null);
+    }
+    setDriveToken(null);
+    setDriveFiles([]);
+    setDriveAccountEmail(null);
+    setDriveAccountName(null);
+    setIsDriveConnected(false);
+    setDriveNeedsReauth(false);
+    setCloudStatusMessage(null);
+    setDriveApiDisabledUrl(null);
+    setDriveFolderStack([{ id: 'root', name: 'My Drive' }]);
+    if (uid) {
+      await saveUserDriveIntegrationToCloud(uid, {
+        connected: false,
+        accountEmail: '',
+        accountName: '',
+        tokenExpiresAt: 0,
+        lastFolderId: 'root',
+        lastFolderName: 'My Drive',
+        cachedItems: [],
+      });
+    }
+  }, []);
 
   const openDriveFolder = useCallback(
     async (folder: GoogleDriveRemoteFile | { id: string; name: string }) => {
-      if (!driveToken) return;
+      if (!driveToken) {
+        await connectGoogleDrive(folder.id, { forcePopup: true });
+        return;
+      }
       setIsConnectingDrive(true);
       setCloudStatusMessage(null);
       setDriveApiDisabledUrl(null);
       try {
-        const nextStack = [...driveFolderStack, { id: folder.id, name: folder.name }];
-        const files = await listGoogleDriveFiles(driveToken, { parentFolderId: folder.id });
+        const nextStack =
+          folder.id === 'root' || folder.id === 'all'
+            ? [{ id: folder.id, name: folder.name }]
+            : [...driveFolderStack, { id: folder.id, name: folder.name }];
+        const files = await listGoogleDriveFiles(driveToken, { parentFolderId: folder.id, pageSize: 100 });
         setDriveFolderStack(nextStack);
         setDriveFiles(files);
+        memoryCachedDriveFiles = files;
+        persistDriveState({
+          lastFolderId: folder.id,
+          lastFolderName: folder.name,
+          ...(folder.id === 'root' || folder.id === 'all' ? { cachedItems: files } : {}),
+        });
         if (files.length === 0) {
           setCloudStatusMessage(`Folder "${folder.name}" iracyari ubusa.`);
         }
       } catch (err: any) {
         const msg = err?.message || String(err || '');
-        if (msg.startsWith('DRIVE_API_DISABLED:')) {
+        if (msg === 'DRIVE_TOKEN_EXPIRED' || msg === 'DRIVE_SCOPE_INSUFFICIENT') {
+          memoryCachedDriveToken = null;
+          if (currentUidRef.current) writeSessionOAuthToken(currentUidRef.current, 'drive', null);
+          setDriveToken(null);
+          setDriveNeedsReauth(true);
+          setCloudStatusMessage('Session ya Google Drive yarangiye. Kanda "Reconnect Drive" wongere ufungure.');
+        } else if (msg.startsWith('DRIVE_API_DISABLED:')) {
           setDriveApiDisabledUrl(msg.replace('DRIVE_API_DISABLED:', '').trim());
         } else {
           setCloudStatusMessage(msg || 'Kwinjira muri folder byanze.');
@@ -1203,24 +2859,39 @@ export function useGoogleCloudLibraryIntegration() {
         setIsConnectingDrive(false);
       }
     },
-    [driveToken, driveFolderStack]
+    [driveToken, driveFolderStack, connectGoogleDrive, persistDriveState]
   );
 
   const navigateDriveFolder = useCallback(
     async (index: number) => {
-      if (!driveToken || index < 0 || index >= driveFolderStack.length) return;
+      if (index < 0 || index >= driveFolderStack.length) return;
       const target = driveFolderStack[index];
+      if (!driveToken) {
+        await connectGoogleDrive(target.id, { forcePopup: true });
+        return;
+      }
       const nextStack = driveFolderStack.slice(0, index + 1);
       setIsConnectingDrive(true);
       setCloudStatusMessage(null);
       setDriveApiDisabledUrl(null);
       try {
-        const files = await listGoogleDriveFiles(driveToken, { parentFolderId: target.id });
+        const files = await listGoogleDriveFiles(driveToken, { parentFolderId: target.id, pageSize: 100 });
         setDriveFolderStack(nextStack);
         setDriveFiles(files);
+        memoryCachedDriveFiles = files;
+        persistDriveState({
+          lastFolderId: target.id,
+          lastFolderName: target.name,
+        });
       } catch (err: any) {
         const msg = err?.message || String(err || '');
-        if (msg.startsWith('DRIVE_API_DISABLED:')) {
+        if (msg === 'DRIVE_TOKEN_EXPIRED' || msg === 'DRIVE_SCOPE_INSUFFICIENT') {
+          memoryCachedDriveToken = null;
+          if (currentUidRef.current) writeSessionOAuthToken(currentUidRef.current, 'drive', null);
+          setDriveToken(null);
+          setDriveNeedsReauth(true);
+          setCloudStatusMessage('Session ya Google Drive yarangiye. Kanda "Reconnect Drive" wongere ufungure.');
+        } else if (msg.startsWith('DRIVE_API_DISABLED:')) {
           setDriveApiDisabledUrl(msg.replace('DRIVE_API_DISABLED:', '').trim());
         } else {
           setCloudStatusMessage(msg || 'Guhindura folder byanze.');
@@ -1229,25 +2900,90 @@ export function useGoogleCloudLibraryIntegration() {
         setIsConnectingDrive(false);
       }
     },
-    [driveToken, driveFolderStack]
+    [driveToken, driveFolderStack, connectGoogleDrive, persistDriveState]
+  );
+
+  const switchDriveScopeMode = useCallback(
+    async (mode: 'root' | 'all' | 'shared') => {
+      const label = mode === 'all' ? 'Drive Yose (All)' : mode === 'shared' ? 'Shared with me' : 'My Drive';
+      if (!driveToken) {
+        setDriveFolderStack([{ id: mode, name: label }]);
+        await connectGoogleDrive(mode, { forcePopup: true });
+        return;
+      }
+      setIsConnectingDrive(true);
+      setCloudStatusMessage(null);
+      setDriveApiDisabledUrl(null);
+      try {
+        const files = await listGoogleDriveFiles(driveToken, { parentFolderId: mode, pageSize: 100 });
+        setDriveFolderStack([{ id: mode, name: label }]);
+        setDriveFiles(files);
+        memoryCachedDriveFiles = files;
+        persistDriveState({
+          lastFolderId: mode,
+          lastFolderName: label,
+          cachedItems: files,
+        });
+        if (files.length === 0) {
+          setCloudStatusMessage(`Nta kintu kibonetse muri "${label}". Gerageza kanda "Drive Yose (All)".`);
+        }
+      } catch (err: any) {
+        const msg = err?.message || String(err || '');
+        if (msg === 'DRIVE_TOKEN_EXPIRED' || msg === 'DRIVE_SCOPE_INSUFFICIENT') {
+          memoryCachedDriveToken = null;
+          if (currentUidRef.current) writeSessionOAuthToken(currentUidRef.current, 'drive', null);
+          setDriveToken(null);
+          setDriveNeedsReauth(true);
+          setCloudStatusMessage('Session ya Google Drive yarangiye. Kanda "Reconnect Drive" wongere ufungure.');
+        } else {
+          setCloudStatusMessage(msg || 'Byanze guhindura igice cya Drive.');
+        }
+      } finally {
+        setIsConnectingDrive(false);
+      }
+    },
+    [driveToken, connectGoogleDrive, persistDriveState]
   );
 
   const refreshGoogleDrive = useCallback(
     async (queryText = '', folderIdOverride?: string) => {
-      if (!driveToken) return;
+      if (!driveToken) {
+        await connectGoogleDrive(folderIdOverride, { forcePopup: true });
+        return;
+      }
       setIsConnectingDrive(true);
       setCloudStatusMessage(null);
       setDriveApiDisabledUrl(null);
       try {
         const folderId = folderIdOverride ?? (driveFolderStack[driveFolderStack.length - 1]?.id || 'root');
-        const files = await listGoogleDriveFiles(
-          driveToken,
-          queryText.trim() ? { searchTerm: queryText.trim() } : { parentFolderId: folderId }
-        );
-        setDriveFiles(files);
+        if (queryText.trim()) {
+          const files = await listGoogleDriveFiles(driveToken, { searchTerm: queryText.trim(), pageSize: 100 });
+          setDriveFiles(files);
+          memoryCachedDriveFiles = files;
+        } else {
+          const { files, resolvedFolderId, resolvedFolderName } = await loadFilesWithAutoFallback(driveToken, {
+            parentFolderId: folderId,
+          });
+          setDriveFiles(files);
+          memoryCachedDriveFiles = files;
+          if (resolvedFolderId !== folderId) {
+            setDriveFolderStack([{ id: resolvedFolderId, name: resolvedFolderName }]);
+          }
+          persistDriveState({
+            lastFolderId: resolvedFolderId,
+            lastFolderName: resolvedFolderName,
+            cachedItems: files,
+          });
+        }
       } catch (err: any) {
         const msg = err?.message || String(err || '');
-        if (msg.startsWith('DRIVE_API_DISABLED:')) {
+        if (msg === 'DRIVE_TOKEN_EXPIRED' || msg === 'DRIVE_SCOPE_INSUFFICIENT') {
+          memoryCachedDriveToken = null;
+          if (currentUidRef.current) writeSessionOAuthToken(currentUidRef.current, 'drive', null);
+          setDriveToken(null);
+          setDriveNeedsReauth(true);
+          setCloudStatusMessage('Session ya Google Drive yarangiye. Kanda "Reconnect Drive" wongere wemeze.');
+        } else if (msg.startsWith('DRIVE_API_DISABLED:')) {
           setDriveApiDisabledUrl(msg.replace('DRIVE_API_DISABLED:', '').trim());
         } else {
           setCloudStatusMessage(msg || 'Drive refresh failed.');
@@ -1256,16 +2992,18 @@ export function useGoogleCloudLibraryIntegration() {
         setIsConnectingDrive(false);
       }
     },
-    [driveToken, driveFolderStack]
+    [driveToken, driveFolderStack, connectGoogleDrive, loadFilesWithAutoFallback, persistDriveState]
   );
 
   const connectGooglePhotos = useCallback(async () => {
     const reqSession = activeSessionRef.current;
+    const uid = currentUidRef.current;
     setIsConnectingPhotos(true);
     setCloudStatusMessage(null);
     try {
       const token = photosToken || (await requestGoogleCloudAccessToken(GOOGLE_PHOTOS_SCOPE));
       if (reqSession !== activeSessionRef.current) return;
+      if (uid) writeSessionOAuthToken(uid, 'photos', token, Date.now() + 55 * 60 * 1000);
       setPhotosToken(token);
       const items = await listGooglePhotosMediaItems(token);
       if (reqSession !== activeSessionRef.current) return;
@@ -1275,6 +3013,7 @@ export function useGoogleCloudLibraryIntegration() {
       }
     } catch (err) {
       if (reqSession !== activeSessionRef.current) return;
+      if (uid) writeSessionOAuthToken(uid, 'photos', null);
       setPhotosToken(null);
       setCloudStatusMessage(
         err instanceof Error
@@ -1291,6 +3030,10 @@ export function useGoogleCloudLibraryIntegration() {
     photosToken,
     driveFiles,
     photosItems,
+    driveAccountEmail,
+    driveAccountName,
+    isDriveConnected,
+    driveNeedsReauth,
     isConnectingDrive,
     isConnectingPhotos,
     cloudStatusMessage,
@@ -1301,7 +3044,9 @@ export function useGoogleCloudLibraryIntegration() {
     currentDriveFolder,
     openDriveFolder,
     navigateDriveFolder,
+    switchDriveScopeMode,
     connectGoogleDrive,
+    disconnectGoogleDrive,
     refreshGoogleDrive,
     connectGooglePhotos,
     resetCloudSession,

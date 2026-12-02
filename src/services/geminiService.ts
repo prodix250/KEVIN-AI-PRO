@@ -1,6 +1,6 @@
-import kevin2Url from '../assets/kevin_2.jpg';
-import popSoundUrl from '../assets/pop_sound.wav';
-import newsWhistleUrl from '../assets/kevin_news_whistle.mp3';
+const kevin2Url = '/src/assets/kevin_2.jpg';
+const popSoundUrl = '/src/assets/pop_sound.wav';
+const newsWhistleUrl = '/src/assets/kevin_news_whistle.mp3';
 import { auth } from './firebaseClient';
 import {
   buildShortTermConversationWindow,

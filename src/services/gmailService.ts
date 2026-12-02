@@ -52,7 +52,10 @@ type InternalResolverBase = {
   };
 };
 
-const BaseBrowserResolver = browserPopupRedirectResolver as unknown as InternalResolverBase;
+const BaseBrowserResolver: InternalResolverBase =
+  typeof browserPopupRedirectResolver === 'function'
+    ? (browserPopupRedirectResolver as unknown as InternalResolverBase)
+    : (class DummyBrowserResolver {} as unknown as InternalResolverBase);
 
 /**
  * Guards against two known @firebase/auth popup bugs in cross-origin iframes & Chrome COOP:
@@ -63,6 +66,7 @@ const BaseBrowserResolver = browserPopupRedirectResolver as unknown as InternalR
  */
 export class SafePopupRedirectResolver extends BaseBrowserResolver {
   async _initialize(authInstance: any) {
+    if (typeof (super._initialize as any) !== 'function') return null;
     const manager = await super._initialize(authInstance);
     if (manager && !manager.__iziPatched) {
       manager.__iziPatched = true;
@@ -273,22 +277,25 @@ const launchNativeGoogleOAuth = (
   clientId: string,
   redirectPrefix: string,
   responseType: string,
-  loginHint?: string
+  scopes: string[],
+  loginHint?: string,
+  forceAccountSelect?: boolean
 ): Promise<{ accessToken: string; idToken?: string }> => {
   const expectedState = generateOAuthNonce();
+  const normalizedScopes = Array.from(new Set(['openid', 'email', 'profile', ...scopes]));
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectPrefix,
     response_type: responseType,
-    scope: ['openid', 'email', 'profile', ...GMAIL_SCOPES].join(' '),
-    prompt: loginHint ? 'select_account' : 'consent select_account',
+    scope: normalizedScopes.join(' '),
+    prompt: forceAccountSelect ? 'select_account consent' : (loginHint ? 'consent select_account' : 'consent select_account'),
     include_granted_scopes: 'true',
     state: expectedState,
   });
   if (responseType.includes('id_token')) {
     params.set('nonce', generateOAuthNonce());
   }
-  if (loginHint && loginHint.trim()) {
+  if (loginHint && loginHint.trim() && !forceAccountSelect) {
     params.set('login_hint', loginHint.trim());
   }
   const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
@@ -344,6 +351,58 @@ const launchNativeGoogleOAuth = (
   });
 };
 
+export const requestNativeGoogleOAuthToken = async (
+  scopes: string[],
+  options?: { loginHint?: string; forceAccountSelect?: boolean }
+): Promise<{ accessToken: string; idToken?: string }> => {
+  const bridge = typeof window !== 'undefined' ? (window as any).KevinAgentBridge : null;
+  if (!isCapacitorApkRuntime() || typeof bridge?.startGmailAuth !== 'function') {
+    throw new Error('Native APK OAuth bridge is unavailable.');
+  }
+  const clientId = String(firebaseConfig.oAuthClientId || '').trim();
+  const authDomain = String(firebaseConfig.authDomain || '').trim();
+  if (!clientId || !authDomain) {
+    throw new Error('Missing Firebase OAuth configuration.');
+  }
+  const redirectPrefix = `https://${authDomain}/__/auth/handler`;
+  const wantsIdToken = !auth.currentUser;
+  if (wantsIdToken) {
+    try {
+      return await launchNativeGoogleOAuth(
+        bridge,
+        clientId,
+        redirectPrefix,
+        'id_token token',
+        scopes,
+        options?.loginHint,
+        options?.forceAccountSelect
+      );
+    } catch (err: any) {
+      if (err?.oauthError === 'unsupported_response_type') {
+        return await launchNativeGoogleOAuth(
+          bridge,
+          clientId,
+          redirectPrefix,
+          'token',
+          scopes,
+          options?.loginHint,
+          options?.forceAccountSelect
+        );
+      }
+      throw err;
+    }
+  }
+  return await launchNativeGoogleOAuth(
+    bridge,
+    clientId,
+    redirectPrefix,
+    'token',
+    scopes,
+    options?.loginHint,
+    options?.forceAccountSelect
+  );
+};
+
 const signInWithGoogleForGmailNativeApk = async (
   bridge: any,
   loginHint?: string
@@ -361,10 +420,10 @@ const signInWithGoogleForGmailNativeApk = async (
   const redirectPrefix = `https://${authDomain}/__/auth/handler`;
   let authDetail: { accessToken: string; idToken?: string };
   try {
-    authDetail = await launchNativeGoogleOAuth(bridge, clientId, redirectPrefix, 'id_token token', loginHint);
+    authDetail = await launchNativeGoogleOAuth(bridge, clientId, redirectPrefix, 'id_token token', GMAIL_SCOPES, loginHint);
   } catch (err: any) {
     if (err?.oauthError === 'unsupported_response_type') {
-      authDetail = await launchNativeGoogleOAuth(bridge, clientId, redirectPrefix, 'token', loginHint);
+      authDetail = await launchNativeGoogleOAuth(bridge, clientId, redirectPrefix, 'token', GMAIL_SCOPES, loginHint);
     } else {
       throw err;
     }

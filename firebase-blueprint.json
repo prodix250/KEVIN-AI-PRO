@@ -628,6 +628,51 @@
           "description": "Optional external Google Drive/Photos file identifier for deduplication.",
           "maxLength": 256
         },
+        "subject": {
+          "type": "string",
+          "description": "Normalized academic or technical subject label (e.g. SQL Database, GIS, C#, English).",
+          "maxLength": 100
+        },
+        "topics": {
+          "type": "array",
+          "description": "Extracted topic tags associated with this library document (max 25)."
+        },
+        "indexingStatus": {
+          "type": "string",
+          "description": "Indexing pipeline status for scalable chunk retrieval.",
+          "enum": ["unindexed", "pending", "processing", "indexed", "failed"],
+          "maxLength": 20
+        },
+        "chunkCount": {
+          "type": "number",
+          "description": "Total number of indexed chunks stored in libraryChunks for this item.",
+          "minimum": 0
+        },
+        "storagePath": {
+          "type": "string",
+          "description": "Firebase Storage object path for the original uploaded/imported file.",
+          "maxLength": 500
+        },
+        "summary": {
+          "type": "string",
+          "description": "Concise document summary for fast Library cards and retrieval filtering.",
+          "maxLength": 2000
+        },
+        "processingStartedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when indexing/processing started for this item."
+        },
+        "indexedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when indexing completed for this item."
+        },
+        "lastProcessingError": {
+          "type": "string",
+          "description": "Optional last non-sensitive processing error summary.",
+          "maxLength": 400
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -640,6 +685,185 @@
         }
       },
       "required": ["itemId", "userId", "title", "fileName", "kind", "mimeType", "sizeLabel", "folderName", "source", "createdAt", "updatedAt"]
+    },
+    "UserLibraryChunk": {
+      "title": "UserLibraryChunk",
+      "description": "Per-user indexed document chunk/section stored under /users/{userId}/libraryChunks/{chunkId} for hybrid keyword and semantic Library retrieval.",
+      "type": "object",
+      "properties": {
+        "chunkId": {
+          "type": "string",
+          "description": "Unique chunk document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemId": {
+          "type": "string",
+          "description": "Parent library item ID inside /users/{userId}/library.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the chunk owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "number",
+          "description": "Zero-based sequential chunk index within the parent item.",
+          "minimum": 0
+        },
+        "subject": {
+          "type": "string",
+          "description": "Subject category inherited/classified from the parent item.",
+          "maxLength": 100
+        },
+        "title": {
+          "type": "string",
+          "description": "Parent item display title.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Original source file name.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "pageOrSection": {
+          "type": "string",
+          "description": "Page number, slide number, sheet name, or code section reference.",
+          "maxLength": 160
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "Source file MIME type.",
+          "maxLength": 128
+        },
+        "content": {
+          "type": "string",
+          "description": "Extracted chunk text content used for grounded retrieval.",
+          "minLength": 1,
+          "maxLength": 12000
+        },
+        "keywords": {
+          "type": "array",
+          "description": "Normalized keyword tokens for lexical matching (max 40)."
+        },
+        "topics": {
+          "type": "array",
+          "description": "Optional topic tags for this chunk (max 25)."
+        },
+        "tokenCount": {
+          "type": "number",
+          "description": "Estimated token count of the chunk text.",
+          "minimum": 0
+        },
+        "embedding": {
+          "type": "array",
+          "description": "Optional dense vector embedding for semantic similarity retrieval."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the chunk was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the chunk was last updated."
+        }
+      },
+      "required": [
+        "chunkId",
+        "itemId",
+        "userId",
+        "chunkIndex",
+        "subject",
+        "title",
+        "fileName",
+        "pageOrSection",
+        "mimeType",
+        "content",
+        "keywords",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserCloudIntegration": {
+      "title": "UserCloudIntegration",
+      "description": "Per-user persisted Google Drive / Photos connection metadata and cached folder/file index stored strictly under the owning user's subcollection (no private OAuth access tokens persisted in Firestore).",
+      "type": "object",
+      "properties": {
+        "integrationId": {
+          "type": "string",
+          "description": "Integration identifier ('googleDrive' or 'googlePhotos').",
+          "enum": ["googleDrive", "googlePhotos"],
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "provider": {
+          "type": "string",
+          "description": "Cloud provider identifier.",
+          "enum": ["google_drive", "google_photos"],
+          "maxLength": 32
+        },
+        "connected": {
+          "type": "boolean",
+          "description": "Whether the user has connected this cloud provider to their account."
+        },
+        "accountEmail": {
+          "type": "string",
+          "description": "Connected Google account email address.",
+          "maxLength": 160
+        },
+        "accountName": {
+          "type": "string",
+          "description": "Connected Google account display name.",
+          "maxLength": 120
+        },
+        "tokenExpiresAt": {
+          "type": "number",
+          "description": "Epoch millisecond timestamp hint for active browser session expiry metadata."
+        },
+        "lastFolderId": {
+          "type": "string",
+          "description": "Last viewed Drive folder ID ('root', 'all', or Drive folder ID).",
+          "maxLength": 256
+        },
+        "lastFolderName": {
+          "type": "string",
+          "description": "Last viewed Drive folder label.",
+          "maxLength": 160
+        },
+        "cachedItems": {
+          "type": "array",
+          "description": "Bounded snapshot of up to 100 Drive folders and files cached for instant per-account restore."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the integration record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the integration record was last updated."
+        }
+      },
+      "required": ["integrationId", "userId", "provider", "connected", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -662,6 +886,14 @@
     "/users/{userId}/library/{itemId}": {
       "schema": { "$ref": "#/entities/UserLibraryItem" },
       "description": "Per-user Library subcollection storing saved images, documents, PDFs, cloud items, and folders strictly accessible by the owning user."
+    },
+    "/users/{userId}/libraryChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/UserLibraryChunk" },
+      "description": "Per-user indexed document chunks subcollection prepared for scalable hybrid keyword and semantic Library retrieval."
+    },
+    "/users/{userId}/integrations/{integrationId}": {
+      "schema": { "$ref": "#/entities/UserCloudIntegration" },
+      "description": "Per-user persisted Google Drive / Google Photos integration connection state and cached folder/file index."
     },
     "/userSettings/{userId}": {
       "schema": { "$ref": "#/entities/UserSettings" },

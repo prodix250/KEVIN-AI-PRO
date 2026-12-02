@@ -31,6 +31,7 @@
     "firebase": "^13.4.0",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.8",
+    "jszip": "^3.10.2",
     "katex": "^0.18.4",
     "lucide-react": "^0.546.0",
     "mammoth": "^1.12.1",
@@ -42,7 +43,9 @@
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
-    "ws": "^8.22.2"
+    "unpdf": "^2.2.3",
+    "ws": "^8.22.2",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@capacitor/assets": "^4.0.0",

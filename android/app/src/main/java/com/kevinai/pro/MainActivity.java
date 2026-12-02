@@ -2,15 +2,22 @@ package com.kevinai.pro;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
@@ -20,6 +27,9 @@ import com.getcapacitor.WebViewListener;
 
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public class MainActivity extends BridgeActivity {
 
     private static final int AUDIO_PERMISSION_REQUEST_CODE = 1001;
@@ -28,6 +38,8 @@ public class MainActivity extends BridgeActivity {
     public static final int GMAIL_AUTH_REQUEST_CODE = 1005;
     private boolean waitingForNotificationPermission;
     private KevinAgentBridge agentBridge;
+    private ValueCallback<Uri[]> pendingWebFileCallback;
+    private ActivityResultLauncher<Intent> webFileChooserLauncher;
 
     private final android.content.BroadcastReceiver screenCaptureReceiver =
             new android.content.BroadcastReceiver() {
@@ -60,6 +72,38 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        webFileChooserLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    ValueCallback<Uri[]> callback = pendingWebFileCallback;
+                    pendingWebFileCallback = null;
+                    if (callback == null) return;
+                    Uri[] uris = null;
+                    try {
+                        if (result != null && result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
+                            Intent data = result.getData();
+                            ClipData clipData = data.getClipData();
+                            if (clipData != null && clipData.getItemCount() > 0) {
+                                int count = clipData.getItemCount();
+                                List<Uri> list = new ArrayList<>();
+                                for (int i = 0; i < count; i++) {
+                                    Uri u = clipData.getItemAt(i).getUri();
+                                    if (u != null) list.add(u);
+                                }
+                                if (!list.isEmpty()) {
+                                    uris = list.toArray(new Uri[0]);
+                                }
+                            } else if (data.getData() != null) {
+                                uris = new Uri[] { data.getData() };
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        uris = null;
+                    }
+                    callback.onReceiveValue(uris);
+                }
+        );
+
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(
@@ -77,6 +121,88 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onPermissionRequest(PermissionRequest request) {
                 request.grant(request.getResources());
+            }
+
+            @Override
+            public boolean onShowFileChooser(
+                    WebView webView,
+                    ValueCallback<Uri[]> filePathCallback,
+                    FileChooserParams fileChooserParams
+            ) {
+                if (fileChooserParams != null && fileChooserParams.isCaptureEnabled()) {
+                    return super.onShowFileChooser(webView, filePathCallback, fileChooserParams);
+                }
+                if (pendingWebFileCallback != null) {
+                    try {
+                        pendingWebFileCallback.onReceiveValue(null);
+                    } catch (Throwable ignored) {}
+                    pendingWebFileCallback = null;
+                }
+                pendingWebFileCallback = filePathCallback;
+
+                try {
+                    String[] acceptTypes = fileChooserParams != null ? fileChooserParams.getAcceptTypes() : null;
+                    boolean allowMultiple = fileChooserParams != null
+                            && fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+
+                    List<String> resolvedMimes = new ArrayList<>();
+                    MimeTypeMap mtm = MimeTypeMap.getSingleton();
+                    if (acceptTypes != null) {
+                        for (String raw : acceptTypes) {
+                            if (raw == null) continue;
+                            String trimmed = raw.trim().toLowerCase();
+                            if (trimmed.isEmpty()) continue;
+                            if (trimmed.startsWith(".")) {
+                                String ext = trimmed.substring(1);
+                                if ("pdf".equals(ext)) {
+                                    addUniqueMime(resolvedMimes, "application/pdf");
+                                } else if ("doc".equals(ext)) {
+                                    addUniqueMime(resolvedMimes, "application/msword");
+                                } else if ("docx".equals(ext)) {
+                                    addUniqueMime(resolvedMimes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+                                } else if ("md".equals(ext) || "txt".equals(ext) || "csv".equals(ext) || "json".equals(ext) || "js".equals(ext) || "ts".equals(ext) || "py".equals(ext) || "html".equals(ext) || "css".equals(ext)) {
+                                    addUniqueMime(resolvedMimes, "text/*");
+                                    addUniqueMime(resolvedMimes, "application/json");
+                                } else {
+                                    String mapped = mtm.getMimeTypeFromExtension(ext);
+                                    if (mapped != null && !mapped.isEmpty()) {
+                                        addUniqueMime(resolvedMimes, mapped);
+                                    }
+                                }
+                            } else if (trimmed.contains("/")) {
+                                addUniqueMime(resolvedMimes, trimmed);
+                            }
+                        }
+                    }
+
+                    Intent pickerIntent = new Intent(Intent.ACTION_GET_CONTENT);
+                    pickerIntent.addCategory(Intent.CATEGORY_OPENABLE);
+                    pickerIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    if (allowMultiple) {
+                        pickerIntent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    }
+
+                    if (resolvedMimes.size() == 1) {
+                        pickerIntent.setType(resolvedMimes.get(0));
+                    } else {
+                        pickerIntent.setType("*/*");
+                        if (!resolvedMimes.isEmpty()) {
+                            pickerIntent.putExtra(Intent.EXTRA_MIME_TYPES, resolvedMimes.toArray(new String[0]));
+                        }
+                    }
+
+                    Intent chooser = Intent.createChooser(pickerIntent, "Hitamo dosiye cyangwa ifoto");
+                    webFileChooserLauncher.launch(chooser);
+                    return true;
+                } catch (Throwable err) {
+                    if (pendingWebFileCallback != null) {
+                        try {
+                            pendingWebFileCallback.onReceiveValue(null);
+                        } catch (Throwable ignored) {}
+                        pendingWebFileCallback = null;
+                    }
+                    return super.onShowFileChooser(webView, filePathCallback, fileChooserParams);
+                }
             }
         });
         getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
@@ -361,6 +487,14 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void stop() {
             runOnUiThread(MainActivity.this::stopScreenCapture);
+        }
+    }
+
+    private static void addUniqueMime(List<String> list, String mime) {
+        if (list == null || mime == null) return;
+        String trimmed = mime.trim();
+        if (!trimmed.isEmpty() && !list.contains(trimmed)) {
+            list.add(trimmed);
         }
     }
 }

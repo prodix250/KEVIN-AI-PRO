@@ -111,7 +111,15 @@ public class GmailAuthActivity extends AppCompatActivity {
         header.setPadding(padH, padV, padH, padV);
 
         TextView titleView = new TextView(this);
-        titleView.setText("Injira na Google (Gmail)");
+        String headerTitle = "Injira na Google";
+        if (authUrl.contains("drive")) {
+            headerTitle = "Injira muri Google Drive";
+        } else if (authUrl.contains("photoslibrary")) {
+            headerTitle = "Injira muri Google Photos";
+        } else if (authUrl.contains("gmail")) {
+            headerTitle = "Injira na Google (Gmail)";
+        }
+        titleView.setText(headerTitle);
         titleView.setTextColor(Color.WHITE);
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         titleView.setSingleLine(true);

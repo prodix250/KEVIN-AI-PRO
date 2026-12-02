@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect, useRef } from 'react';
-import { Send, Mic, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain, Zap, FolderOpen } from 'lucide-react';
+import { Send, Mic, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain, Zap, FolderOpen, AudioLines } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { App as CapApp } from '@capacitor/app';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
@@ -15,7 +15,9 @@ import AssistantOverlay from './components/AssistantOverlay';
 import EmailReplyModal from './components/EmailReplyModal';
 import WhatsAppReplyModal from './components/WhatsAppReplyModal';
 import LiveScoreModal from './components/LiveScoreModal';
+import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import LibraryModal from './components/LibraryModal';
+import LiveVoiceModal, { type LiveTranscriptTurn } from './components/LiveVoiceModal';
 import { signInWithGoogleForGmail } from './services/gmailService';
 import {
   backfillLibraryFromChatSessions,
@@ -23,7 +25,8 @@ import {
   createLibraryFolderInCloud,
   deleteLibraryItemInCloud,
   extractLibraryFileContentViaApi,
-  fetchUserLibraryFromCloud,
+  fetchLibraryItemFullContent,
+  fetchUserLibraryMetadataPage,
   resetLibraryServiceCache,
   subscribeToUserLibraryInCloud,
   updateLibraryItemFolderInCloud,
@@ -31,6 +34,7 @@ import {
   useGoogleCloudLibraryIntegration,
   getCachedGoogleDriveToken,
   fetchGoogleDriveFileText,
+  searchAllGoogleDriveForAi,
   type GoogleDriveRemoteFile,
   type LibraryItem,
 } from './services/libraryService';
@@ -38,6 +42,13 @@ import { downloadAIImage, downloadDocumentFile } from './utils/download';
 import { getNewsCustomInstructions, initDailyNewsDelivery, isDailyNewsEnabled, NEWS_ENABLED_STORAGE_KEY, NEWS_PENDING_TOAST_EVENT, saveNewsCustomInstructions, setDailyNewsEnabledLocal } from './services/dailyNewsService';
 import type { DailyNewsBriefing } from './services/dailyNewsConfig';
 import { KEVIN_TTS_VOICE_OPTIONS, KevinTtsVoiceType, speakReplyText, stopReplySpeech } from './services/ttsService';
+import {
+  analyzeQueryAndAttachments,
+  formatQuestionAnalysisContext,
+} from './services/libraryQueryAnalysisService';
+import {
+  retrieveLibraryEvidenceForAnalysis,
+} from './services/libraryRetrievalService';
 import { ChatScrollIndicator } from './components/ChatScrollIndicator';
 import { COUNTRY_CODES, CountryFlag } from './components/CountryFlag';
 
@@ -574,6 +585,15 @@ export default function App() {
   const [activeFootballPopup, setActiveFootballPopup] = useState<FootballNotification | null>(null);
   const [focusedLiveScoreMatchId, setFocusedLiveScoreMatchId] = useState<string | null>(null);
   const [voiceMenuMsgId, setVoiceMenuMsgId] = useState<string | null>(null);
+  const [preferredTtsVoice, setPreferredTtsVoice] = useState<KevinTtsVoiceType>(() => {
+    try {
+      const saved = localStorage.getItem('izi_ai_tts_voice_v1');
+      if (saved === 'male' || saved === 'child' || saved === 'female') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'female';
+  });
   const [ttsState, setTtsState] = useState<{
     messageId: string | null;
     status: 'idle' | 'loading' | 'playing';
@@ -1456,10 +1476,43 @@ export default function App() {
   const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
   const [showLiveScoreModal, setShowLiveScoreModal] = useState(false);
   const [showLibraryModal, setShowLibraryModal] = useState(false);
+  const [showLiveVoiceModal, setShowLiveVoiceModal] = useState(false);
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
   const [isLoadingLibrary, setIsLoadingLibrary] = useState(false);
-  const googleCloudLibrary = useGoogleCloudLibraryIntegration();
+  const [hasMoreLibraryItems, setHasMoreLibraryItems] = useState(false);
+  const [isLoadingMoreLibrary, setIsLoadingMoreLibrary] = useState(false);
+  const libraryNextCursorRef = useRef<QueryDocumentSnapshot | null>(null);
+  const hasLoadedExtraLibraryPagesRef = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
+
+  const handleLoadMoreLibraryItems = async () => {
+    const uid = auth.currentUser?.uid || authUid;
+    if (!uid || isLoadingMoreLibrary || !hasMoreLibraryItems || !libraryNextCursorRef.current) return;
+    setIsLoadingMoreLibrary(true);
+    try {
+      const page = await fetchUserLibraryMetadataPage(uid, {
+        pageSize: 30,
+        cursor: libraryNextCursorRef.current,
+      });
+      hasLoadedExtraLibraryPagesRef.current = true;
+      libraryNextCursorRef.current = page.nextCursor;
+      setHasMoreLibraryItems(page.hasMore);
+      if (page.items.length > 0) {
+        setLibraryItems((prev) => {
+          const map = new Map<string, LibraryItem>();
+          for (const item of prev) map.set(item.itemId, item);
+          for (const item of page.items) map.set(item.itemId, item);
+          return Array.from(map.values()).sort(
+            (a, b) => (b.updatedAtMs || b.createdAtMs) - (a.updatedAtMs || a.createdAtMs)
+          );
+        });
+      }
+    } catch (err) {
+      console.warn('Load more library items warning:', err);
+    } finally {
+      setIsLoadingMoreLibrary(false);
+    }
+  };
 
   const handleCreateLibraryFolder = async (folderName: string) => {
     const uid = auth.currentUser?.uid || authUid;
@@ -1481,6 +1534,9 @@ export default function App() {
     if (!uid) return;
     try {
       await updateLibraryItemFolderInCloud(uid, itemId, folderName);
+      setLibraryItems((prev) =>
+        prev.map((it) => (it.itemId === itemId ? { ...it, folderName, updatedAtMs: Date.now() } : it))
+      );
       showToastMessage(`📁 Byimuriwe muri "${folderName}"`);
     } catch (err) {
       console.warn('Move library folder failed:', err);
@@ -1493,6 +1549,7 @@ export default function App() {
     if (!uid) return;
     try {
       await deleteLibraryItemInCloud(uid, itemId);
+      setLibraryItems((prev) => prev.filter((it) => it.itemId !== itemId));
       showToastMessage('🗑️ Byakuwe muri Library.');
     } catch (err) {
       console.warn('Delete library item failed:', err);
@@ -1501,9 +1558,22 @@ export default function App() {
   };
 
   const handleAnalyzeLibraryItem = async (item: LibraryItem, mode: 'analyze' | 'attach') => {
+    const uid = auth.currentUser?.uid || authUid;
+    let resolvedItem: LibraryItem & { storageDownloadUrl?: string } = item;
+    if (
+      uid &&
+      ((item.hasFullText && !item.textContent) ||
+        (item.kind !== 'folder' && !item.fileDataUrl && !item.textContent && (item.hasBinaryFile || item.storagePath)))
+    ) {
+      const fullDoc = await fetchLibraryItemFullContent(uid, item.itemId).catch(() => null);
+      if (fullDoc) {
+        resolvedItem = fullDoc;
+      }
+    }
+
     let att: AttachmentItem | null = null;
-    if (item.kind === 'image' && item.imageUrl) {
-      let encoded = item.imageUrl;
+    if (resolvedItem.kind === 'image' && resolvedItem.imageUrl) {
+      let encoded = resolvedItem.imageUrl;
       if (!encoded.startsWith('data:')) {
         try {
           const resp = await fetch(encoded);
@@ -1519,32 +1589,77 @@ export default function App() {
       att = encoded.startsWith('data:')
         ? {
             base64: encoded,
-            mimeType: item.mimeType || 'image/jpeg',
-            name: item.fileName,
-            size: item.sizeLabel,
-            textContent: item.textContent,
+            mimeType: resolvedItem.mimeType || 'image/jpeg',
+            name: resolvedItem.fileName,
+            size: resolvedItem.sizeLabel,
+            textContent: resolvedItem.textContent || resolvedItem.summary,
           }
         : {
             mimeType: 'text/plain',
-            name: item.fileName,
-            size: item.sizeLabel,
+            name: resolvedItem.fileName,
+            size: resolvedItem.sizeLabel,
             textContent:
-              item.textContent ||
-              `Image title: "${item.title}" (${item.fileName}). Source URL: ${item.imageUrl}`,
+              resolvedItem.textContent ||
+              resolvedItem.summary ||
+              `Image title: "${resolvedItem.title}" (${resolvedItem.fileName}). Source URL: ${resolvedItem.imageUrl}`,
           };
-    } else if (item.fileDataUrl || item.textContent) {
+    } else if (resolvedItem.fileDataUrl || resolvedItem.textContent) {
       att = {
-        base64: item.fileDataUrl,
-        mimeType: item.mimeType || (item.fileDataUrl ? 'application/pdf' : 'text/plain'),
-        name: item.fileName,
-        size: item.sizeLabel,
-        textContent: item.textContent,
+        base64: resolvedItem.fileDataUrl,
+        mimeType: resolvedItem.mimeType || (resolvedItem.fileDataUrl ? 'application/pdf' : 'text/plain'),
+        name: resolvedItem.fileName,
+        size: resolvedItem.sizeLabel,
+        textContent: resolvedItem.textContent,
       };
+    } else if (resolvedItem.storageDownloadUrl) {
+      try {
+        const resp = await fetch(resolvedItem.storageDownloadUrl);
+        if (resp.ok) {
+          const blob = await resp.blob();
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => (typeof reader.result === 'string' ? resolve(reader.result) : reject());
+            reader.onerror = () => reject();
+            reader.readAsDataURL(blob);
+          });
+          att = {
+            base64: dataUrl,
+            mimeType: resolvedItem.mimeType || 'application/pdf',
+            name: resolvedItem.fileName,
+            size: resolvedItem.sizeLabel,
+            textContent: resolvedItem.summary,
+          };
+        }
+      } catch {
+        // ignore Storage fetch CORS fallback below
+      }
+    } else if (resolvedItem.cloudFileId && (googleCloudLibrary.driveToken || getCachedGoogleDriveToken())) {
+      const liveText = await fetchGoogleDriveFileText(
+        resolvedItem.cloudFileId,
+        resolvedItem.mimeType,
+        resolvedItem.fileName,
+        googleCloudLibrary.driveToken || getCachedGoogleDriveToken() || undefined
+      );
+      if (liveText) {
+        att = {
+          mimeType: 'text/plain',
+          name: resolvedItem.fileName,
+          size: resolvedItem.sizeLabel,
+          textContent: liveText,
+        };
+      }
     }
 
     if (!att) {
-      showToastMessage('⚠️ Iyi dosiye nta makuru afite yo gusesengura.');
-      return;
+      att = {
+        mimeType: 'text/plain',
+        name: resolvedItem.fileName,
+        size: resolvedItem.sizeLabel,
+        textContent:
+          resolvedItem.summary ||
+          resolvedItem.previewText ||
+          `Library document "${resolvedItem.title}" (${resolvedItem.fileName}, size: ${resolvedItem.sizeLabel}, folder: ${resolvedItem.folderName}${resolvedItem.externalUrl ? `, link: ${resolvedItem.externalUrl}` : ''}).`,
+      };
     }
 
     modalReturnStackRef.current = [];
@@ -1564,17 +1679,43 @@ export default function App() {
       item.kind === 'image'
         ? `Sesengura neza iyi foto "${item.title}" unsobanurire ibiyigaragaramo n'ibyanditseho byose.`
         : `Sesengura neza iyi dosiye "${item.title}" utange incamake y'ingenzi n'ibiyikubiyemo byose.`;
+    void handleSendMessage(analyzePrompt, att);
   };
 
-  const handleAnalyzeDriveFolder = (folderName: string, driveFiles: GoogleDriveRemoteFile[]) => {
+  const handleAnalyzeDriveFolder = async (folderName: string, driveFiles: GoogleDriveRemoteFile[]) => {
     modalReturnStackRef.current = [];
     setShowLibraryModal(false);
-    const filesDesc = driveFiles.slice(0, 35).map((f, i) => {
+    const activeToken = googleCloudLibrary.driveToken || getCachedGoogleDriveToken();
+    const filesDesc = driveFiles.slice(0, 40).map((f, i) => {
       const typeStr = f.isFolder ? 'Folder' : f.sizeLabel;
       return `${i + 1}. ${f.name} (${typeStr})`;
     }).join('\n');
-    const prompt = `Dore amadosiye n'ama folders bibonetse muri Google Drive mu gace kitwa "${folderName}" (${driveFiles.length} items):\n\n${filesDesc}\n\nNyamuneka sesengura neza ibiri muri iyi folder ya Google Drive, unsobanurire incamake y'amadosiye arimo n'uko ateye.`;
-    void handleSendMessage(prompt);
+
+    let extractedSummary = '';
+    if (activeToken) {
+      showToastMessage(`⏳ Izi AI irimo gusoma amadosiye yo muri "${folderName}"...`);
+      const readableDocs = driveFiles
+        .filter((f) => !f.isFolder)
+        .slice(0, 3);
+      const chunks: string[] = [];
+      for (const docItem of readableDocs) {
+        const text = await fetchGoogleDriveFileText(docItem.id, docItem.mimeType, docItem.name, activeToken).catch(() => '');
+        if (text) {
+          chunks.push(`=== File: ${docItem.name} ===\n${text.slice(0, 12000)}`);
+        }
+      }
+      extractedSummary = chunks.join('\n\n');
+    }
+
+    const folderAtt: AttachmentItem = {
+      mimeType: 'text/plain',
+      name: `Google_Drive_${folderName}.txt`,
+      size: `${driveFiles.length} items`,
+      textContent: `Google Drive Folder "${folderName}" (${driveFiles.length} items):\n${filesDesc}${extractedSummary ? `\n\nExtracted Document Contents:\n${extractedSummary}` : ''}`,
+    };
+
+    const prompt = `Dore amadosiye n'ama folders bibonetse muri Google Drive mu gace kitwa "${folderName}" (${driveFiles.length} items). Nyamuneka sesengura ibikubiyemo utange incamake kandi witegure gusubiza ikibazo cyose nabazaho.`;
+    void handleSendMessage(prompt, folderAtt);
   };
 
   const [previewImage, setPreviewImage] = useState<string | null>(null);
@@ -1789,6 +1930,7 @@ export default function App() {
     | 'whatsapp'
     | 'liveScore'
     | 'library'
+    | 'liveVoice'
     | 'assistantOverlay'
     | 'about'
     | 'help'
@@ -1813,6 +1955,7 @@ export default function App() {
       case 'whatsapp': setShowWhatsAppModal(open); break;
       case 'liveScore': setShowLiveScoreModal(open); break;
       case 'library': setShowLibraryModal(open); break;
+      case 'liveVoice': setShowLiveVoiceModal(open); break;
       case 'assistantOverlay': setShowAssistantOverlay(open); break;
       case 'about': setShowAbout(open); break;
       case 'help': setShowHelpModal(open); break;
@@ -2621,6 +2764,7 @@ export default function App() {
     if (showEmailModal) { closeModalStep('email'); return; }
     if (showWhatsAppModal) { closeModalStep('whatsapp'); return; }
     if (showLibraryModal) { closeModalStep('library'); return; }
+    if (showLiveVoiceModal) { closeModalStep('liveVoice'); return; }
     if (showLiveScoreModal) { closeModalStep('liveScore'); return; }
     if (showAssistantOverlay) { closeModalStep('assistantOverlay'); return; }
     if (showAgentModal) { closeModalStep('agent'); return; }
@@ -2768,6 +2912,7 @@ export default function App() {
 
   // --- Cloud Firestore Chat History & User Settings Sync (tied to user.uid) ---
   const [authUid, setAuthUid] = useState<string | null>(() => auth.currentUser?.uid || null);
+  const googleCloudLibrary = useGoogleCloudLibraryIntegration(authUid);
   const cloudHydratedUidRef = useRef<string | null>(null);
   const settingsHydratedUidRef = useRef<string | null>(null);
   const activeApiKeysUidRef = useRef<string | null>(auth.currentUser?.uid || null);
@@ -3056,6 +3201,10 @@ export default function App() {
     resetCloudSyncCache();
     resetLibraryServiceCache();
     setLibraryItems([]);
+    setHasMoreLibraryItems(false);
+    setIsLoadingMoreLibrary(false);
+    libraryNextCursorRef.current = null;
+    hasLoadedExtraLibraryPagesRef.current = false;
     googleCloudLibrary.resetCloudSession();
 
     themeRef.current = 'light';
@@ -3304,12 +3453,15 @@ export default function App() {
             });
           }
 
-          // 3. Hydrate per-user Library & backfill existing chat attachments/generated files
+          // 3. Hydrate paginated per-user Library metadata & backfill existing chat attachments/generated files
           setIsLoadingLibrary(true);
-          void fetchUserLibraryFromCloud(uid)
-            .then((cloudLib) => {
+          void fetchUserLibraryMetadataPage(uid, { pageSize: 30 })
+            .then((page) => {
               if (!active || auth.currentUser?.uid !== uid) return;
-              setLibraryItems(cloudLib);
+              hasLoadedExtraLibraryPagesRef.current = false;
+              libraryNextCursorRef.current = page.nextCursor;
+              setHasMoreLibraryItems(page.hasMore);
+              setLibraryItems(page.items);
               return backfillLibraryFromChatSessions(uid, mergedSessions);
             })
             .catch((err) => {
@@ -3477,7 +3629,18 @@ export default function App() {
 
     const unsubLibrary = subscribeToUserLibraryInCloud(authUid, (cloudLibraryItems) => {
       if (!active || auth.currentUser?.uid !== authUid) return;
-      setLibraryItems(cloudLibraryItems);
+      if (!hasLoadedExtraLibraryPagesRef.current) {
+        setLibraryItems(cloudLibraryItems);
+      } else {
+        setLibraryItems((prev) => {
+          const map = new Map<string, LibraryItem>();
+          for (const item of prev) map.set(item.itemId, item);
+          for (const item of cloudLibraryItems) map.set(item.itemId, item);
+          return Array.from(map.values()).sort(
+            (a, b) => (b.updatedAtMs || b.createdAtMs) - (a.updatedAtMs || a.createdAtMs)
+          );
+        });
+      }
     });
 
     const syncOnResumeOrFocus = () => {
@@ -4071,53 +4234,193 @@ export default function App() {
         }
       }
 
-      // Check if user is asking about Google Drive files and we have a connected token
+      // Provide Saved Library & Full Google Drive context to Gemini whenever relevant
       let effectiveAttachments = attachmentsForSend;
-      const driveToken = getCachedGoogleDriveToken();
+      const appendContextAttachment = (att: AttachmentItem) => {
+        const currentArr = Array.isArray(effectiveAttachments)
+          ? effectiveAttachments
+          : effectiveAttachments ? [effectiveAttachments] : [];
+        effectiveAttachments = [...currentArr, att];
+      };
+
+      // 0. Automatic Image & Question Recognition (Phase 4)
+      const hasImageToAnalyze = (Array.isArray(effectiveAttachments) ? effectiveAttachments : effectiveAttachments ? [effectiveAttachments] : []).some(
+        (att) => !(att instanceof Blob) && att.mimeType?.startsWith('image/') && att.base64
+      );
+      if (hasImageToAnalyze || textToSend.trim().length > 4) {
+        try {
+          const rawAtts = Array.isArray(effectiveAttachments)
+            ? effectiveAttachments
+            : effectiveAttachments
+              ? [effectiveAttachments]
+              : [];
+          const analysis = await analyzeQueryAndAttachments({
+            text: textToSend,
+            attachments: rawAtts.filter((a): a is AttachmentItem => !(a instanceof Blob)),
+          });
+          if (analysis.isAcademicOrTechnical || analysis.hasImageQuestions) {
+            const contextText = formatQuestionAnalysisContext(analysis);
+            if (contextText) {
+              appendContextAttachment({
+                mimeType: 'text/plain',
+                name: 'Question_Recognition_Analysis.txt',
+                size: `${analysis.questions.length || 1} items`,
+                textContent: contextText,
+              });
+            }
+
+            // Phase 5: Automatic and invisible hybrid retrieval from user's indexed personal Library
+            if (currentSignedInUid) {
+              try {
+                const libraryEvidence = await retrieveLibraryEvidenceForAnalysis({
+                  uid: currentSignedInUid,
+                  analysis,
+                  rawText: textToSend,
+                });
+                if (libraryEvidence && libraryEvidence.formattedContext) {
+                  appendContextAttachment({
+                    mimeType: 'text/plain',
+                    name: libraryEvidence.hasSufficientEvidence
+                      ? 'Library_Grounded_Evidence.txt'
+                      : 'Library_Retrieval_Status.txt',
+                    size: `${libraryEvidence.retrievedChunks.length} chunks`,
+                    textContent: libraryEvidence.formattedContext,
+                  });
+                }
+              } catch (libRetrievalErr) {
+                console.warn('Automatic library retrieval warning:', libRetrievalErr);
+              }
+            }
+          }
+        } catch (analysisErr) {
+          console.warn('Automatic question analysis warning:', analysisErr);
+        }
+      }
+
       const lowerQuery = textToSend.toLowerCase();
+      const queryTokens = lowerQuery
+        .replace(/[^a-z0-9\s._-]/g, ' ')
+        .split(/\s+/)
+        .filter((t) => t.length >= 3);
+
+      // 1. Saved Library context (always available when user asks about Library/files/saved docs or matches item titles)
+      const libraryDocsOnly = libraryItems.filter((item) => item.kind !== 'folder');
+      const libraryFoldersOnly = Array.from(
+        new Set(libraryItems.map((i) => i.folderName).filter(Boolean))
+      );
+      const asksAboutLibrary =
+        lowerQuery.includes('library') ||
+        lowerQuery.includes('nabitse') ||
+        lowerQuery.includes('byabitswe') ||
+        lowerQuery.includes('dosiye') ||
+        lowerQuery.includes('folder') ||
+        lowerQuery.includes('pdf') ||
+        lowerQuery.includes('doc') ||
+        lowerQuery.includes('file') ||
+        lowerQuery.includes('soma') ||
+        lowerQuery.includes('isome') ||
+        lowerQuery.includes('reba') ||
+        lowerQuery.includes('ibiri') ||
+        libraryDocsOnly.some((item) => {
+          const haystack = `${item.title} ${item.fileName} ${item.folderName}`.toLowerCase();
+          return queryTokens.some((tok) => haystack.includes(tok));
+        });
+
+      if (libraryItems.length > 0 && asksAboutLibrary) {
+        const libraryDirText = [
+          `Izi AI Saved Library (${libraryDocsOnly.length} saved files, ${libraryFoldersOnly.length} folders):`,
+          libraryFoldersOnly.length > 0 ? `Folders: ${libraryFoldersOnly.join(', ')}` : 'Folders: none',
+          libraryDocsOnly.length > 0
+            ? `Saved Items:\n${libraryDocsOnly.slice(0, 40).map((item, idx) => `${idx + 1}. "${item.title}" [Folder: ${item.folderName}, Type: ${item.kind}, Source: ${item.source}]`).join('\n')}`
+            : 'Saved Items: none',
+        ].join('\n');
+
+        const scoredLibraryItems = libraryDocsOnly
+          .map((item) => {
+            const hay = `${item.title} ${item.fileName} ${item.folderName} ${item.subject || ''} ${item.summary || item.previewText || item.textContent?.slice(0, 600) || ''}`.toLowerCase();
+            const score = queryTokens.reduce((acc, tok) => (hay.includes(tok) ? acc + 5 : acc), 0);
+            return { item, score };
+          })
+          .filter((entry) => Boolean(entry.item.hasFullText || entry.item.textContent || entry.item.summary || entry.item.previewText))
+          .sort((a, b) => b.score - a.score);
+
+        const topMatchedEntries = (scoredLibraryItems[0]?.score > 0
+          ? scoredLibraryItems.filter((e) => e.score > 0).slice(0, 3)
+          : scoredLibraryItems.slice(0, 2)
+        );
+
+        const loadedMatchedBlocks: string[] = [];
+        for (const { item } of topMatchedEntries) {
+          let resolvedText = item.textContent;
+          if (!resolvedText && item.hasFullText && currentSignedInUid) {
+            const fullDoc = await fetchLibraryItemFullContent(currentSignedInUid, item.itemId).catch(() => null);
+            resolvedText = fullDoc?.textContent;
+          }
+          const bodyText = resolvedText || item.summary || item.previewText || '';
+          if (bodyText) {
+            loadedMatchedBlocks.push(
+              `--- Library File: ${item.title} (${item.folderName}) ---\n${bodyText.slice(0, 10_000)}`
+            );
+          }
+        }
+        const matchedLibContents = loadedMatchedBlocks.join('\n\n');
+
+        appendContextAttachment({
+          mimeType: 'text/plain',
+          name: 'Saved_Library_Context.txt',
+          size: `${libraryDocsOnly.length} items`,
+          textContent: matchedLibContents
+            ? `${libraryDirText}\n\nMatching Saved Library Contents:\n${matchedLibContents}`
+            : libraryDirText,
+        });
+      }
+
+      // 2. Full Google Drive context (scans across entire Drive + reads matching PDFs, Docs, Sheets)
+      const driveToken = googleCloudLibrary.driveToken || getCachedGoogleDriveToken();
+      const isDriveConnectedOrCached = Boolean(
+        driveToken || googleCloudLibrary.isDriveConnected || googleCloudLibrary.driveFiles.length > 0
+      );
       const isDriveQuery =
         lowerQuery.includes('drive') ||
         lowerQuery.includes('dosiye') ||
+        lowerQuery.includes('amadosiye') ||
+        lowerQuery.includes('folder') ||
+        lowerQuery.includes('file') ||
         lowerQuery.includes('pdf') ||
         lowerQuery.includes('doc') ||
         lowerQuery.includes('sheet') ||
         lowerQuery.includes('isome') ||
         lowerQuery.includes('reba') ||
-        lowerQuery.includes('soma');
+        lowerQuery.includes('soma') ||
+        lowerQuery.includes('ibiri');
 
-      if (driveToken && isDriveQuery) {
+      if (isDriveConnectedOrCached && isDriveQuery) {
         try {
-          const files = googleCloudLibrary.driveFiles.length > 0
-            ? googleCloudLibrary.driveFiles
-            : [];
-          if (files.length > 0) {
-            const queryTokens = lowerQuery.split(/\s+/).filter((t) => t.length >= 3 && !['drive', 'muri', 'kureba', 'reba', 'isome', 'soma', 'please', 'yamu'].includes(t));
-            const matchedFile = files.find((f) => {
-              const fname = f.name.toLowerCase();
-              return queryTokens.length === 0 || queryTokens.some((tok) => fname.includes(tok));
-            }) || files.find((f) => !f.isFolder);
-
-            if (matchedFile && !matchedFile.isFolder) {
-              const docText = await fetchGoogleDriveFileText(
-                matchedFile.id,
-                matchedFile.mimeType,
-                matchedFile.name,
-                driveToken
-              );
-              if (docText) {
-                const driveAtt: AttachmentItem = {
-                  mimeType: matchedFile.mimeType.includes('pdf') ? 'application/pdf' : 'text/plain',
-                  name: matchedFile.name,
-                  size: matchedFile.sizeLabel,
-                  textContent: docText,
-                  base64: matchedFile.webViewLink,
-                };
-                const currentArr = Array.isArray(effectiveAttachments)
-                  ? effectiveAttachments
-                  : effectiveAttachments ? [effectiveAttachments] : [];
-                effectiveAttachments = [...currentArr, driveAtt];
-              }
-            }
+          const driveRes = await searchAllGoogleDriveForAi(
+            driveToken,
+            textToSend,
+            googleCloudLibrary.driveFiles
+          );
+          if (driveRes.directorySummary) {
+            appendContextAttachment({
+              mimeType: 'text/plain',
+              name: 'Google_Drive_Directory.txt',
+              size: `${driveRes.allFiles.length} items`,
+              textContent:
+                driveRes.directorySummary +
+                (driveRes.tokenExpired || (!driveToken && googleCloudLibrary.isDriveConnected)
+                  ? '\n\n[Note: Google Drive live OAuth session needs refresh via Library -> Google Drive -> Reconnect Drive to read unread remote file contents.]'
+                  : ''),
+            });
+          }
+          for (const docItem of driveRes.extractedDocs) {
+            appendContextAttachment({
+              mimeType: docItem.file.mimeType.includes('pdf') ? 'application/pdf' : 'text/plain',
+              name: docItem.file.name,
+              size: docItem.file.sizeLabel,
+              textContent: docItem.textContent,
+              base64: docItem.file.webViewLink,
+            });
           }
         } catch (driveErr) {
           console.warn('Google Drive context auto-fetch warning:', driveErr);
@@ -4261,15 +4564,6 @@ export default function App() {
           }).catch(() => undefined);
         }
       }
-
-      if (
-        advancedAiSettingsRef.current.voiceAudioOutput
-        && finalSpeakableText.trim()
-        && !finalSpeakableText.trim().startsWith('⚠️')
-        && !finalSpeakableText.trim().startsWith('🔑')
-      ) {
-        handleSpeakMessage(aiMessageId, finalSpeakableText, 'female');
-      }
     } catch (error: any) {
       console.error("Error:", error);
       setIsTyping(false);
@@ -4317,6 +4611,12 @@ export default function App() {
 
   const handleSpeakMessage = (messageId: string, text: string, voiceType: KevinTtsVoiceType) => {
     setVoiceMenuMsgId(null);
+    setPreferredTtsVoice(voiceType);
+    try {
+      localStorage.setItem('izi_ai_tts_voice_v1', voiceType);
+    } catch {
+      // ignore storage errors
+    }
     setTtsState({ messageId, status: 'loading', voiceType });
     void speakReplyText(text, voiceType, {
       onPlaybackStarted: () => {
@@ -4443,14 +4743,6 @@ export default function App() {
         }
       );
       playWhatsAppSound('receive');
-      if (
-        advancedAiSettingsRef.current.voiceAudioOutput
-        && aiReplyText.trim()
-        && !aiReplyText.trim().startsWith('⚠️')
-        && !aiReplyText.trim().startsWith('🔑')
-      ) {
-        handleSpeakMessage(newAiMessageId, aiReplyText, 'female');
-      }
     } catch (error: any) {
       console.error('Retry error:', error);
       const rawErrMsg = error?.message || String(error);
@@ -4585,7 +4877,17 @@ export default function App() {
             <Menu className="w-6 h-6" />
           </button>
 
-          <div className="pointer-events-auto flex items-center gap-2.5 relative">
+          <div className="pointer-events-auto flex items-center gap-2 relative">
+            <button
+              type="button"
+              onClick={() => navigateModalStep(null, 'liveVoice')}
+              aria-label="Start Live Voice Conversation"
+              title="Vugana na Izi AI mu ijwi ako kanya (Live Voice)"
+              className="px-2.5 py-1.5 rounded-full bg-white/85 dark:bg-[#202c33]/90 hover:bg-emerald-50 dark:hover:bg-[#2a3942] border border-emerald-500/35 text-[#075E54] dark:text-[#00FF88] shadow-sm backdrop-blur-xs flex items-center gap-1.5 text-xs font-bold transition-all cursor-pointer"
+            >
+              <AudioLines size={15} />
+              <span>Live</span>
+            </button>
             <button
               type="button"
               onClick={() => setMenuOpen(!menuOpen)}
@@ -4603,6 +4905,15 @@ export default function App() {
                     <div className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200" onClick={() => { startNewChat(); setMenuOpen(false); }}>
                       <Plus size={16} className="text-[#00FF88]" />
                       <span>New Chat</span>
+                    </div>
+                    <div className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center justify-between gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200" onClick={() => { setMenuOpen(false); navigateModalStep(null, 'liveVoice'); }}>
+                      <div className="flex items-center gap-2.5">
+                        <AudioLines size={16} className="text-[#00a884]" />
+                        <span>Live Voice Conversation</span>
+                      </div>
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-[#075E54] dark:text-[#00FF88]">
+                        LIVE
+                      </span>
                     </div>
                     <div className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200" onClick={() => { toggleTheme(); setMenuOpen(false); }}>
                       {theme === 'dark' ? <Sun size={16} className="text-amber-400" /> : <Moon size={16} className="text-indigo-500" />} 
@@ -6253,36 +6564,49 @@ export default function App() {
                       <CopyButton text={message.text} />
                       {message.sender === 'kevin' && (
                         <>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (ttsState.messageId === message.id && ttsState.status !== 'idle') {
-                                stopReplySpeech();
-                                setTtsState({ messageId: null, status: 'idle', voiceType: null });
-                                return;
+                          <div className="inline-flex items-center">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (ttsState.messageId === message.id && ttsState.status !== 'idle') {
+                                  stopReplySpeech();
+                                  setTtsState({ messageId: null, status: 'idle', voiceType: null });
+                                  return;
+                                }
+                                handleSpeakMessage(message.id, message.text, preferredTtsVoice);
+                              }}
+                              title={
+                                ttsState.messageId === message.id && ttsState.status !== 'idle'
+                                  ? 'Hagarika gusoma'
+                                  : 'Soma ubu butumwa mu ijwi ako kanya'
                               }
-                              setVoiceMenuMsgId((prev) => (prev === message.id ? null : message.id));
-                            }}
-                            title={
-                              ttsState.messageId === message.id && ttsState.status !== 'idle'
-                                ? 'Hagarika gusoma'
-                                : 'Soma mu ijwi (Hitamo Umugore, Umugabo, cyangwa Umwana)'
-                            }
-                            className={`cursor-pointer p-0.5 rounded transition-colors flex items-center gap-1 ${
-                              ttsState.messageId === message.id && ttsState.status !== 'idle'
-                                ? 'text-[#075E54] dark:text-[#00FF88]'
-                                : 'hover:text-gray-800 dark:hover:text-gray-200'
-                            }`}
-                          >
-                            {ttsState.messageId === message.id && ttsState.status === 'loading' ? (
-                              <Loader2 size={13} className="animate-spin" />
-                            ) : ttsState.messageId === message.id && ttsState.status === 'playing' ? (
-                              <Square size={11} className="fill-current" />
-                            ) : (
-                              <Volume2 size={13} />
-                            )}
-                          </button>
+                              className={`cursor-pointer p-0.5 rounded transition-colors flex items-center gap-1 ${
+                                ttsState.messageId === message.id && ttsState.status !== 'idle'
+                                  ? 'text-[#075E54] dark:text-[#00FF88]'
+                                  : 'hover:text-gray-800 dark:hover:text-gray-200'
+                              }`}
+                            >
+                              {ttsState.messageId === message.id && ttsState.status === 'loading' ? (
+                                <Loader2 size={13} className="animate-spin" />
+                              ) : ttsState.messageId === message.id && ttsState.status === 'playing' ? (
+                                <Square size={11} className="fill-current" />
+                              ) : (
+                                <Volume2 size={13} />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setVoiceMenuMsgId((prev) => (prev === message.id ? null : message.id));
+                              }}
+                              title="Hitamo ijwi (Umugore, Umugabo, Umwana)"
+                              className="cursor-pointer p-0.5 rounded text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 transition-colors flex items-center"
+                            >
+                              <ChevronDown size={11} />
+                            </button>
+                          </div>
 
                           <button
                             type="button"
@@ -6522,6 +6846,17 @@ export default function App() {
           >
             <Mic className="w-5 h-5 text-white" />
           </button>
+          {!isRecording && !input.trim() && attachedImages.length === 0 && !attachedImage && (
+            <button
+              type="button"
+              aria-label="Live voice conversation"
+              title="Ikiganiro cy'ijwi ako kanya (Live Voice)"
+              onClick={() => navigateModalStep(null, 'liveVoice')}
+              className="pointer-events-auto z-[50] w-10 h-10 rounded-full bg-gray-900 dark:bg-[#111b21] border border-[#00a884]/50 text-[#00FF88] flex items-center justify-center cursor-pointer shadow-md transform transition-transform hover:scale-105 touch-manipulation"
+            >
+              <AudioLines className="w-5 h-5" />
+            </button>
+          )}
         </div>
         {emojiPickerOpen && (
           <div ref={emojiPickerRef} className="absolute bottom-full left-0 mb-2 w-full max-w-sm sm:max-w-md grid grid-cols-8 gap-2 p-3 bg-white dark:bg-[#2a3942] rounded-xl shadow-xl border border-gray-200 dark:border-gray-700 max-h-48 overflow-y-auto z-50">
@@ -8871,14 +9206,39 @@ export default function App() {
         authUid={auth.currentUser?.uid || authUid}
         items={libraryItems}
         isLoading={isLoadingLibrary}
+        hasMore={hasMoreLibraryItems}
+        isLoadingMore={isLoadingMoreLibrary}
+        onLoadMore={handleLoadMoreLibraryItems}
         onCreateFolder={handleCreateLibraryFolder}
         onMoveItemToFolder={handleMoveLibraryItemFolder}
         onDeleteItem={handleDeleteLibraryItem}
+        onLibraryItemSaved={(savedItem) => {
+          setLibraryItems((prev) => [savedItem, ...prev.filter((i) => i.itemId !== savedItem.itemId)]);
+        }}
         onAnalyzeItem={(item, mode) => { void handleAnalyzeLibraryItem(item, mode); }}
-        onAnalyzeDriveFolder={(folderName, driveFiles) => handleAnalyzeDriveFolder(folderName, driveFiles)}
+        onAnalyzeDriveFolder={(folderName, driveFiles) => { void handleAnalyzeDriveFolder(folderName, driveFiles); }}
         onPreviewImage={(url) => setPreviewImage(url)}
         onToast={showToastMessage}
         cloudIntegration={googleCloudLibrary}
+      />
+
+      <LiveVoiceModal
+        isOpen={showLiveVoiceModal}
+        onClose={() => closeModalStep('liveVoice')}
+        userName={userName || localStorage.getItem('kevin_user_name') || localStorage.getItem('kevin_ai_user_name') || ''}
+        customInstructions={customInstructions}
+        onToast={showToastMessage}
+        onSaveTranscriptToChat={(turns: LiveTranscriptTurn[]) => {
+          if (!turns || turns.length === 0) return;
+          const mapped: Message[] = turns.map((t, i) => ({
+            id: `${t.id}_${i}`,
+            text: t.role === 'user' ? `🎙️ ${t.text}` : t.text,
+            sender: t.role === 'user' ? 'user' : 'kevin',
+            timestamp: t.timestamp,
+            status: 'read',
+          }));
+          updateSessionMessages([...messages, ...mapped]);
+        }}
       />
 
       <AssistantOverlay

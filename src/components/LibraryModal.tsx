@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Cloud,
@@ -21,6 +21,7 @@ import {
   Paperclip,
   ChevronRight,
   AlertTriangle,
+  Check,
   FileSpreadsheet,
   FileCode,
 } from 'lucide-react';
@@ -31,11 +32,17 @@ import type {
   LibraryItem,
 } from '../services/libraryService';
 import {
+  fetchLibraryItemFullContent,
+  getLibraryStorageDownloadUrl,
   importGoogleDriveFileToLibrary,
   importGooglePhotoToLibrary,
   importLocalFileToLibraryItem,
   useGoogleCloudLibraryIntegration,
 } from '../services/libraryService';
+import {
+  processLibraryItemIndexing,
+  runLibraryBackfillIndexing,
+} from '../services/libraryIndexingService';
 
 interface LibraryModalProps {
   isOpen: boolean;
@@ -43,9 +50,13 @@ interface LibraryModalProps {
   authUid: string | null;
   items: LibraryItem[];
   isLoading: boolean;
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  onLoadMore?: () => void | Promise<void>;
   onCreateFolder: (folderName: string) => Promise<void>;
   onMoveItemToFolder: (itemId: string, folderName: string) => Promise<void>;
   onDeleteItem: (itemId: string) => Promise<void>;
+  onLibraryItemSaved?: (item: LibraryItem) => void;
   onAnalyzeItem: (item: LibraryItem, mode: 'analyze' | 'attach') => void;
   onAnalyzeDriveFolder?: (folderName: string, files: GoogleDriveRemoteFile[]) => void;
   onPreviewImage: (imageUrl: string) => void;
@@ -74,9 +85,13 @@ export default function LibraryModal({
   authUid,
   items,
   isLoading,
+  hasMore = false,
+  isLoadingMore = false,
+  onLoadMore,
   onCreateFolder,
   onMoveItemToFolder,
   onDeleteItem,
+  onLibraryItemSaved,
   onAnalyzeItem,
   onAnalyzeDriveFolder,
   onPreviewImage,
@@ -92,7 +107,75 @@ export default function LibraryModal({
   const [importingCloudId, setImportingCloudId] = useState<string | null>(null);
   const [activeCloudPanel, setActiveCloudPanel] = useState<'none' | 'drive' | 'photos'>('none');
   const [driveSearch, setDriveSearch] = useState('');
+  const [recentlySavedNotice, setRecentlySavedNotice] = useState<{
+    label: string;
+    isFolder?: boolean;
+    folderName?: string;
+  } | null>(null);
+  const [isIndexingAll, setIsIndexingAll] = useState(false);
+  const [indexingItemIds, setIndexingItemIds] = useState<Set<string>>(new Set());
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleIndexAll = async () => {
+    if (!authUid) {
+      onToast('Banza winjire muri konti yawe kugira ngo ushyire mu nkoranya (Index) amadosiye yawe.');
+      return;
+    }
+    setIsIndexingAll(true);
+    try {
+      const res = await runLibraryBackfillIndexing(authUid, items, (done, total) => {
+        onToast(`Indexing progress: ${done}/${total}...`);
+      });
+      onToast(`✨ Indexing irarangiye: Amadosiye ${res.indexedCount} yashyizwe mu nkoranya (${res.failedCount} yanze).`);
+    } catch (err: any) {
+      onToast(err?.message || 'Indexing backfill byanze.');
+    } finally {
+      setIsIndexingAll(false);
+    }
+  };
+
+  const handleIndexSingleItem = async (item: LibraryItem) => {
+    if (!authUid) return;
+    setIndexingItemIds((prev) => new Set(prev).add(item.itemId));
+    try {
+      const res = await processLibraryItemIndexing(authUid, item);
+      if (res) {
+        onLibraryItemSaved?.(res);
+        onToast(`✨ "${item.title}" yashyizwe mu nkoranya (Indexed) neza!`);
+      } else {
+        onToast(`⚠️ Indexing byanze kuri "${item.title}".`);
+      }
+    } catch (err: any) {
+      onToast(err?.message || 'Indexing failed.');
+    } finally {
+      setIndexingItemIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.itemId);
+        return next;
+      });
+    }
+  };
+
+  // Auto-load Drive files when opening Library or Drive panel with a connected session
+  useEffect(() => {
+    if (!isOpen) return;
+    if (
+      activeCloudPanel === 'drive' &&
+      cloudIntegration.driveToken &&
+      cloudIntegration.driveFiles.length === 0 &&
+      !cloudIntegration.isConnectingDrive &&
+      !cloudIntegration.driveNeedsReauth
+    ) {
+      void cloudIntegration.refreshGoogleDrive(driveSearch);
+    }
+  }, [
+    isOpen,
+    activeCloudPanel,
+    cloudIntegration.driveToken,
+    cloudIntegration.driveFiles.length,
+    cloudIntegration.isConnectingDrive,
+    cloudIntegration.driveNeedsReauth,
+  ]);
 
   const driveFolders = useMemo(
     () => cloudIntegration.driveFiles.filter((f) => f.isFolder),
@@ -139,6 +222,19 @@ export default function LibraryModal({
     [folderGroups]
   );
 
+  const savedCloudFileIdSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of items) {
+      if (item.cloudFileId) set.add(item.cloudFileId);
+    }
+    return set;
+  }, [items]);
+
+  const savedFolderNameSet = useMemo(
+    () => new Set(folderGroups.map((f) => f.name.toLowerCase())),
+    [folderGroups]
+  );
+
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return nonFolderItems.filter((item) => {
@@ -149,6 +245,9 @@ export default function LibraryModal({
         item.title.toLowerCase().includes(q) ||
         item.fileName.toLowerCase().includes(q) ||
         item.folderName.toLowerCase().includes(q) ||
+        (item.subject ? item.subject.toLowerCase().includes(q) : false) ||
+        (item.summary ? item.summary.toLowerCase().includes(q) : false) ||
+        (item.previewText ? item.previewText.toLowerCase().includes(q) : false) ||
         (item.textContent ? item.textContent.toLowerCase().includes(q) : false)
       );
     });
@@ -176,16 +275,29 @@ export default function LibraryModal({
 
     setIsImportingLocal(true);
     let savedCount = 0;
+    let onlyImages = true;
     try {
       for (const file of fileList) {
         const saved = await importLocalFileToLibraryItem(
           authUid,
           file,
-          activeFilter === 'folders' && activeFolder ? activeFolder : undefined
+          activeFilter === 'folders' && activeFolder ? activeFolder : undefined,
+          (enriched) => onLibraryItemSaved?.(enriched)
         );
-        if (saved) savedCount++;
+        if (saved) {
+          onLibraryItemSaved?.(saved);
+          if (saved.kind !== 'image') onlyImages = false;
+          savedCount++;
+        } else {
+          throw new Error(`Ntibishobotse kubika "${file.name}" muri Library.`);
+        }
       }
       if (savedCount > 0) {
+        setActiveCloudPanel('none');
+        setSearchQuery('');
+        if (!(activeFilter === 'folders' && activeFolder)) {
+          setActiveFilter(onlyImages && activeFilter === 'images' ? 'images' : 'all');
+        }
         onToast(`📁 Amadosiye ${savedCount} yabitswe muri Library yawe!`);
       }
     } catch (err) {
@@ -197,8 +309,10 @@ export default function LibraryModal({
 
   const handleConnectDriveClick = async () => {
     setActiveCloudPanel('drive');
-    if (!cloudIntegration.driveToken) {
-      await cloudIntegration.connectGoogleDrive();
+    if (!cloudIntegration.driveToken || cloudIntegration.driveNeedsReauth) {
+      await cloudIntegration.connectGoogleDrive(undefined, { forcePopup: true });
+    } else if (cloudIntegration.driveFiles.length === 0) {
+      await cloudIntegration.refreshGoogleDrive(driveSearch);
     }
   };
 
@@ -213,33 +327,65 @@ export default function LibraryModal({
     file: GoogleDriveRemoteFile,
     analyzeRightAway = false
   ) => {
-    if (!authUid || !cloudIntegration.driveToken) {
-      onToast('Banza winjire muri konti kandi uhuze Google Drive.');
+    if (!authUid) {
+      onToast('Banza winjire muri konti kugira ngo ubike amadosiye muri Library.');
+      return;
+    }
+    if (!cloudIntegration.driveToken) {
+      await cloudIntegration.connectGoogleDrive(undefined, { forcePopup: true });
       return;
     }
     setImportingCloudId(file.id);
     try {
+      const folderLabel = cloudIntegration.currentDriveFolder?.name;
+      const isGenericRoot =
+        !folderLabel ||
+        folderLabel === 'My Drive' ||
+        folderLabel === 'Drive Yose (All)' ||
+        folderLabel === 'Shared with me';
       const targetFolder =
         activeFilter === 'folders' && activeFolder
           ? activeFolder
-          : cloudIntegration.currentDriveFolder?.name && cloudIntegration.currentDriveFolder.name !== 'My Drive'
-            ? cloudIntegration.currentDriveFolder.name
+          : !isGenericRoot
+            ? folderLabel
             : 'Google Drive';
 
       const saved = await importGoogleDriveFileToLibrary(
         authUid,
         cloudIntegration.driveToken,
         file,
-        targetFolder
-      );
-      if (saved) {
-        onToast(`✅ "${file.name}" yakuwe kuri Google Drive ibikwa muri Library.`);
-        if (analyzeRightAway) {
-          onAnalyzeItem(saved, 'analyze');
+        targetFolder,
+        {
+          skipExtractionBlock: !analyzeRightAway,
+          onEnriched: (enriched) => onLibraryItemSaved?.(enriched),
+          onChildSaved: (child) => onLibraryItemSaved?.(child),
         }
+      );
+      if (!saved) {
+        onToast('Byanze kubika muri Library. Genzura ko winjiye muri konti yawe.');
+        return;
       }
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Byanze gukurura dosiye muri Google Drive.');
+      onLibraryItemSaved?.(saved);
+      setRecentlySavedNotice({
+        label: file.name,
+        isFolder: file.isFolder,
+        folderName: file.isFolder ? file.name : saved.folderName,
+      });
+      if (file.isFolder) {
+        onToast(`📁 Folder "${file.name}" yabitswe muri Library -> Folders!`);
+      } else {
+        onToast(`✅ "${file.name}" yabitswe muri Library (${saved.folderName}).`);
+      }
+      if (analyzeRightAway && !file.isFolder) {
+        onAnalyzeItem(saved, 'analyze');
+      }
+    } catch (err: any) {
+      if (err?.message === 'DRIVE_TOKEN_EXPIRED') {
+        onToast('Session ya Google Drive yarangiye. Kanda "Reconnect Drive" wongere ufungure.');
+        await cloudIntegration.connectGoogleDrive(undefined, { forcePopup: true });
+      } else {
+        onToast(err instanceof Error ? err.message : 'Byanze gukurura dosiye muri Google Drive.');
+      }
     } finally {
       setImportingCloudId(null);
     }
@@ -258,13 +404,24 @@ export default function LibraryModal({
       const saved = await importGooglePhotoToLibrary(
         authUid,
         photo,
-        activeFilter === 'folders' && activeFolder ? activeFolder : 'Google Photos'
-      );
-      if (saved) {
-        onToast(`✅ "${photo.filename}" yabitswe muri Library.`);
-        if (analyzeRightAway) {
-          onAnalyzeItem(saved, 'analyze');
+        activeFilter === 'folders' && activeFolder ? activeFolder : 'Google Photos',
+        {
+          skipExtractionBlock: !analyzeRightAway,
+          onEnriched: (enriched) => onLibraryItemSaved?.(enriched),
         }
+      );
+      if (!saved) {
+        onToast('Byanze kubika ifoto muri Library. Genzura ko winjiye muri konti yawe.');
+        return;
+      }
+      onLibraryItemSaved?.(saved);
+      setRecentlySavedNotice({
+        label: photo.filename,
+        folderName: saved.folderName,
+      });
+      onToast(`✅ "${photo.filename}" yabitswe muri Library.`);
+      if (analyzeRightAway) {
+        onAnalyzeItem(saved, 'analyze');
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Byanze kubika ifoto ya Google Photos.');
@@ -284,29 +441,63 @@ export default function LibraryModal({
     setActiveFolder(cleaned);
   };
 
-  const handleDownloadLibraryItem = (item: LibraryItem) => {
-    if (item.imageUrl) {
-      const link = document.createElement('a');
-      link.href = item.imageUrl;
-      link.download = item.fileName || 'izi_ai_image.jpg';
-      link.click();
-      return;
-    }
-    if (item.fileDataUrl) {
-      const link = document.createElement('a');
-      link.href = item.fileDataUrl;
-      link.download = item.fileName || 'izi_ai_document.pdf';
-      link.click();
-      return;
-    }
-    if (item.textContent) {
-      const blob = new Blob([item.textContent], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = item.fileName.endsWith('.txt') ? item.fileName : `${item.fileName}.txt`;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const handleDownloadLibraryItem = async (item: LibraryItem) => {
+    try {
+      if (authUid && item.storagePath) {
+        const signedUrl = await getLibraryStorageDownloadUrl(authUid, item.storagePath);
+        if (signedUrl) {
+          const link = document.createElement('a');
+          link.href = signedUrl;
+          link.download = item.fileName || item.title || 'izi_ai_file';
+          link.rel = 'noopener noreferrer';
+          link.click();
+          return;
+        }
+      }
+
+      let resolvedItem: LibraryItem = item;
+      if (!item.imageUrl && !item.fileDataUrl && !item.textContent && authUid) {
+        const fullItem = await fetchLibraryItemFullContent(authUid, item.itemId).catch(() => null);
+        if (fullItem) {
+          if (fullItem.storageDownloadUrl) {
+            const link = document.createElement('a');
+            link.href = fullItem.storageDownloadUrl;
+            link.download = fullItem.fileName || fullItem.title || 'izi_ai_file';
+            link.rel = 'noopener noreferrer';
+            link.click();
+            return;
+          }
+          resolvedItem = fullItem;
+        }
+      }
+
+      if (resolvedItem.imageUrl) {
+        const link = document.createElement('a');
+        link.href = resolvedItem.imageUrl;
+        link.download = resolvedItem.fileName || 'izi_ai_image.jpg';
+        link.click();
+        return;
+      }
+      if (resolvedItem.fileDataUrl) {
+        const link = document.createElement('a');
+        link.href = resolvedItem.fileDataUrl;
+        link.download = resolvedItem.fileName || 'izi_ai_document.pdf';
+        link.click();
+        return;
+      }
+      if (resolvedItem.textContent) {
+        const blob = new Blob([resolvedItem.textContent], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = resolvedItem.fileName.endsWith('.txt') ? resolvedItem.fileName : `${resolvedItem.fileName}.txt`;
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return;
+      }
+      onToast('Dosiye ntibashije kuboneka yo gukurura (download).');
+    } catch {
+      onToast('Byanze gukurura dosiye muri Library.');
     }
   };
 
@@ -414,7 +605,7 @@ export default function LibraryModal({
                   ref={localFileInputRef}
                   type="file"
                   multiple
-                  accept="image/*,.pdf,.doc,.docx,.txt,.md,.csv,.json,.js,.ts,.py,.html,.css"
+                  accept="image/*,application/pdf,.pdf,.doc,.docx,.txt,.md,.csv,.json"
                   className="hidden"
                   onChange={handleLocalFilesChosen}
                 />
@@ -447,7 +638,11 @@ export default function LibraryModal({
                     <HardDrive size={14} className="text-emerald-600 dark:text-[#00FF88]" />
                   )}
                   <span>
-                    {cloudIntegration.driveToken ? 'Google Drive (Connected)' : 'Connect Google Drive'}
+                    {cloudIntegration.isDriveConnected || cloudIntegration.driveToken
+                      ? cloudIntegration.driveAccountEmail
+                        ? `Google Drive (${cloudIntegration.driveAccountEmail.split('@')[0]})`
+                        : 'Google Drive (Connected)'
+                      : 'Connect Google Drive'}
                   </span>
                 </button>
 
@@ -468,6 +663,17 @@ export default function LibraryModal({
                   <span>
                     {cloudIntegration.photosToken ? 'Google Photos (Connected)' : 'Connect Google Photos'}
                   </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isIndexingAll}
+                  onClick={() => void handleIndexAll()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 dark:bg-[#005c4b]/40 border border-[#00a884]/40 text-[#075E54] dark:text-[#00FF88] hover:border-[#00a884] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                  title="Index all unindexed library documents for AI retrieval"
+                >
+                  {isIndexingAll ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                  <span>{isIndexingAll ? 'Indexing...' : 'Index Library'}</span>
                 </button>
 
                 <button
@@ -564,6 +770,32 @@ export default function LibraryModal({
                     </div>
                   )}
 
+                  {recentlySavedNotice && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs rounded-xl px-3 py-2 bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/50 text-emerald-800 dark:text-emerald-200">
+                      <span className="font-medium truncate">
+                        ✅ &quot;{recentlySavedNotice.label}&quot; yabitswe muri Library
+                        {recentlySavedNotice.folderName ? ` (${recentlySavedNotice.folderName})` : ''}!
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveCloudPanel('none');
+                          setSearchQuery('');
+                          if (recentlySavedNotice.isFolder && recentlySavedNotice.folderName) {
+                            setActiveFilter('folders');
+                            setActiveFolder(recentlySavedNotice.folderName);
+                          } else {
+                            setActiveFilter('all');
+                            setActiveFolder(null);
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-[#075E54] dark:bg-[#00a884] text-white text-[11px] font-semibold cursor-pointer shrink-0"
+                      >
+                        Reba muri Library →
+                      </button>
+                    </div>
+                  )}
+
                   {activeCloudPanel === 'drive' && (
                     <>
                       {/* Actionable Google Drive API 403 Disabled Alert Card */}
@@ -610,9 +842,88 @@ export default function LibraryModal({
                         </div>
                       )}
 
-                      {cloudIntegration.driveToken ? (
+                      {(cloudIntegration.driveToken || cloudIntegration.isDriveConnected) ? (
                         <div className="space-y-3">
-                          {/* Search bar */}
+                          {/* Connected Google Account Bar + View Switcher */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-[#005c4b]/20 border border-emerald-200/80 dark:border-[#00a884]/30 text-xs">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                              <span className="font-semibold text-emerald-900 dark:text-emerald-200 truncate">
+                                {cloudIntegration.driveAccountEmail
+                                  ? `Account: ${cloudIntegration.driveAccountEmail}`
+                                  : 'Google Drive Account Connected'}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {(cloudIntegration.driveNeedsReauth || !cloudIntegration.driveToken) && (
+                                <button
+                                  type="button"
+                                  disabled={cloudIntegration.isConnectingDrive}
+                                  onClick={() => void cloudIntegration.connectGoogleDrive(undefined, { forcePopup: true })}
+                                  className="px-2.5 py-1 rounded-lg bg-[#00a884] hover:bg-[#075E54] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+                                >
+                                  Reconnect Drive
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={cloudIntegration.isConnectingDrive}
+                                onClick={() => void cloudIntegration.connectGoogleDrive(undefined, { forceAccountSelect: true, forcePopup: true })}
+                                className="px-2 py-1 rounded-lg bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#2f3b43] text-[11px] font-medium text-gray-700 dark:text-gray-200 hover:border-[#00a884] cursor-pointer"
+                              >
+                                Switch Account
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void cloudIntegration.disconnectGoogleDrive()}
+                                className="px-2 py-1 rounded-lg text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                              >
+                                Disconnect
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Drive Scope Switcher + Search bar */}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {(
+                              [
+                                { id: 'root', label: 'My Drive' },
+                                { id: 'all', label: 'Drive Yose (All)' },
+                                { id: 'shared', label: 'Shared with me' },
+                              ] as const
+                            ).map((mode) => {
+                              const currentRoot = cloudIntegration.driveFolderStack[0]?.id || 'root';
+                              const activeMode = currentRoot === mode.id && cloudIntegration.driveFolderStack.length === 1;
+                              return (
+                                <button
+                                  key={mode.id}
+                                  type="button"
+                                  disabled={cloudIntegration.isConnectingDrive}
+                                  onClick={() => {
+                                    setDriveSearch('');
+                                    void cloudIntegration.switchDriveScopeMode(mode.id);
+                                  }}
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                    activeMode
+                                      ? 'bg-[#075E54] dark:bg-[#00a884] text-white border-transparent'
+                                      : 'bg-gray-50 dark:bg-[#202c33] border-gray-200 dark:border-[#2f3b43] text-gray-700 dark:text-gray-300 hover:border-[#00a884]'
+                                  }`}
+                                >
+                                  {mode.label}
+                                </button>
+                              );
+                            })}
+                            {(nonFolderItems.length > 0 || folderGroups.length > 0) && (
+                              <button
+                                type="button"
+                                onClick={() => setActiveCloudPanel('none')}
+                                className="ml-auto px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-[#202c33] text-[#075E54] dark:text-[#00FF88] text-[11px] font-semibold hover:underline cursor-pointer"
+                              >
+                                Reba Library ({nonFolderItems.length}) →
+                              </button>
+                            )}
+                          </div>
+
                           <div className="flex gap-2">
                             <input
                               type="text"
@@ -713,6 +1024,7 @@ export default function LibraryModal({
                               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                                 {driveFolders.map((f) => {
                                   const busy = importingCloudId === f.id;
+                                  const isSavedFolder = savedFolderNameSet.has(f.name.trim().toLowerCase());
                                   return (
                                     <div
                                       key={f.id}
@@ -739,10 +1051,23 @@ export default function LibraryModal({
                                         type="button"
                                         disabled={busy}
                                         onClick={() => void handleImportDriveFile(f, false)}
-                                        className="px-2 py-1 rounded-lg bg-white dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] text-[10px] font-semibold text-gray-600 dark:text-gray-300 hover:border-[#00a884] cursor-pointer shrink-0 disabled:opacity-50"
+                                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-semibold cursor-pointer shrink-0 disabled:opacity-50 ${
+                                          isSavedFolder
+                                            ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
+                                            : 'bg-white dark:bg-[#111b21] border-gray-200 dark:border-[#2f3b43] text-gray-600 dark:text-gray-300 hover:border-[#00a884]'
+                                        }`}
                                         title="Bika iyi folder muri Library yawe"
                                       >
-                                        {busy ? '...' : 'Bika'}
+                                        {busy ? (
+                                          '...'
+                                        ) : isSavedFolder ? (
+                                          <>
+                                            <Check size={10} />
+                                            <span>Saved</span>
+                                          </>
+                                        ) : (
+                                          'Bika'
+                                        )}
                                       </button>
                                     </div>
                                   );
@@ -803,15 +1128,33 @@ export default function LibraryModal({
                                       </div>
 
                                       <div className="flex items-center gap-1 shrink-0">
-                                        <button
-                                          type="button"
-                                          disabled={busy}
-                                          onClick={() => void handleImportDriveFile(f, false)}
-                                          className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] text-[11px] font-semibold text-gray-700 dark:text-gray-200 hover:border-[#00a884] cursor-pointer disabled:opacity-50"
-                                          title="Bika muri Library"
-                                        >
-                                          {busy ? '...' : 'Save'}
-                                        </button>
+                                        {(() => {
+                                          const isSavedFile = savedCloudFileIdSet.has(f.id);
+                                          return (
+                                            <button
+                                              type="button"
+                                              disabled={busy}
+                                              onClick={() => void handleImportDriveFile(f, false)}
+                                              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
+                                                isSavedFile
+                                                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
+                                                  : 'bg-white dark:bg-[#111b21] border-gray-200 dark:border-[#2f3b43] text-gray-700 dark:text-gray-200 hover:border-[#00a884]'
+                                              }`}
+                                              title="Bika muri Library"
+                                            >
+                                              {busy ? (
+                                                '...'
+                                              ) : isSavedFile ? (
+                                                <>
+                                                  <Check size={11} />
+                                                  <span>Saved</span>
+                                                </>
+                                              ) : (
+                                                'Save'
+                                              )}
+                                            </button>
+                                          );
+                                        })()}
                                         <button
                                           type="button"
                                           disabled={busy}
@@ -842,10 +1185,32 @@ export default function LibraryModal({
                           )}
 
                           {driveFolders.length === 0 && driveFilesOnly.length === 0 && !cloudIntegration.isConnectingDrive && (
-                            <div className="py-8 text-center space-y-1.5 text-gray-500 dark:text-[#8696a0]">
+                            <div className="py-8 text-center space-y-2.5 text-gray-500 dark:text-[#8696a0]">
                               <FolderOpen size={28} className="mx-auto text-gray-300 dark:text-gray-600" />
-                              <p className="text-xs font-semibold">Iyi folder ya Google Drive iracyari ubusa.</p>
-                              <p className="text-[11px] text-gray-400">Nta PDF, Google Doc, Sheet cyangwa amadosiye abonetse muri aka gace.</p>
+                              <div className="space-y-1">
+                                <p className="text-xs font-semibold">Iyi folder ya Google Drive iracyari ubusa.</p>
+                                <p className="text-[11px] text-gray-400">
+                                  {cloudIntegration.driveNeedsReauth || !cloudIntegration.driveToken
+                                    ? 'Session ya Google Drive yarangiye cyangwa ikeneye kuvugururwa kugira ngo yerekane amadosiye.'
+                                    : 'Nta PDF, Google Doc, Sheet cyangwa amadosiye abonetse muri aka gace.'}
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => void cloudIntegration.switchDriveScopeMode('all')}
+                                  className="px-3 py-1.5 rounded-xl bg-[#00a884] hover:bg-[#075E54] text-white text-xs font-semibold cursor-pointer"
+                                >
+                                  Reba Drive Yose (All Folders &amp; Files)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void cloudIntegration.refreshGoogleDrive(driveSearch)}
+                                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#2f3b43] text-xs font-semibold text-gray-700 dark:text-gray-200 hover:border-[#00a884] cursor-pointer"
+                                >
+                                  Refresh
+                                </button>
+                              </div>
                             </div>
                           )}
                         </div>
@@ -873,6 +1238,7 @@ export default function LibraryModal({
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 max-h-60 overflow-y-auto pr-1">
                             {cloudIntegration.photosItems.map((photo) => {
                               const busy = importingCloudId === photo.id;
+                              const isSavedPhoto = savedCloudFileIdSet.has(photo.id);
                               return (
                                 <div
                                   key={photo.id}
@@ -883,18 +1249,39 @@ export default function LibraryModal({
                                     alt={photo.filename}
                                     className="w-full h-24 object-cover"
                                   />
-                                  <div className="p-2 flex items-center justify-between gap-1">
-                                    <span className="text-[11px] text-gray-700 dark:text-gray-200 truncate">
+                                  <div className="p-2 space-y-1.5">
+                                    <span className="block text-[11px] text-gray-700 dark:text-gray-200 truncate">
                                       {photo.filename}
                                     </span>
-                                    <button
-                                      type="button"
-                                      disabled={busy}
-                                      onClick={() => void handleImportPhotoItem(photo, true)}
-                                      className="px-2 py-1 rounded-lg bg-[#00a884] text-white text-[10px] font-semibold shrink-0 cursor-pointer disabled:opacity-50"
-                                    >
-                                      {busy ? '...' : 'Analyze'}
-                                    </button>
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => void handleImportPhotoItem(photo, false)}
+                                        className={`inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-semibold cursor-pointer disabled:opacity-50 ${
+                                          isSavedPhoto
+                                            ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
+                                            : 'bg-white dark:bg-[#111b21] border-gray-200 dark:border-[#2f3b43] text-gray-700 dark:text-gray-200 hover:border-[#00a884]'
+                                        }`}
+                                      >
+                                        {busy ? '...' : isSavedPhoto ? (
+                                          <>
+                                            <Check size={10} />
+                                            <span>Saved</span>
+                                          </>
+                                        ) : (
+                                          'Save'
+                                        )}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => void handleImportPhotoItem(photo, true)}
+                                        className="flex-1 px-2 py-1 rounded-lg bg-[#00a884] text-white text-[10px] font-semibold shrink-0 cursor-pointer disabled:opacity-50"
+                                      >
+                                        {busy ? '...' : 'Analyze'}
+                                      </button>
+                                    </div>
                                   </div>
                                 </div>
                               );
@@ -1050,9 +1437,7 @@ export default function LibraryModal({
                                   </span>
                                 </div>
                                 <p className="text-[11px] text-gray-500 dark:text-[#8696a0] line-clamp-2 leading-relaxed">
-                                  {item.textContent
-                                    ? item.textContent.slice(0, 140)
-                                    : item.fileName}
+                                  {item.summary || item.previewText || (item.textContent ? item.textContent.slice(0, 140) : item.fileName)}
                                 </p>
                               </div>
                             )}
@@ -1069,6 +1454,37 @@ export default function LibraryModal({
                                 <p className="text-[11px] text-gray-500 dark:text-[#8696a0] truncate">
                                   {formatSourceLabel(item.source)} · {item.sizeLabel} · {item.folderName}
                                 </p>
+                                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                                      item.indexingStatus === 'indexed'
+                                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/60'
+                                        : item.indexingStatus === 'processing'
+                                          ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-300 border border-blue-200/60'
+                                          : item.indexingStatus === 'failed'
+                                            ? 'bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 border border-red-200/60'
+                                            : 'bg-gray-100 dark:bg-[#2a3942] text-gray-600 dark:text-gray-300'
+                                    }`}
+                                  >
+                                    {item.indexingStatus === 'indexed' && <Check size={10} />}
+                                    {item.indexingStatus === 'processing' && <Loader2 size={10} className="animate-spin" />}
+                                    <span>
+                                      {item.indexingStatus === 'indexed'
+                                        ? `Indexed (${item.chunkCount || 0})`
+                                        : item.indexingStatus === 'processing'
+                                          ? 'Processing...'
+                                          : item.indexingStatus === 'failed'
+                                            ? 'Failed (Retry)'
+                                            : 'Unindexed'}
+                                    </span>
+                                  </span>
+
+                                  {item.subject && (
+                                    <span className="px-2 py-0.5 rounded-md bg-emerald-500/10 text-[#075E54] dark:text-[#00FF88] text-[10px] font-medium border border-[#00a884]/20 truncate max-w-[140px]">
+                                      {item.subject}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
 
                               {/* Folder selector + primary actions */}
@@ -1108,10 +1524,10 @@ export default function LibraryModal({
                                     <Paperclip size={14} />
                                   </button>
 
-                                  {(item.imageUrl || item.fileDataUrl || item.textContent) && (
+                                  {(item.imageUrl || item.fileDataUrl || item.textContent || item.storagePath || item.hasFullText || item.hasBinaryFile) && (
                                     <button
                                       type="button"
-                                      onClick={() => handleDownloadLibraryItem(item)}
+                                      onClick={() => void handleDownloadLibraryItem(item)}
                                       title="Download"
                                       className="p-2 rounded-xl bg-gray-100 dark:bg-[#182229] hover:bg-gray-200 dark:hover:bg-[#2a3942] text-gray-700 dark:text-gray-200 transition-colors cursor-pointer"
                                     >
@@ -1145,6 +1561,20 @@ export default function LibraryModal({
                           </div>
                         );
                       })}
+                    </div>
+                  )}
+
+                  {hasMore && onLoadMore && (
+                    <div className="pt-2 flex justify-center">
+                      <button
+                        type="button"
+                        disabled={isLoadingMore}
+                        onClick={() => void onLoadMore()}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#2f3b43] hover:border-[#00a884] text-xs font-semibold text-gray-700 dark:text-gray-200 shadow-2xs transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        {isLoadingMore && <Loader2 size={14} className="animate-spin text-[#00a884]" />}
+                        <span>{isLoadingMore ? 'Loading more...' : 'Load more Library items'}</span>
+                      </button>
                     </div>
                   )}
                 </>

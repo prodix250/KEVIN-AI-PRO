@@ -326,7 +326,33 @@ service cloud.firestore {
 
     function isValidUserLibraryItem(data, userId, itemId) {
       return data.keys().hasAll(['itemId', 'userId', 'title', 'fileName', 'kind', 'mimeType', 'sizeLabel', 'folderName', 'source', 'createdAt', 'updatedAt']) &&
-             data.keys().hasOnly(['itemId', 'userId', 'title', 'fileName', 'kind', 'mimeType', 'sizeLabel', 'folderName', 'source', 'imageUrl', 'fileDataUrl', 'textContent', 'externalUrl', 'cloudFileId', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'itemId',
+               'userId',
+               'title',
+               'fileName',
+               'kind',
+               'mimeType',
+               'sizeLabel',
+               'folderName',
+               'source',
+               'imageUrl',
+               'fileDataUrl',
+               'textContent',
+               'externalUrl',
+               'cloudFileId',
+               'subject',
+               'topics',
+               'indexingStatus',
+               'chunkCount',
+               'storagePath',
+               'summary',
+               'processingStartedAt',
+               'indexedAt',
+               'lastProcessingError',
+               'createdAt',
+               'updatedAt'
+             ]) &&
              data.itemId is string &&
              isValidId(data.itemId) &&
              data.itemId == itemId &&
@@ -358,6 +384,143 @@ service cloud.firestore {
              (!('textContent' in data) || (data.textContent is string && data.textContent.size() <= 150000)) &&
              (!('externalUrl' in data) || (data.externalUrl is string && data.externalUrl.size() <= 2000)) &&
              (!('cloudFileId' in data) || (data.cloudFileId is string && data.cloudFileId.size() <= 256)) &&
+             (!('subject' in data) || (data.subject is string && data.subject.size() <= 100)) &&
+             (!('topics' in data) || (data.topics is list && data.topics.size() <= 25 && (data.topics.size() == 0 || (data.topics[0] is string && data.topics[0].size() <= 80)))) &&
+             (!('indexingStatus' in data) || (data.indexingStatus is string && data.indexingStatus.size() <= 20 && data.indexingStatus in ['unindexed', 'pending', 'processing', 'indexed', 'failed'])) &&
+             (!('chunkCount' in data) || (data.chunkCount is number && data.chunkCount >= 0)) &&
+             (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500)) &&
+             (!('summary' in data) || (data.summary is string && data.summary.size() <= 2000)) &&
+             (!('processingStartedAt' in data) || data.processingStartedAt is timestamp) &&
+             (!('indexedAt' in data) || data.indexedAt is timestamp) &&
+             (!('lastProcessingError' in data) || (data.lastProcessingError is string && data.lastProcessingError.size() <= 400)) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidUserLibraryChunk(data, userId, chunkId) {
+      return data.keys().hasAll([
+               'chunkId',
+               'itemId',
+               'userId',
+               'chunkIndex',
+               'subject',
+               'title',
+               'fileName',
+               'pageOrSection',
+               'mimeType',
+               'content',
+               'keywords',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'chunkId',
+               'itemId',
+               'userId',
+               'chunkIndex',
+               'subject',
+               'title',
+               'fileName',
+               'pageOrSection',
+               'mimeType',
+               'content',
+               'keywords',
+               'topics',
+               'tokenCount',
+               'embedding',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.chunkId is string &&
+             isValidId(data.chunkId) &&
+             data.chunkId == chunkId &&
+             data.itemId is string &&
+             isValidId(data.itemId) &&
+             data.userId is string &&
+             isValidId(data.userId) &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.chunkIndex is number &&
+             data.chunkIndex >= 0 &&
+             data.subject is string &&
+             data.subject.size() <= 100 &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 200 &&
+             data.fileName is string &&
+             data.fileName.size() >= 1 &&
+             data.fileName.size() <= 200 &&
+             data.pageOrSection is string &&
+             data.pageOrSection.size() <= 160 &&
+             data.mimeType is string &&
+             data.mimeType.size() <= 128 &&
+             data.content is string &&
+             data.content.size() >= 1 &&
+             data.content.size() <= 12000 &&
+             data.keywords is list &&
+             data.keywords.size() <= 40 &&
+             (data.keywords.size() == 0 || (data.keywords[0] is string && data.keywords[0].size() <= 64)) &&
+             (!('topics' in data) || (data.topics is list && data.topics.size() <= 25 && (data.topics.size() == 0 || (data.topics[0] is string && data.topics[0].size() <= 80)))) &&
+             (!('tokenCount' in data) || (data.tokenCount is number && data.tokenCount >= 0)) &&
+             (!('embedding' in data) || (data.embedding is list && data.embedding.size() <= 3072 && (data.embedding.size() == 0 || data.embedding[0] is number))) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidUserCloudIntegration(data, userId, integrationId) {
+      return data.keys().hasAll(['integrationId', 'userId', 'provider', 'connected', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'integrationId',
+               'userId',
+               'provider',
+               'connected',
+               'accountEmail',
+               'accountName',
+               'tokenExpiresAt',
+               'lastFolderId',
+               'lastFolderName',
+               'cachedItems',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             !('accessToken' in data) &&
+             data.integrationId is string &&
+             isValidId(data.integrationId) &&
+             data.integrationId == integrationId &&
+             data.integrationId in ['googleDrive', 'googlePhotos'] &&
+             data.userId is string &&
+             isValidId(data.userId) &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.provider is string &&
+             data.provider.size() <= 32 &&
+             data.provider in ['google_drive', 'google_photos'] &&
+             data.connected is bool &&
+             (!('accountEmail' in data) || (data.accountEmail is string && data.accountEmail.size() <= 160)) &&
+             (!('accountName' in data) || (data.accountName is string && data.accountName.size() <= 120)) &&
+             (!('tokenExpiresAt' in data) || (data.tokenExpiresAt is number && data.tokenExpiresAt >= 0)) &&
+             (!('lastFolderId' in data) || (data.lastFolderId is string && data.lastFolderId.size() <= 256)) &&
+             (!('lastFolderName' in data) || (data.lastFolderName is string && data.lastFolderName.size() <= 160)) &&
+             (!('cachedItems' in data) || (
+               data.cachedItems is list &&
+               data.cachedItems.size() <= 100 &&
+               (data.cachedItems.size() == 0 || (
+                 data.cachedItems[0] is map &&
+                 data.cachedItems[0].keys().hasAll(['id', 'name', 'mimeType', 'isFolder', 'sizeLabel']) &&
+                 data.cachedItems[0].keys().hasOnly(['id', 'name', 'mimeType', 'isFolder', 'sizeLabel', 'parentId', 'webViewLink']) &&
+                 data.cachedItems[0].id is string &&
+                 data.cachedItems[0].id.size() <= 256 &&
+                 data.cachedItems[0].name is string &&
+                 data.cachedItems[0].name.size() <= 200 &&
+                 data.cachedItems[0].mimeType is string &&
+                 data.cachedItems[0].mimeType.size() <= 128 &&
+                 data.cachedItems[0].isFolder is bool &&
+                 data.cachedItems[0].sizeLabel is string &&
+                 data.cachedItems[0].sizeLabel.size() <= 32 &&
+                 (!('parentId' in data.cachedItems[0]) || (data.cachedItems[0].parentId is string && data.cachedItems[0].parentId.size() <= 256)) &&
+                 (!('webViewLink' in data.cachedItems[0]) || (data.cachedItems[0].webViewLink is string && data.cachedItems[0].webViewLink.size() <= 500))
+               ))
+             )) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -460,6 +623,8 @@ service cloud.firestore {
           isValidId(itemId) &&
           isOwner(userId) &&
           isValidUserLibraryItem(incoming(), userId, itemId) &&
+          (!('processingStartedAt' in incoming()) || incoming().processingStartedAt == request.time) &&
+          (!('indexedAt' in incoming()) || incoming().indexedAt == request.time) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
 
@@ -473,11 +638,128 @@ service cloud.firestore {
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'fileName', 'folderName', 'imageUrl', 'fileDataUrl', 'textContent', 'externalUrl', 'updatedAt']);
+          (!incoming().diff(existing()).affectedKeys().hasAny(['processingStartedAt']) || (('processingStartedAt' in incoming()) && incoming().processingStartedAt == request.time)) &&
+          (!incoming().diff(existing()).affectedKeys().hasAny(['indexedAt']) || (('indexedAt' in incoming()) && incoming().indexedAt == request.time)) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'fileName',
+            'sizeLabel',
+            'folderName',
+            'imageUrl',
+            'fileDataUrl',
+            'textContent',
+            'externalUrl',
+            'subject',
+            'topics',
+            'indexingStatus',
+            'chunkCount',
+            'storagePath',
+            'summary',
+            'processingStartedAt',
+            'indexedAt',
+            'lastProcessingError',
+            'updatedAt'
+          ]);
 
         allow delete: if isSignedIn() &&
           isValidId(userId) &&
           isValidId(itemId) &&
+          isOwner(userId) &&
+          existing().userId == request.auth.uid;
+      }
+
+      // --- Subcollection: /users/{userId}/libraryChunks/{chunkId} (Per-User Indexed Chunks for AI Retrieval) ---
+      match /libraryChunks/{chunkId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(chunkId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow list: if isSignedIn() && isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(chunkId) &&
+          isOwner(userId) &&
+          isValidUserLibraryChunk(incoming(), userId, chunkId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId)/library/$(incoming().itemId)) &&
+          get(/databases/$(database)/documents/users/$(userId)/library/$(incoming().itemId)).data.userId == request.auth.uid;
+
+        allow update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(chunkId) &&
+          isOwner(userId) &&
+          isValidUserLibraryChunk(incoming(), userId, chunkId) &&
+          existing().userId == request.auth.uid &&
+          incoming().chunkId == existing().chunkId &&
+          incoming().itemId == existing().itemId &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'chunkIndex',
+            'subject',
+            'title',
+            'fileName',
+            'pageOrSection',
+            'content',
+            'keywords',
+            'topics',
+            'tokenCount',
+            'embedding',
+            'updatedAt'
+          ]);
+
+        allow delete: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(chunkId) &&
+          isOwner(userId) &&
+          existing().userId == request.auth.uid;
+      }
+
+      // --- Subcollection: /users/{userId}/integrations/{integrationId} (Per-User Cloud Drive/Photos State) ---
+      match /integrations/{integrationId} {
+        allow get: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(integrationId) &&
+          integrationId in ['googleDrive', 'googlePhotos'] &&
+          isOwner(userId) &&
+          existing().userId == request.auth.uid;
+
+        allow list: if false;
+
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(integrationId) &&
+          isOwner(userId) &&
+          isValidUserCloudIntegration(incoming(), userId, integrationId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(integrationId) &&
+          isOwner(userId) &&
+          isValidUserCloudIntegration(incoming(), userId, integrationId) &&
+          existing().userId == request.auth.uid &&
+          incoming().integrationId == existing().integrationId &&
+          incoming().userId == existing().userId &&
+          incoming().provider == existing().provider &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'connected',
+            'accountEmail',
+            'accountName',
+            'accessToken',
+            'tokenExpiresAt',
+            'lastFolderId',
+            'lastFolderName',
+            'cachedItems',
+            'updatedAt'
+          ]);
+
+        allow delete: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(integrationId) &&
           isOwner(userId) &&
           existing().userId == request.auth.uid;
       }

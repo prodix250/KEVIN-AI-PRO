@@ -6,6 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, Modality, ThinkingLevel, Type, type FunctionDeclaration, type LiveServerMessage } from '@google/genai';
+import { extractText as extractPdfPagesWithUnpdf } from 'unpdf';
 import { startDailyNewsScheduler, syncDueNewsBriefings } from './serverNewsScheduler';
 import {
   analyzeVideoLinkForChat,
@@ -91,6 +92,10 @@ const KEVIN_SYSTEM_INSTRUCTION = `You are Izi AI,
   * Treat all uploaded question photos as study practice, self-review, or checking completed work.
   * Carefully transcribe/identify EVERY question visible in the image(s) in order and provide complete, accurate answers with clear step-by-step explanations (and verify/grade the user's answers if they ask to check how they did).
 - Documents: When files (PDF, Word, or text) are attached, summarize, extract key points, or answer questions with high precision.
+- AUTOMATIC USER LIBRARY RETRIEVAL & SOURCE CITATIONS:
+  * When an attached file named "Library_Grounded_Evidence.txt" or context marked "=== [AUTOMATIC INTELLIGENT LIBRARY RETRIEVAL" is present, answer primarily using the user's verified personal Library evidence ("Library First" policy).
+  * Explicitly cite the document name and page or section reference whenever quoting or extracting information from the evidence (e.g., "[Source: Database_Normalization.pdf, Page 3]" or in Kinyarwanda "[Inyandiko: Database_Normalization.pdf, Ipaji 3]").
+  * If the retrieval status indicates that the Library does not contain notes on the topic, clearly state this in the user's language and provide an accurate answer using general knowledge without inventing fake citations or fake page numbers.
 
 6. CODE & MATH FORMATTING:
 - Format all code snippets cleanly in standard fenced code blocks with language tags (e.g., \`\`\`python, \`\`\`javascript).
@@ -2006,7 +2011,7 @@ async function startServer() {
         return;
       }
 
-      const sttModels = ['gemini-3.5-transcribe', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+      const sttModels = ['gemini-3.5-transcribe', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
       let lastErr: unknown = null;
       const invalidKeys = new Set<string>();
 
@@ -2300,7 +2305,7 @@ Most speakers speak Kinyarwanda (or natural Kinyarwanda mixed with French/Englis
         return;
       }
 
-      const wakeModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+      const wakeModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
       const routeDeadlineMs = Date.now() + 5000;
       let lastErr: unknown = null;
       const invalidKeys = new Set<string>();
@@ -2525,7 +2530,7 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
       const modelErrors: string[] = [];
       const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const invalidKeys = new Set<string>();
-      const waModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+      const waModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
 
       for (const model of waModels) {
         const waHasFallback = model !== waModels[waModels.length - 1];
@@ -3016,8 +3021,11 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
       let lastErr: unknown = null;
       const chatModelErrors: string[] = [];
       let streamStarted = false;
-      const isExplicitDeviceCommand = !isVideoLinkTurn && (
-        /(?:hamagar|terefon|oherez|curang|subiriz|budasubij|indirimbo|muzika|umuzik|miziki|ijwi|komeza|subiramo|ongeraho|fungur|fungir|shakish|nshakir|mpamagar|umvir|urutonde|auto[\s_-]*reply)|\b(call|dial|sms|send|whatsapp|youtube|play|song|music|audio\s*mack|audiomack|lark\s*player|larkplayer|lark|playlist|shuffle|repeat|loop|equalizer|eq|bass\s*boost|virtualizer|surround|reverb|loudness|preamp|treble|sleep\s*timer|lyrics|queue|next|previous|prev|volume|mute|unmute|favorite|repost|follow|download|offline|trending|library|ringtone|artists|albums|folders|now\s*playing|kamera|camera|funga|hagarika|pause|stop|resume|subukura|open|instagram|tiktok|spotify|maps|facebook|chrome|settings|subiza|unread)\b/i.test(latestUserText)
+      const isExplicitWebSearchAsk = /\b(?:google|search|news|weather|forecast|score|scores|standings|price|exchange\s*rate|latest|today|current)\b|(?:shakish|nshakir|amakuru|ikirere|ibiciro|uyu\s*munsi|mu\s*mahanga)/i.test(latestUserText);
+      const isExplicitDeviceCommand = !isVideoLinkTurn && !isExplicitWebSearchAsk && (
+        /(?:hamagar|terefon|mpamagar|oherez.*(?:sms|ubutumwa|whatsapp)|subiriz.*whatsapp|budasubij|curang|indirimbo|muzika|umuzik|miziki|auto[\s_-]*reply|fungur(?:a|ira)\s+(?:youtube|whatsapp|lark|audiomack|camera|kamera|instagram|tiktok|spotify|maps|facebook|chrome|settings))/i.test(latestUserText)
+        || /\b(call|dial|sms|whatsapp|youtube|audiomack|lark\s*player|larkplayer|playlist|shuffle|repeat|loop|equalizer|eq|bass\s*boost|virtualizer|surround|reverb|loudness|preamp|treble|sleep\s*timer|lyrics|queue|kamera|camera|auto[\s_-]*reply|unread)\b/i.test(latestUserText)
+        || /\b(play|open)\s+(?:youtube|whatsapp|lark|audiomack|camera|music|song|instagram|tiktok|spotify|maps|facebook|chrome|settings)\b/i.test(latestUserText)
         || /(?:60\s*hz|230\s*hz|910\s*hz|3\.6\s*khz|14\s*khz)/i.test(latestUserText)
         || (/\bbass\b/i.test(latestUserText) && /(?:ongera|gabanya|shyira|hindur|fungur|funga|zimya|\bboost\b|\bset\b|\d+\s*%)/i.test(latestUserText))
       );
@@ -3042,19 +3050,17 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
       );
       const modelsToTry = isVideoLinkTurn
         ? (needsDeepVideoModel
-            ? ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen']
-            : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'])
+            ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+            : ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'])
         : hasAudioAttachment
-          ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash']
-          : fastAnswersEnabled
-            ? ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash']
-            : shouldTryWebSearch
-              ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
-              : selectedModel === 'Prodix pro'
-                ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
-                : selectedModel === 'Kevin 1.3 Lite'
-                  ? ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash']
-                  : ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+          ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+          : shouldTryWebSearch
+            ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+            : fastAnswersEnabled
+              ? ['gemini-3.1-flash-lite', 'gemini-4-hydrogen']
+              : selectedModel === 'Kevin 1.3 Lite'
+                ? ['gemini-3.1-flash-lite', 'gemini-4-hydrogen']
+                : ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
 
       const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const firstModelTimeoutMs = isVideoLinkTurn
@@ -3062,7 +3068,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
         : fastAnswersEnabled && !shouldTryWebSearch
           ? 4500
           : shouldTryWebSearch
-            ? 9500
+            ? 11000
             : (hasAudioAttachment ? 10500 : 6500);
 
       const ensureStreamHeaders = () => {
@@ -3181,9 +3187,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
         }
 
         const phaseModels = phase === 'rss_text'
-          ? (selectedModel === 'Prodix pro'
-              ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
-              : ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'])
+          ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
           : modelsToTry;
 
         let jumpToNextPhase = false;
@@ -3193,11 +3197,9 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
           const modelThinkingConfig = modelName === 'gemini-4-hydrogen'
             ? {
                 thinkingConfig: {
-                  thinkingLevel: fastAnswersEnabled && phase !== 'video_media'
-                    ? ThinkingLevel.MINIMAL
-                    : (selectedModel === 'Prodix pro' && phase !== 'video_media')
-                      ? ThinkingLevel.MEDIUM
-                      : ThinkingLevel.LOW,
+                  thinkingLevel: (selectedModel === 'Prodix pro' && !fastAnswersEnabled && phase !== 'video_media')
+                    ? ThinkingLevel.MEDIUM
+                    : ThinkingLevel.LOW,
                 },
               }
             : modelName === 'gemini-3.1-flash-lite'
@@ -3320,8 +3322,9 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                   }
                 }
 
-                // Require real Google Search grounding chunks during search phase; never accept ungrounded memory answers
-                if (phase === 'search' && googleSearchChunkCount === 0) {
+                const needsFreshSearchCitations = isExplicitWebSearchAsk || /\b(202[5-9]|who\s+is\s+(?:the\s+)?(?:current|new|president|coach|manager|ceo)|happening|standings|results?|winners?|won)\b|(?:uyoboye|perezida|umutoza|amanota|ibitego|ikipe\s+yatsinze|ryari|ubu\s+kuri)/i.test(latestUserText);
+                // If search returned 0 grounding chunks on a live/timely question or empty output, fall back cleanly to RSS live context
+                if (phase === 'search' && googleSearchChunkCount === 0 && (needsFreshSearchCitations || !accumulatedText.trim())) {
                   throw new Error('UNGROUNDED_SEARCH_NO_CHUNKS');
                 }
 
@@ -3383,7 +3386,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                         parts: [...lastTurnParts, { text: `\n\n${continuePromptText}` }],
                       },
                     ];
-                    const midRescueModels = Array.from(new Set(['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'])).slice(0, 2);
+                    const midRescueModels = Array.from(new Set(['gemini-4-hydrogen', 'gemini-3.1-flash-lite']));
                     for (const rescueModel of midRescueModels) {
                       try {
                         const rescuePromise = ai.models.generateContent({
@@ -3486,7 +3489,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                     continue;
                   }
                   // Try bounded non-streaming generateContent rescue across reliable GA fallback models
-                  const rescueModels = Array.from(new Set([modelName, 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']));
+                  const rescueModels = Array.from(new Set([modelName, 'gemini-4-hydrogen', 'gemini-3.1-flash-lite']));
                   for (const rescueModel of rescueModels) {
                     try {
                       const fallbackPromise = ai.models.generateContent({
@@ -3650,7 +3653,7 @@ STRICT FILTERING RULES:
         trimmedReply ? `LATEST ASSISTANT REPLY (context only):\n${trimmedReply.slice(0, 1200)}` : '',
       ].filter(Boolean).join('\n\n');
 
-      const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+      const models = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
       for (const modelName of models) {
         for (const key of availableKeys) {
           try {
@@ -3760,7 +3763,7 @@ STRICT RULES:
 STORED MEMORIES:
 ${memoryLines}`;
 
-      const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+      const models = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
       for (const modelName of models) {
         for (const key of availableKeys) {
           try {
@@ -3853,7 +3856,7 @@ RULES:
 - If the user is only asking a question (e.g. "What do you remember about my coding experience?", "Uzi iki kuri njye?"), return "operations": [] and answer accurately using EXISTING MEMORIES.
 - If the user tells you new durable information, corrects an existing fact/preference, or asks you to forget something, include the exact "add", "update" (with existing "id"), or "delete" (with existing "id") operations and confirm clearly in "reply".`;
 
-      const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+      const models = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
       for (const modelName of models) {
         for (const key of availableKeys) {
           try {
@@ -3919,12 +3922,13 @@ RULES:
 
   app.post('/api/library/extract', async (req: Request, res: Response) => {
     try {
-      const { base64, mimeType, fileName, customApiKey, customApiKeys } = req.body as {
+      const { base64, mimeType, fileName, customApiKey, customApiKeys, preferOcr } = req.body as {
         base64?: string;
         mimeType?: string;
         fileName?: string;
         customApiKey?: string;
         customApiKeys?: string[];
+        preferOcr?: boolean;
       };
 
       const rawBase64 = typeof base64 === 'string'
@@ -3935,24 +3939,142 @@ RULES:
         return;
       }
 
-      const availableKeys = getServerApiKeys(customApiKeys || customApiKey);
-      if (availableKeys.length === 0) {
-        res.status(500).json({ error: 'Nta Gemini API key yabonetse.' });
-        return;
-      }
-
       const cleanMime = typeof mimeType === 'string' && mimeType.trim()
-        ? mimeType.trim()
+        ? mimeType.trim().toLowerCase()
         : 'application/pdf';
       const safeName = typeof fileName === 'string' && fileName.trim()
         ? fileName.trim().slice(0, 180)
         : 'Document';
       const isImage = cleanMime.startsWith('image/');
-      const prompt = isImage
-        ? `Extract any visible text (OCR) accurately and provide a concise factual description of what is shown in "${safeName}" so the user can search and analyze this image later.`
-        : `Extract the full readable text, headings, tables, and key data cleanly from "${safeName}" without omitting details or inventing information. Output clean plain text / markdown only.`;
+      const isPdf = cleanMime === 'application/pdf' || safeName.toLowerCase().endsWith('.pdf');
 
-      const extractModels = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+      const decodedBuffer = Buffer.from(rawBase64, 'base64');
+      if (decodedBuffer.length === 0) {
+        res.status(400).json({ error: `Uploaded file "${safeName}" is empty.` });
+        return;
+      }
+      if (decodedBuffer.length > 35 * 1024 * 1024) {
+        res.status(413).json({ error: `File "${safeName}" exceeds the 35 MB extraction payload limit.` });
+        return;
+      }
+
+      // Deterministic per-page native PDF extraction first when PDF header is valid
+      let nativePdfText = '';
+      let pdfTotalPages = 0;
+      let pdfLikelyScanned = false;
+      let pdfUnpdfError: string | null = null;
+
+      if (isPdf) {
+        const headerAscii = decodedBuffer.subarray(0, Math.min(1024, decodedBuffer.length)).toString('ascii');
+        if (!headerAscii.includes('%PDF-')) {
+          res.status(422).json({ error: `Invalid or corrupted PDF file "${safeName}" (missing %PDF- signature).` });
+          return;
+        }
+
+        try {
+          const parsedPdf = await extractPdfPagesWithUnpdf(new Uint8Array(decodedBuffer), {
+            mergePages: false,
+          });
+          const pages = Array.isArray(parsedPdf?.text) ? parsedPdf.text : [];
+          pdfTotalPages = Number(parsedPdf?.totalPages) || pages.length;
+
+          const nonEmptyPages = pages.filter((p) => String(p || '').trim().length >= 30).length;
+          const totalNativeChars = pages.reduce((acc, p) => acc + String(p || '').trim().length, 0);
+          const avgCharsPerPage = pdfTotalPages > 0 ? totalNativeChars / pdfTotalPages : 0;
+          pdfLikelyScanned =
+            totalNativeChars < 80 ||
+            avgCharsPerPage < 40 ||
+            (pdfTotalPages > 0 && nonEmptyPages / pdfTotalPages < 0.5);
+
+          if (totalNativeChars > 0) {
+            const pageBlocks = pages.map((rawPage, idx) => {
+              const cleanedPage = String(rawPage || '').replace(/\r\n/g, '\n').trim();
+              if (!cleanedPage) {
+                return `[Page ${idx + 1}]\n[Scanned or image-only page]`;
+              }
+              const pageLines = cleanedPage.split('\n').map((l) => l.trim()).filter(Boolean);
+              const firstLine = pageLines[0] || '';
+              const looksLikeHeading =
+                firstLine.length >= 3 &&
+                firstLine.length <= 90 &&
+                !/[.!?]$/.test(firstLine) &&
+                pageLines.length > 1;
+              return looksLikeHeading
+                ? `[Page ${idx + 1}]\n[Section: ${firstLine}]\n${cleanedPage}`
+                : `[Page ${idx + 1}]\n${cleanedPage}`;
+            });
+            nativePdfText = [
+              `[Document: ${safeName}]`,
+              `[Format: PDF Document]`,
+              `[Total Pages: ${pdfTotalPages}]`,
+              '',
+              ...pageBlocks,
+            ]
+              .join('\n\n')
+              .slice(0, 120000);
+          }
+        } catch (pdfErr: any) {
+          const errMsg = pdfErr instanceof Error ? pdfErr.message : String(pdfErr || '');
+          if (/password/i.test(errMsg)) {
+            res.status(422).json({ error: `PDF "${safeName}" is password-protected and cannot be read without unlocking.` });
+            return;
+          }
+          pdfUnpdfError = errMsg || 'PDF text parser could not read stream.';
+        }
+
+        // Fast return for rich text PDFs unless scanned/OCR explicitly needed
+        if (nativePdfText && !pdfLikelyScanned && !preferOcr) {
+          res.json({
+            textContent: nativePdfText,
+            model: 'unpdf-native',
+            pageCount: pdfTotalPages,
+            extractionMode: 'native_pdf',
+          });
+          return;
+        }
+      }
+
+      // Gemini Multimodal OCR / Document Extraction (for Images, Scanned PDFs, or fallback)
+      const availableKeys = getServerApiKeys(customApiKeys || customApiKey);
+      if (availableKeys.length === 0) {
+        if (nativePdfText) {
+          res.json({
+            textContent: nativePdfText,
+            model: 'unpdf-native',
+            pageCount: pdfTotalPages,
+            extractionMode: 'native_pdf_partial',
+          });
+          return;
+        }
+        res.status(500).json({
+          error: pdfUnpdfError
+            ? `Failed to extract "${safeName}": ${pdfUnpdfError}`
+            : 'No Gemini API key available for OCR extraction.',
+        });
+        return;
+      }
+
+      const prompt = isImage
+        ? `Perform accurate OCR and structured content extraction on "${safeName}".
+Format your output cleanly using these markers:
+[Document: ${safeName}]
+[Section: OCR Text & Questions]
+1. Transcribe ALL readable printed and handwritten text verbatim in original language/order (including numbered questions, options A/B/C/D, code blocks, and math expressions).
+2. Convert any visible tables into clean Markdown pipe tables (| Col1 | Col2 |).
+3. Add a brief [Section: Visual Summary] describing diagrams, charts, maps, or figures if present.
+Output clean plain text / Markdown only without filler.`
+        : `Extract the complete readable text, headings, tables, code blocks, and OCR from scanned pages of "${safeName}".
+CRITICAL: Preserve exact page structure and section headings using these markers:
+[Document: ${safeName}]
+${pdfTotalPages > 0 ? `[Total Pages: ${pdfTotalPages}]\n` : ''}[Page 1]
+[Section: <heading or topic if clear>]
+<content, Markdown tables | col | col |, and verbatim code/SQL>
+
+[Page 2]
+...
+Do not summarize away details or invent text. Output clean plain text / Markdown only.`;
+
+      const extractModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
       const invalidKeys = new Set<string>();
       let lastErr: unknown = null;
 
@@ -3997,13 +4119,20 @@ RULES:
             const response = await Promise.race([
               extractPromise,
               new Promise<never>((_, reject) =>
-                setTimeout(() => reject(new Error('503 Document extract timed out')), 25000)
+                setTimeout(() => reject(new Error('503 Document extract timed out')), 30000)
               ),
             ]);
 
             const extracted = (response.text || '').trim().slice(0, 120000);
-            res.json({ textContent: extracted, model: modelName });
-            return;
+            if (extracted) {
+              res.json({
+                textContent: extracted,
+                model: modelName,
+                pageCount: pdfTotalPages || undefined,
+                extractionMode: isImage ? 'gemini_image_ocr' : 'gemini_pdf_ocr',
+              });
+              return;
+            }
           } catch (err: any) {
             lastErr = err;
             const msg = err instanceof Error ? err.message : String(err);
@@ -4020,9 +4149,261 @@ RULES:
         }
       }
 
-      res.status(500).json({ error: extractReadableError(lastErr) || 'Failed to extract file content.' });
+      if (nativePdfText) {
+        res.json({
+          textContent: nativePdfText,
+          model: 'unpdf-native-fallback',
+          pageCount: pdfTotalPages,
+          extractionMode: 'native_pdf_fallback',
+        });
+        return;
+      }
+
+      const errorMessage = extractReadableError(lastErr) || pdfUnpdfError || `Failed to extract content from "${safeName}".`;
+      res.status(500).json({ error: errorMessage });
     } catch (error) {
       res.status(500).json({ error: extractReadableError(error) || 'Failed to extract file content.' });
+    }
+  });
+
+  app.post('/api/library/embed', async (req: Request, res: Response) => {
+    try {
+      const { texts, customApiKey, customApiKeys } = req.body as {
+        texts?: string[];
+        customApiKey?: string;
+        customApiKeys?: string[];
+      };
+      if (!Array.isArray(texts) || texts.length === 0) {
+        res.status(400).json({ error: 'Missing texts array for embedding.' });
+        return;
+      }
+
+      const clientKeys: string[] = [];
+      if (customApiKey) clientKeys.push(customApiKey);
+      if (Array.isArray(customApiKeys)) clientKeys.push(...customApiKeys);
+      if (process.env.GEMINI_API_KEY) clientKeys.push(process.env.GEMINI_API_KEY);
+      if (process.env.VITE_GEMINI_API_KEY) clientKeys.push(process.env.VITE_GEMINI_API_KEY);
+      const uniqueKeys = Array.from(new Set(clientKeys.filter(Boolean)));
+
+      const keyToUse = uniqueKeys[0] || process.env.GEMINI_API_KEY || process.env.API_KEY || '';
+      const ai = new GoogleGenAI({ apiKey: keyToUse });
+
+      const embeddings: Array<number[] | null> = [];
+      for (const t of texts) {
+        try {
+          const resp = await ai.models.embedContent({
+            model: 'text-embedding-004',
+            contents: t.slice(0, 8000),
+          });
+          const values = (resp as any).embedding?.values || (resp as any).embeddings?.[0]?.values;
+          embeddings.push(Array.isArray(values) ? values : null);
+        } catch {
+          embeddings.push(null);
+        }
+      }
+
+      res.json({ embeddings });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Embedding generation failed.' });
+    }
+  });
+
+  app.post('/api/library/analyze-image-questions', async (req: Request, res: Response) => {
+    try {
+      const { base64, mimeType, fileName, userPrompt, customApiKey, customApiKeys } = req.body as {
+        base64?: string;
+        mimeType?: string;
+        fileName?: string;
+        userPrompt?: string;
+        customApiKey?: string;
+        customApiKeys?: string[];
+      };
+
+      const rawBase64 = typeof base64 === 'string'
+        ? base64.replace(/^data:[^;]+;base64,/, '').trim()
+        : '';
+      if (!rawBase64) {
+        res.status(400).json({ error: 'Missing image data.' });
+        return;
+      }
+
+      const cleanMime = typeof mimeType === 'string' && mimeType.trim()
+        ? mimeType.trim().toLowerCase()
+        : 'image/jpeg';
+      const safeName = typeof fileName === 'string' && fileName.trim()
+        ? fileName.trim().slice(0, 180)
+        : 'Exam_Image';
+
+      if (rawBase64.length > 35 * 1024 * 1024) {
+        res.status(413).json({ error: 'Image exceeds the maximum upload size limit.' });
+        return;
+      }
+
+      const availableKeys = getServerApiKeys(customApiKeys || customApiKey);
+      if (availableKeys.length === 0) {
+        res.status(500).json({ error: 'No Gemini API key available for question recognition.' });
+        return;
+      }
+
+      const prompt = `You are the expert academic question and problem recognition system for Izi AI.
+Analyze this uploaded image (which may be an exam sheet, assignment, textbook page, screenshot, quiz, code problem, or test).
+
+INSTRUCTIONS:
+1. Identify all visible questions, problems, or academic exercises.
+2. For each question:
+   - questionNumber: exact label/number (e.g., "1", "1(a)", "Question 2", "Q3")
+   - extractedText: exact verbatim text of the question, preserving all mathematical formulas, SQL syntax, programming code, equations, or grammar rules.
+   - subject: classify into one of: "SQL Database", "Database Management Systems", "Computer Organization", "English", "GIS", "C# Programming", "Mathematics", "Networking", or specify another exact subject.
+   - topic: specific sub-topic (e.g. "Database Normalization", "Primary Keys", "Pipelining", "Inheritance", "Map Projections", "Derivatives", "Subnetting").
+   - questionType: "multiple_choice", "open_ended", "code", "calculation", "diagram", "fill_in_the_blank", or "other".
+   - options: list of multiple choice options if present (e.g. ["A) ...", "B) ..."]).
+   - codeBlocks: any code snippets, SQL statements, or syntax blocks.
+   - tables: any Markdown table formatting if tables are present.
+   - diagrams: descriptions of any graphs, circuits, logic diagrams, ER diagrams, or maps.
+   - extractionConfidence: number between 0.0 and 1.0.
+   - uncertaintyNotes: report any unreadable, faint, tilted, or cropped portions without hallucinating text.
+3. If the image has quality issues (blurry, rotated, low resolution, faint handwriting), list them in "qualityIssues".
+4. Formulate 2 to 6 clean, targeted search queries in "searchQueries" suitable for retrieving reference documents from an indexed Library.
+5. Provide a clean verbatim transcription of all text in "rawTranscribedText".
+
+Return strictly valid JSON matching the schema.`;
+
+      const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      const invalidKeys = new Set<string>();
+      let lastErr: unknown = null;
+
+      for (const modelName of modelsToTry) {
+        for (let keyIdx = 0; keyIdx < availableKeys.length; keyIdx++) {
+          const key = availableKeys[keyIdx];
+          if (invalidKeys.has(key)) continue;
+
+          try {
+            const ai = new GoogleGenAI({
+              apiKey: key,
+              httpOptions: {
+                apiVersion: 'v1beta',
+                headers: { 'User-Agent': 'aistudio-build' },
+              },
+            });
+
+            const extractPromise = ai.models.generateContent({
+              model: modelName,
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    { text: prompt },
+                    ...(userPrompt ? [{ text: `User request alongside image: "${userPrompt.slice(0, 500)}"` }] : []),
+                    {
+                      inlineData: {
+                        mimeType: cleanMime,
+                        data: rawBase64,
+                      },
+                    },
+                  ],
+                },
+              ],
+              config: {
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    hasQuestions: { type: Type.BOOLEAN },
+                    overallSubject: { type: Type.STRING },
+                    overallTopics: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    searchQueries: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    qualityIssues: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    rawTranscribedText: { type: Type.STRING },
+                    questions: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          questionNumber: { type: Type.STRING },
+                          extractedText: { type: Type.STRING },
+                          subject: { type: Type.STRING },
+                          topic: { type: Type.STRING },
+                          questionType: { type: Type.STRING },
+                          options: {
+                            type: Type.ARRAY,
+                            items: { type: Type.STRING },
+                          },
+                          codeBlocks: {
+                            type: Type.ARRAY,
+                            items: { type: Type.STRING },
+                          },
+                          tables: {
+                            type: Type.ARRAY,
+                            items: { type: Type.STRING },
+                          },
+                          diagrams: {
+                            type: Type.ARRAY,
+                            items: { type: Type.STRING },
+                          },
+                          extractionConfidence: { type: Type.NUMBER },
+                          uncertaintyNotes: { type: Type.STRING },
+                        },
+                      },
+                    },
+                  },
+                },
+                ...(modelName === 'gemini-3.1-flash-lite'
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+                  : {}),
+              },
+            });
+            extractPromise.catch(() => {});
+
+            const response = await Promise.race([
+              extractPromise,
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error('503 Question extraction timed out')), 35000)
+              ),
+            ]);
+
+            const rawJsonText = (response.text || '').trim();
+            if (rawJsonText) {
+              try {
+                const parsed = JSON.parse(rawJsonText);
+                res.json({
+                  ...parsed,
+                  modelUsed: modelName,
+                });
+                return;
+              } catch (parseErr) {
+                console.warn('Question analysis JSON parse warning, falling back:', parseErr);
+              }
+            }
+          } catch (err: any) {
+            lastErr = err;
+            const msg = err instanceof Error ? err.message : String(err);
+            const readable = extractReadableError(err);
+            const combined = `${msg} ${readable}`;
+            if (isInvalidApiKeyError(err, combined)) {
+              invalidKeys.add(key);
+              break;
+            }
+            if (shouldRotateApiKey(err, combined)) {
+              break;
+            }
+          }
+        }
+      }
+
+      res.status(500).json({
+        error: extractReadableError(lastErr) || 'Question extraction failed across available models and keys.',
+      });
+    } catch (error) {
+      res.status(500).json({ error: extractReadableError(error) || 'Question analysis server error.' });
     }
   });
 
@@ -4109,18 +4490,19 @@ RULES:
         return;
       }
 
-      const voiceName = typeof setupMsg?.voiceName === 'string' && setupMsg.voiceName.trim()
-        ? setupMsg.voiceName.trim()
-        : 'Zephyr';
+      const allowedVoices = new Set(['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr']);
+      const requestedVoice = typeof setupMsg?.voiceName === 'string' ? setupMsg.voiceName.trim() : '';
+      const voiceName = allowedVoices.has(requestedVoice) ? requestedVoice : 'Zephyr';
       const setupCustom = typeof setupMsg?.customInstructions === 'string' && setupMsg.customInstructions.trim()
         ? `\n\nUSER CUSTOM INSTRUCTIONS:\n${setupMsg.customInstructions.trim()}`
         : '';
       const setupUserName = typeof setupMsg?.userName === 'string' && setupMsg.userName.trim()
         ? setupMsg.userName.trim()
         : 'Incuti yanjye';
+      const liveTimeLine = `Today in Rwanda (CAT) is ${getKigaliTodayLabel()}. Keep voice replies concise, warm, clear, and conversational unless the user asks for deep detail.`;
       const systemInstruction = typeof setupMsg?.systemInstruction === 'string' && setupMsg.systemInstruction.trim()
-        ? setupMsg.systemInstruction.trim()
-        : `${KEVIN_SYSTEM_INSTRUCTION}\n\nUser Name: '${setupUserName}'.${setupCustom}`;
+        ? `${setupMsg.systemInstruction.trim()}\n\n${liveTimeLine}`
+        : `${KEVIN_SYSTEM_INSTRUCTION}\n\n${liveTimeLine}\n\nUser Name: '${setupUserName}'.${setupCustom}`;
 
       let connected = false;
       let lastConnectErr: unknown = null;
