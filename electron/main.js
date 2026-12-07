@@ -180,6 +180,13 @@ async function createWindow() {
     minWidth: 900,
     minHeight: 620,
     title: 'Izi AI',
+    frame: false,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#111b21',
+      symbolColor: '#00FF88',
+      height: 32,
+    },
     autoHideMenuBar: true,
     show: false,
     backgroundColor: '#111b21',
