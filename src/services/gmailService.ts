@@ -8,7 +8,6 @@ import {
   signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
-  getRedirectResult,
   User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -513,19 +512,25 @@ export const signInWithGoogleForGmail = async (loginHint?: string): Promise<{
 
       const isDesktop = typeof window !== 'undefined' && /\bElectron\b/i.test(navigator.userAgent || '');
       if (isDesktop) {
-        // Check if we just returned from redirect
-        const redirectResult = await getRedirectResult(auth).catch(() => null);
-        if (redirectResult?.user) {
-          const credential = GoogleAuthProvider.credentialFromResult(redirectResult);
-          if (credential?.accessToken) {
-            await verifyGmailScopes(credential.accessToken).catch(() => {});
-            cachedAccessToken = credential.accessToken;
-            cachedNativeUser = null;
-            return { user: redirectResult.user, accessToken: cachedAccessToken };
+        try {
+          const result = await signInWithPopup(
+            auth,
+            activeProvider,
+            SafePopupRedirectResolver as unknown as PopupRedirectResolver
+          );
+          const credential = GoogleAuthProvider.credentialFromResult(result);
+          if (!credential?.accessToken) {
+            throw new Error('Failed to obtain Google OAuth access token.');
           }
+          await verifyGmailScopes(credential.accessToken).catch(() => {});
+          cachedAccessToken = credential.accessToken;
+          cachedNativeUser = null;
+          return { user: result.user, accessToken: cachedAccessToken };
+        } catch (desktopPopupErr: any) {
+          // Fallback to signInWithRedirect if popup fails on Electron
+          await signInWithRedirect(auth, activeProvider);
+          return new Promise(() => {});
         }
-        await signInWithRedirect(auth, activeProvider);
-        return new Promise(() => {}); // hang until reload/redirect completes
       }
 
       const result = await signInWithPopup(
