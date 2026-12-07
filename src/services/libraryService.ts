@@ -19,12 +19,6 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
-  deleteObject,
-  getDownloadURL,
-  ref as storageRef,
-  uploadBytes,
-} from 'firebase/storage';
-import {
   GoogleAuthProvider,
   PopupRedirectResolver,
   reauthenticateWithPopup,
@@ -32,7 +26,7 @@ import {
   signInWithPopup,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { auth, db, handleFirestoreError, OperationType, storage } from './firebaseClient';
+import { auth, db, handleFirestoreError, OperationType } from './firebaseClient';
 import { requestNativeGoogleOAuthToken, SafePopupRedirectResolver } from './gmailService';
 import { toSafeFirestoreId } from './cloudSyncService';
 import {
@@ -50,7 +44,28 @@ import {
   isCapacitorApkRuntime,
   resolveApiEndpoint,
 } from './geminiService';
+import {
+  GOOGLE_DRIVE_COMBINED_SCOPES,
+  IZI_AI_DRIVE_ROOT_FOLDER,
+  clearInMemoryDriveStorageAuth,
+  getInMemoryDriveGrantedScopes,
+  getInMemoryDriveStorageToken,
+  hasDriveFileWriteScope,
+  setInMemoryDriveStorageAuth,
+} from './googleDriveStorageService';
+import {
+  type LibraryStorageProvider,
+  type StorageLocationDescriptor,
+  deleteLibraryFileFromStorage,
+  detectStorageProvider,
+  downloadLibraryFileBlob,
+  getLibraryFileDownloadUrl,
+  uploadLibraryFileToPrimaryStorage,
+} from './storageProviderService';
 import { clearUserChunksCache } from './libraryRetrievalService';
+
+export { hasDriveFileWriteScope };
+export type { LibraryStorageProvider, StorageLocationDescriptor };
 
 export type LibraryItemKind = 'image' | 'document' | 'folder';
 export type LibraryItemSource =
@@ -87,6 +102,9 @@ export interface LibraryItem {
   indexingStatus?: LibraryIndexingStatus;
   chunkCount?: number;
   storagePath?: string;
+  storageProvider?: LibraryStorageProvider;
+  storageBucket?: string;
+  isAppOwnedDriveFile?: boolean;
   summary?: string;
   processingStartedAtMs?: number;
   indexedAtMs?: number;
@@ -143,6 +161,12 @@ export interface UpsertLibraryItemInput {
   indexingStatus?: LibraryIndexingStatus;
   chunkCount?: number;
   storagePath?: string;
+  storageProvider?: LibraryStorageProvider;
+  storageBucket?: string;
+  isAppOwnedDriveFile?: boolean;
+  driveAccessToken?: string | null;
+  onUploadProgress?: (percent: number) => void;
+  skipBinaryStorageUpload?: boolean;
   summary?: string;
   markProcessingStarted?: boolean;
   markIndexed?: boolean;
@@ -303,6 +327,26 @@ function fromFirestoreDoc(docId: string, uid: string, data: Record<string, any>)
   const fileDataUrl = typeof data.fileDataUrl === 'string' && data.fileDataUrl ? data.fileDataUrl : undefined;
   const imageUrl = typeof data.imageUrl === 'string' && data.imageUrl ? data.imageUrl : undefined;
   const storagePath = typeof data.storagePath === 'string' && data.storagePath ? data.storagePath : undefined;
+  const rawProvider =
+    data.storageProvider === 'google_drive' ||
+    data.storageProvider === 'firebase' ||
+    data.storageProvider === 'supabase'
+      ? (data.storageProvider as LibraryStorageProvider)
+      : undefined;
+  const storageProvider =
+    rawProvider ?? detectStorageProvider(uid, { storagePath }) ?? undefined;
+  const storageBucket =
+    typeof data.storageBucket === 'string' && data.storageBucket
+      ? data.storageBucket
+      : storageProvider === 'google_drive'
+        ? (source === 'google_drive' ? 'google_drive' : IZI_AI_DRIVE_ROOT_FOLDER)
+        : undefined;
+  const isAppOwnedDriveFile =
+    typeof data.isAppOwnedDriveFile === 'boolean'
+      ? data.isAppOwnedDriveFile
+      : storageProvider === 'google_drive'
+        ? source !== 'google_drive'
+        : undefined;
   const summary = typeof data.summary === 'string' && data.summary ? data.summary : undefined;
   const previewText = summary || (textContent ? textContent.trim().slice(0, 260) : undefined);
 
@@ -328,6 +372,9 @@ function fromFirestoreDoc(docId: string, uid: string, data: Record<string, any>)
     indexingStatus,
     chunkCount: typeof data.chunkCount === 'number' && Number.isFinite(data.chunkCount) ? data.chunkCount : undefined,
     storagePath,
+    storageProvider,
+    storageBucket,
+    isAppOwnedDriveFile,
     summary,
     processingStartedAtMs: toOptionalTimestampMs(data.processingStartedAt),
     indexedAtMs: toOptionalTimestampMs(data.indexedAt),
@@ -366,6 +413,9 @@ export function toLibraryMetadataItem(item: LibraryItem): LibraryItem {
     indexingStatus: item.indexingStatus,
     chunkCount: item.chunkCount,
     storagePath: item.storagePath,
+    storageProvider: item.storageProvider,
+    storageBucket: item.storageBucket,
+    isAppOwnedDriveFile: item.isAppOwnedDriveFile,
     summary: item.summary,
     processingStartedAtMs: item.processingStartedAtMs,
     indexedAtMs: item.indexedAtMs,
@@ -405,57 +455,63 @@ export async function uploadLibraryFileToStorage(
   itemId: string,
   blob: Blob,
   fileName: string,
-  mimeType?: string
-): Promise<{ storagePath: string } | null> {
+  mimeType?: string,
+  options?: {
+    driveAccessToken?: string | null;
+    onProgress?: (percent: number) => void;
+    timeoutMs?: number;
+  }
+): Promise<{
+  storagePath: string;
+  storageProvider: LibraryStorageProvider;
+  storageBucket: string;
+  cloudFileId?: string;
+  externalUrl?: string;
+} | null> {
   if (!uid || !VALID_ID_REGEX.test(uid)) return null;
   if (!itemId || !VALID_ID_REGEX.test(itemId)) return null;
   if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
   if (!blob || blob.size <= 0 || blob.size > MAX_STORAGE_UPLOAD_BYTES) return null;
 
-  const safeName = toSafeStorageFileName(fileName);
-  const objectPath = `users/${uid}/library/${itemId}/${safeName}`.slice(0, 500);
-  try {
-    const refObj = storageRef(storage, objectPath);
-    await uploadBytes(refObj, blob, {
-      contentType: mimeType || blob.type || 'application/octet-stream',
-    });
-    return { storagePath: objectPath };
-  } catch (err) {
-    console.warn('Firebase Storage upload warning (falling back safely):', err);
-    return null;
-  }
+  const uploaded = await uploadLibraryFileToPrimaryStorage(uid, itemId, blob, fileName, mimeType, {
+    driveAccessToken: options?.driveAccessToken,
+    onProgress: options?.onProgress,
+    timeoutMs: options?.timeoutMs,
+  });
+  return {
+    storagePath: uploaded.storagePath,
+    storageProvider: uploaded.storageProvider,
+    storageBucket: uploaded.storageBucket,
+    cloudFileId: uploaded.cloudFileId,
+    externalUrl: uploaded.externalUrl,
+  };
 }
 
 export async function getLibraryStorageDownloadUrl(
   uid: string,
-  storagePath?: string
+  itemOrPath: StorageLocationDescriptor | LibraryItem | string | undefined,
+  expiresInSeconds = 120
 ): Promise<string | null> {
-  if (!uid || !VALID_ID_REGEX.test(uid)) return null;
-  if (!storagePath || !storagePath.startsWith(`users/${uid}/library/`)) return null;
-  if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
+  if (!uid || !VALID_ID_REGEX.test(uid) || !itemOrPath) return null;
+  return getLibraryFileDownloadUrl(uid, itemOrPath, expiresInSeconds);
+}
 
-  try {
-    return await getDownloadURL(storageRef(storage, storagePath));
-  } catch (err) {
-    console.warn('Firebase Storage download URL warning:', err);
-    return null;
-  }
+export async function downloadLibraryStorageFileBlob(
+  uid: string,
+  itemOrPath: StorageLocationDescriptor | LibraryItem | string | undefined,
+  options?: { driveAccessToken?: string | null }
+): Promise<Blob | null> {
+  if (!uid || !VALID_ID_REGEX.test(uid) || !itemOrPath) return null;
+  return downloadLibraryFileBlob(uid, itemOrPath, options);
 }
 
 export async function deleteLibraryStorageFile(
   uid: string,
-  storagePath?: string
+  itemOrPath: StorageLocationDescriptor | LibraryItem | string | undefined,
+  options?: { driveAccessToken?: string | null }
 ): Promise<void> {
-  if (!uid || !VALID_ID_REGEX.test(uid)) return;
-  if (!storagePath || !storagePath.startsWith(`users/${uid}/library/`)) return;
-  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
-
-  try {
-    await deleteObject(storageRef(storage, storagePath));
-  } catch (err: any) {
-    if (err?.code === 'storage/object-not-found') return;
-    console.warn('Firebase Storage delete warning:', err);
-  }
+  if (!uid || !VALID_ID_REGEX.test(uid) || !itemOrPath) return;
+  await deleteLibraryFileFromStorage(uid, itemOrPath, options);
 }
 
 export async function compressImageDataUrlForLibrary(
@@ -614,7 +670,7 @@ export async function fetchLibraryItemFullContent(
     const fullItem = fromFirestoreDoc(snap.id, uid, snap.data() as Record<string, any>);
     if (!fullItem) return null;
     const storageDownloadUrl = fullItem.storagePath
-      ? (await getLibraryStorageDownloadUrl(uid, fullItem.storagePath)) || undefined
+      ? (await getLibraryStorageDownloadUrl(uid, fullItem)) || undefined
       : undefined;
     return {
       ...fullItem,
@@ -784,42 +840,98 @@ export async function upsertLibraryItemInCloud(
     safeImageUrl = await compressImageDataUrlForLibrary(input.imageUrl, MAX_IMAGE_DATA_URL_CHARS);
   }
 
-  // Offload original files (or oversized inline data URLs) to Firebase Storage
-  let resolvedStoragePath: string | undefined =
-    typeof input.storagePath === 'string' && input.storagePath.startsWith(`users/${uid}/library/`)
-      ? input.storagePath.slice(0, 490)
+  const safeCloudFileId =
+    typeof input.cloudFileId === 'string' && input.cloudFileId.trim().length > 0
+      ? input.cloudFileId.trim().slice(0, 250)
       : undefined;
 
-  let blobForStorage: Blob | null = input.rawBlob ?? null;
-  if (!blobForStorage && kind !== 'folder' && typeof input.fileDataUrl === 'string' && input.fileDataUrl.startsWith('data:')) {
-    const isOversizedInline = input.fileDataUrl.length > MAX_FILE_DATA_URL_CHARS;
-    if (isOversizedInline) {
+  let resolvedStoragePath: string | undefined =
+    typeof input.storagePath === 'string' && input.storagePath.trim().length > 0
+      ? input.storagePath.trim().slice(0, 490)
+      : undefined;
+  let resolvedStorageProvider: LibraryStorageProvider | undefined = input.storageProvider;
+  let resolvedStorageBucket: string | undefined =
+    typeof input.storageBucket === 'string' && input.storageBucket.trim().length > 0
+      ? input.storageBucket.trim().slice(0, 140)
+      : undefined;
+  let resolvedIsAppOwnedDriveFile: boolean | undefined = input.isAppOwnedDriveFile;
+  let uploadedDriveExternalUrl: string | undefined;
+  let uploadedDriveCloudFileId: string | undefined;
+  let newlyUploadedDescriptor: StorageLocationDescriptor | null = null;
+
+  if (source === 'google_drive' && safeCloudFileId) {
+    resolvedStorageProvider = resolvedStorageProvider || 'google_drive';
+    resolvedStorageBucket = resolvedStorageBucket || 'google_drive';
+    resolvedStoragePath = resolvedStoragePath || safeCloudFileId;
+    resolvedIsAppOwnedDriveFile = resolvedIsAppOwnedDriveFile ?? false;
+  } else {
+    let blobForStorage: Blob | null = input.rawBlob ?? null;
+    if (
+      !blobForStorage &&
+      !input.skipBinaryStorageUpload &&
+      kind !== 'folder' &&
+      typeof input.fileDataUrl === 'string' &&
+      input.fileDataUrl.startsWith('data:') &&
+      input.fileDataUrl.length > MAX_FILE_DATA_URL_CHARS
+    ) {
       blobForStorage = dataUrlToBlob(input.fileDataUrl);
     }
-  }
 
-  if (
-    !resolvedStoragePath &&
-    kind !== 'folder' &&
-    blobForStorage &&
-    blobForStorage.size > 0 &&
-    (blobForStorage.size > INLINE_FILE_FALLBACK_MAX_BYTES || Boolean(input.rawBlob))
-  ) {
-    const uploaded = await uploadLibraryFileToStorage(
-      uid,
-      itemId,
-      blobForStorage,
-      safeFileName,
-      safeMime
-    );
-    if (uploaded?.storagePath) {
-      resolvedStoragePath = uploaded.storagePath;
+    if (
+      !resolvedStoragePath &&
+      !input.skipBinaryStorageUpload &&
+      kind !== 'folder' &&
+      blobForStorage &&
+      blobForStorage.size > 0 &&
+      (Boolean(input.rawBlob) || blobForStorage.size > INLINE_FILE_FALLBACK_MAX_BYTES)
+    ) {
+      const explicitOrInMemoryToken = input.driveAccessToken || getInMemoryDriveStorageToken();
+      const shouldUploadToDrive =
+        source === 'local_upload' ||
+        Boolean(input.driveAccessToken) ||
+        Boolean(explicitOrInMemoryToken && hasDriveFileWriteScope());
+
+      if (shouldUploadToDrive) {
+        const uploaded = await uploadLibraryFileToPrimaryStorage(
+          uid,
+          itemId,
+          blobForStorage,
+          safeFileName,
+          safeMime,
+          {
+            driveAccessToken: input.driveAccessToken,
+            onProgress: input.onUploadProgress,
+          }
+        );
+        resolvedStoragePath = uploaded.storagePath;
+        resolvedStorageProvider = uploaded.storageProvider;
+        resolvedStorageBucket = uploaded.storageBucket;
+        resolvedIsAppOwnedDriveFile = uploaded.storageProvider === 'google_drive';
+        uploadedDriveCloudFileId = uploaded.cloudFileId;
+        uploadedDriveExternalUrl = uploaded.externalUrl;
+        newlyUploadedDescriptor = {
+          storagePath: uploaded.storagePath,
+          storageProvider: uploaded.storageProvider,
+          storageBucket: uploaded.storageBucket,
+          cloudFileId: uploaded.cloudFileId,
+          externalUrl: uploaded.externalUrl,
+          source,
+          isAppOwnedDriveFile: resolvedIsAppOwnedDriveFile,
+        };
+      }
     }
   }
 
-  // Only keep compact fileDataUrl in Firestore when no Storage object exists or for small fallback docs
+  if (resolvedStoragePath && !resolvedStorageProvider) {
+    resolvedStorageProvider = detectStorageProvider(uid, { storagePath: resolvedStoragePath }) ?? undefined;
+  }
+  if (resolvedStorageProvider === 'google_drive' && !resolvedStorageBucket) {
+    resolvedStorageBucket = source === 'google_drive' ? 'google_drive' : IZI_AI_DRIVE_ROOT_FOLDER;
+  }
+
+  // Only keep compact fileDataUrl in Firestore when no external Storage binary exists or for small inline docs
   const safeFileDataUrl =
-    !resolvedStoragePath &&
+    (!resolvedStoragePath || resolvedStorageProvider === 'google_drive') &&
     typeof input.fileDataUrl === 'string' &&
     input.fileDataUrl.trim().length > 0 &&
     input.fileDataUrl.trim().length <= MAX_FILE_DATA_URL_CHARS
@@ -834,12 +946,13 @@ export async function upsertLibraryItemInCloud(
   const safeExternalUrl =
     typeof input.externalUrl === 'string' && input.externalUrl.trim().length > 0
       ? input.externalUrl.trim().slice(0, MAX_EXTERNAL_URL_CHARS)
-      : undefined;
+      : uploadedDriveExternalUrl
+        ? uploadedDriveExternalUrl.slice(0, MAX_EXTERNAL_URL_CHARS)
+        : undefined;
 
-  const safeCloudFileId =
-    typeof input.cloudFileId === 'string' && input.cloudFileId.trim().length > 0
-      ? input.cloudFileId.trim().slice(0, 250)
-      : undefined;
+  const finalCloudFileId =
+    safeCloudFileId ||
+    (uploadedDriveCloudFileId ? uploadedDriveCloudFileId.slice(0, 250) : undefined);
 
   const safeSubject =
     typeof input.subject === 'string' && input.subject.trim().length > 0
@@ -876,12 +989,26 @@ export async function upsertLibraryItemInCloud(
   try {
     existingSnap = await getDoc(ref);
   } catch (error) {
+    if (newlyUploadedDescriptor) {
+      await deleteLibraryFileFromStorage(uid, newlyUploadedDescriptor, {
+        driveAccessToken: input.driveAccessToken,
+      }).catch(() => undefined);
+    }
     handleFirestoreError(error, OperationType.GET, path);
   }
 
   const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, any>) : null;
   if (!resolvedStoragePath && existingData?.storagePath && typeof existingData.storagePath === 'string') {
     resolvedStoragePath = existingData.storagePath;
+  }
+  if (!resolvedStorageProvider && typeof existingData?.storageProvider === 'string') {
+    resolvedStorageProvider = existingData.storageProvider as LibraryStorageProvider;
+  }
+  if (!resolvedStorageBucket && typeof existingData?.storageBucket === 'string') {
+    resolvedStorageBucket = existingData.storageBucket;
+  }
+  if (resolvedIsAppOwnedDriveFile === undefined && typeof existingData?.isAppOwnedDriveFile === 'boolean') {
+    resolvedIsAppOwnedDriveFile = existingData.isAppOwnedDriveFile;
   }
 
   if (existingSnap.exists()) {
@@ -896,11 +1023,14 @@ export async function upsertLibraryItemInCloud(
     if (safeFileDataUrl !== undefined) updatePayload.fileDataUrl = safeFileDataUrl;
     if (safeTextContent !== undefined) updatePayload.textContent = safeTextContent;
     if (safeExternalUrl !== undefined) updatePayload.externalUrl = safeExternalUrl;
+    if (finalCloudFileId !== undefined) updatePayload.cloudFileId = finalCloudFileId;
     if (safeSubject !== undefined) updatePayload.subject = safeSubject;
     if (safeTopics !== undefined) updatePayload.topics = safeTopics;
     if (input.indexingStatus !== undefined) updatePayload.indexingStatus = input.indexingStatus;
     if (safeChunkCount !== undefined) updatePayload.chunkCount = safeChunkCount;
     if (resolvedStoragePath !== undefined) updatePayload.storagePath = resolvedStoragePath;
+    if (resolvedStorageProvider !== undefined) updatePayload.storageProvider = resolvedStorageProvider;
+    if (resolvedStorageBucket !== undefined) updatePayload.storageBucket = resolvedStorageBucket;
     if (safeSummary !== undefined) updatePayload.summary = safeSummary;
     if (input.markProcessingStarted) updatePayload.processingStartedAt = serverTimestamp();
     if (input.markIndexed) updatePayload.indexedAt = serverTimestamp();
@@ -913,6 +1043,11 @@ export async function upsertLibraryItemInCloud(
     try {
       await updateDoc(ref, updatePayload);
     } catch (error) {
+      if (newlyUploadedDescriptor) {
+        await deleteLibraryFileFromStorage(uid, newlyUploadedDescriptor, {
+          driveAccessToken: input.driveAccessToken,
+        }).catch(() => undefined);
+      }
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
   } else {
@@ -933,12 +1068,14 @@ export async function upsertLibraryItemInCloud(
     if (safeFileDataUrl !== undefined) createPayload.fileDataUrl = safeFileDataUrl;
     if (safeTextContent !== undefined) createPayload.textContent = safeTextContent;
     if (safeExternalUrl !== undefined) createPayload.externalUrl = safeExternalUrl;
-    if (safeCloudFileId !== undefined) createPayload.cloudFileId = safeCloudFileId;
+    if (finalCloudFileId !== undefined) createPayload.cloudFileId = finalCloudFileId;
     if (safeSubject !== undefined) createPayload.subject = safeSubject;
     if (safeTopics !== undefined) createPayload.topics = safeTopics;
     if (safeIndexingStatus !== undefined) createPayload.indexingStatus = safeIndexingStatus;
     if (safeChunkCount !== undefined) createPayload.chunkCount = safeChunkCount;
     if (resolvedStoragePath !== undefined) createPayload.storagePath = resolvedStoragePath;
+    if (resolvedStorageProvider !== undefined) createPayload.storageProvider = resolvedStorageProvider;
+    if (resolvedStorageBucket !== undefined) createPayload.storageBucket = resolvedStorageBucket;
     if (safeSummary !== undefined) createPayload.summary = safeSummary;
     if (input.markProcessingStarted) createPayload.processingStartedAt = serverTimestamp();
     if (input.markIndexed) createPayload.indexedAt = serverTimestamp();
@@ -947,6 +1084,11 @@ export async function upsertLibraryItemInCloud(
     try {
       await setDoc(ref, createPayload);
     } catch (error) {
+      if (newlyUploadedDescriptor) {
+        await deleteLibraryFileFromStorage(uid, newlyUploadedDescriptor, {
+          driveAccessToken: input.driveAccessToken,
+        }).catch(() => undefined);
+      }
       handleFirestoreError(error, OperationType.CREATE, path);
     }
   }
@@ -965,8 +1107,8 @@ export async function upsertLibraryItemInCloud(
     imageUrl: safeImageUrl,
     fileDataUrl: safeFileDataUrl,
     textContent: safeTextContent,
-    externalUrl: safeExternalUrl,
-    cloudFileId: safeCloudFileId,
+    externalUrl: safeExternalUrl ?? (typeof existingData?.externalUrl === 'string' ? existingData.externalUrl : undefined),
+    cloudFileId: finalCloudFileId ?? (typeof existingData?.cloudFileId === 'string' ? existingData.cloudFileId : undefined),
     subject: safeSubject ?? (typeof existingData?.subject === 'string' ? existingData.subject : undefined),
     topics: safeTopics,
     indexingStatus:
@@ -977,6 +1119,9 @@ export async function upsertLibraryItemInCloud(
         : undefined),
     chunkCount: safeChunkCount ?? (typeof existingData?.chunkCount === 'number' ? existingData.chunkCount : undefined),
     storagePath: resolvedStoragePath,
+    storageProvider: resolvedStorageProvider,
+    storageBucket: resolvedStorageBucket,
+    isAppOwnedDriveFile: resolvedIsAppOwnedDriveFile,
     summary: safeSummary ?? (typeof existingData?.summary === 'string' ? existingData.summary : undefined),
     processingStartedAtMs: input.markProcessingStarted ? now : toOptionalTimestampMs(existingData?.processingStartedAt),
     indexedAtMs: input.markIndexed ? now : toOptionalTimestampMs(existingData?.indexedAt),
@@ -1043,13 +1188,25 @@ export async function deleteLibraryItemInCloud(uid: string, itemId: string): Pro
   const docRef = doc(db, 'users', uid, 'library', itemId);
   try {
     const existingSnap = await getDoc(docRef).catch(() => null);
+    const existingData = existingSnap?.exists() ? (existingSnap.data() as Record<string, any>) : null;
     const storagePath =
-      existingSnap?.exists() && typeof existingSnap.data()?.storagePath === 'string'
-        ? (existingSnap.data()!.storagePath as string)
+      existingData && typeof existingData.storagePath === 'string'
+        ? existingData.storagePath
         : undefined;
 
     if (storagePath) {
-      await deleteLibraryStorageFile(uid, storagePath);
+      await deleteLibraryStorageFile(uid, {
+        storagePath,
+        storageProvider: existingData?.storageProvider,
+        storageBucket: existingData?.storageBucket,
+        cloudFileId: existingData?.cloudFileId,
+        externalUrl: existingData?.externalUrl,
+        mimeType: existingData?.mimeType,
+        source: existingData?.source,
+        isAppOwnedDriveFile: existingData?.isAppOwnedDriveFile,
+      }).catch((storageErr) => {
+        console.warn('Library remote file delete warning (continuing metadata cleanup):', storageErr);
+      });
     }
     await deleteLibraryChunksForItem(uid, itemId);
     await deleteDoc(docRef);
@@ -1165,13 +1322,25 @@ export async function extractLibraryFileContentViaApi(params: {
   return res.textContent;
 }
 
+export interface ImportLocalFileOptions {
+  driveAccessToken?: string | null;
+  onEnriched?: (item: LibraryItem) => void;
+  onUploadProgress?: (percent: number) => void;
+}
+
 export async function importLocalFileToLibraryItem(
   uid: string,
   file: File,
   folderName?: string,
-  onEnriched?: (item: LibraryItem) => void
+  optionsOrOnEnriched?: ((item: LibraryItem) => void) | ImportLocalFileOptions
 ): Promise<LibraryItem | null> {
   if (!uid || !file) return null;
+  const options: ImportLocalFileOptions =
+    typeof optionsOrOnEnriched === 'function'
+      ? { onEnriched: optionsOrOnEnriched }
+      : (optionsOrOnEnriched || {});
+  const { driveAccessToken, onEnriched, onUploadProgress } = options;
+
   const rawName = (file.name || '').trim() || `file_${Date.now()}`;
   const validation = validateDocumentFile(file);
   if (!validation.valid) {
@@ -1198,6 +1367,8 @@ export async function importLocalFileToLibraryItem(
       source: 'local_upload',
       imageUrl: compressedUrl,
       rawBlob: file,
+      driveAccessToken,
+      onUploadProgress,
       indexingStatus: 'processing',
       markProcessingStarted: true,
     });
@@ -1222,6 +1393,11 @@ export async function importLocalFileToLibraryItem(
               source: 'local_upload',
               imageUrl: compressedUrl,
               storagePath: savedImage.storagePath,
+              storageProvider: savedImage.storageProvider,
+              storageBucket: savedImage.storageBucket,
+              cloudFileId: savedImage.cloudFileId,
+              externalUrl: savedImage.externalUrl,
+              isAppOwnedDriveFile: savedImage.isAppOwnedDriveFile,
               textContent: ocrRes.textContent,
               indexingStatus: 'pending',
               clearProcessingError: true,
@@ -1239,6 +1415,11 @@ export async function importLocalFileToLibraryItem(
               source: 'local_upload',
               imageUrl: compressedUrl,
               storagePath: savedImage.storagePath,
+              storageProvider: savedImage.storageProvider,
+              storageBucket: savedImage.storageBucket,
+              cloudFileId: savedImage.cloudFileId,
+              externalUrl: savedImage.externalUrl,
+              isAppOwnedDriveFile: savedImage.isAppOwnedDriveFile,
               indexingStatus: 'failed',
               lastProcessingError: ocrRes.error,
             }).catch(() => null);
@@ -1263,6 +1444,8 @@ export async function importLocalFileToLibraryItem(
       folderName: folderName || 'Documents',
       source: 'local_upload',
       rawBlob: file,
+      driveAccessToken,
+      onUploadProgress,
       fileDataUrl: rawDataUrl && rawDataUrl.length <= MAX_FILE_DATA_URL_CHARS ? rawDataUrl : undefined,
       textContent:
         !rawDataUrl || rawDataUrl.length > MAX_FILE_DATA_URL_CHARS
@@ -1272,7 +1455,7 @@ export async function importLocalFileToLibraryItem(
       markProcessingStarted: file.size <= 24 * 1024 * 1024,
       lastProcessingError:
         file.size > 24 * 1024 * 1024
-          ? 'PDF exceeds 24 MB extraction payload limit; original file saved in Storage.'
+          ? 'PDF exceeds 24 MB extraction payload limit; original file saved in Google Drive.'
           : undefined,
     });
 
@@ -1296,6 +1479,11 @@ export async function importLocalFileToLibraryItem(
               folderName: savedPdf.folderName,
               source: 'local_upload',
               storagePath: savedPdf.storagePath,
+              storageProvider: savedPdf.storageProvider,
+              storageBucket: savedPdf.storageBucket,
+              cloudFileId: savedPdf.cloudFileId,
+              externalUrl: savedPdf.externalUrl,
+              isAppOwnedDriveFile: savedPdf.isAppOwnedDriveFile,
               fileDataUrl: savedPdf.fileDataUrl,
               textContent: pdfRes.textContent,
               indexingStatus: 'pending',
@@ -1313,6 +1501,11 @@ export async function importLocalFileToLibraryItem(
               folderName: savedPdf.folderName,
               source: 'local_upload',
               storagePath: savedPdf.storagePath,
+              storageProvider: savedPdf.storageProvider,
+              storageBucket: savedPdf.storageBucket,
+              cloudFileId: savedPdf.cloudFileId,
+              externalUrl: savedPdf.externalUrl,
+              isAppOwnedDriveFile: savedPdf.isAppOwnedDriveFile,
               fileDataUrl: savedPdf.fileDataUrl,
               indexingStatus: 'failed',
               lastProcessingError: pdfRes.error || 'PDF text extraction failed.',
@@ -1337,6 +1530,8 @@ export async function importLocalFileToLibraryItem(
     folderName: folderName || (extracted.category === 'gis' ? 'GIS' : 'Documents'),
     source: 'local_upload',
     rawBlob: file,
+    driveAccessToken,
+    onUploadProgress,
     fileDataUrl: rawDataUrl && rawDataUrl.length <= MAX_FILE_DATA_URL_CHARS ? rawDataUrl : undefined,
     textContent: extracted.structuredText.slice(0, MAX_TEXT_CONTENT_CHARS),
     summary: extracted.summary,
@@ -1344,6 +1539,107 @@ export async function importLocalFileToLibraryItem(
     topics: extracted.suggestedTopics,
     indexingStatus: 'pending',
     lastProcessingError: extracted.warnings?.[0],
+  });
+}
+
+export async function importLocalFileToFirestoreOnlyFallback(
+  uid: string,
+  file: File,
+  folderName?: string
+): Promise<LibraryItem | null> {
+  if (!uid || !file) return null;
+  const rawName = (file.name || '').trim() || `file_${Date.now()}`;
+  const validation = validateDocumentFile(file);
+  if (!validation.valid) {
+    throw new Error(validation.error || `Unsupported or invalid file "${rawName}".`);
+  }
+
+  const mime = validation.mimeType;
+  const isImage = validation.category === 'image';
+  const isPdf = validation.category === 'pdf';
+  const sizeLabel = formatBytesLabel(file.size);
+
+  if (isImage) {
+    const compressedUrl = await compressImageDataUrlForLibrary(file, MAX_IMAGE_DATA_URL_CHARS);
+    if (!compressedUrl) {
+      throw new Error(`Ntibishobotse gutunganya ifoto "${rawName}". Gerageza indi foto.`);
+    }
+    const ocrRes = await extractLibraryFileContentDetailedViaApi({
+      base64: compressedUrl,
+      mimeType: 'image/jpeg',
+      fileName: rawName,
+      timeoutMs: 25000,
+    }).catch(() => ({ textContent: '', error: undefined }));
+
+    return upsertLibraryItemInCloud(uid, {
+      title: rawName,
+      fileName: rawName,
+      kind: 'image',
+      mimeType: mime,
+      sizeLabel,
+      folderName: folderName || 'Images',
+      source: 'local_upload',
+      imageUrl: compressedUrl,
+      textContent: ocrRes.textContent || undefined,
+      indexingStatus: ocrRes.textContent ? 'pending' : 'unindexed',
+      lastProcessingError: ocrRes.error,
+      skipBinaryStorageUpload: true,
+    });
+  }
+
+  const rawDataUrl = file.size <= MAX_FILE_DATA_URL_CHARS ? await blobToDataUrl(file) : '';
+  if (isPdf) {
+    await validatePdfHeader(file, rawName);
+    let extractedText = '';
+    let extractionError: string | undefined;
+    if (file.size <= 24 * 1024 * 1024) {
+      const pdfDataUrl = rawDataUrl || (await blobToDataUrl(file));
+      const pdfRes = await extractLibraryFileContentDetailedViaApi({
+        base64: pdfDataUrl,
+        mimeType: 'application/pdf',
+        fileName: rawName,
+        timeoutMs: 30000,
+      }).catch(() => ({ textContent: '', error: 'PDF extraction failed.' }));
+      extractedText = pdfRes.textContent;
+      extractionError = pdfRes.error;
+    } else {
+      extractionError = 'PDF exceeds 24 MB extraction payload limit.';
+    }
+
+    return upsertLibraryItemInCloud(uid, {
+      title: rawName,
+      fileName: rawName,
+      kind: 'document',
+      mimeType: 'application/pdf',
+      sizeLabel,
+      folderName: folderName || 'Documents',
+      source: 'local_upload',
+      fileDataUrl: rawDataUrl && rawDataUrl.length <= MAX_FILE_DATA_URL_CHARS ? rawDataUrl : undefined,
+      textContent:
+        extractedText || `[Document: ${rawName}]\n[Format: PDF Document (${sizeLabel})]`,
+      indexingStatus: extractedText ? 'pending' : 'failed',
+      lastProcessingError: extractedText ? undefined : extractionError,
+      skipBinaryStorageUpload: true,
+    });
+  }
+
+  const extracted = await extractStructuredDocumentFromFile(file);
+  return upsertLibraryItemInCloud(uid, {
+    title: rawName,
+    fileName: rawName,
+    kind: 'document',
+    mimeType: extracted.mimeType || mime,
+    sizeLabel,
+    folderName: folderName || (extracted.category === 'gis' ? 'GIS' : 'Documents'),
+    source: 'local_upload',
+    fileDataUrl: rawDataUrl && rawDataUrl.length <= MAX_FILE_DATA_URL_CHARS ? rawDataUrl : undefined,
+    textContent: extracted.structuredText.slice(0, MAX_TEXT_CONTENT_CHARS),
+    summary: extracted.summary,
+    subject: extracted.suggestedSubject,
+    topics: extracted.suggestedTopics,
+    indexingStatus: 'pending',
+    lastProcessingError: extracted.warnings?.[0],
+    skipBinaryStorageUpload: true,
   });
 }
 
@@ -1439,42 +1735,55 @@ export async function backfillLibraryFromChatSessions(
 
 // --- Google Drive & Google Photos OAuth Flow with SafePopupRedirectResolver ---
 
-const GOOGLE_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+const GOOGLE_DRIVE_SCOPE = GOOGLE_DRIVE_COMBINED_SCOPES;
 const GOOGLE_PHOTOS_SCOPE = 'https://www.googleapis.com/auth/photoslibrary.readonly';
 
-async function verifyRequestedGoogleScope(accessToken: string, scope: string): Promise<void> {
+async function verifyRequestedGoogleScope(accessToken: string, scope: string): Promise<string[] | undefined> {
   try {
     const infoRes = await fetch(
       `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
     );
-    if (!infoRes.ok) return;
+    if (!infoRes.ok) return undefined;
     const info = (await infoRes.json()) as { scope?: string };
-    const grantedScopes = String(info?.scope || '');
+    const grantedScopesStr = String(info?.scope || '');
+    const grantedList = grantedScopesStr.split(/\s+/).map((s) => s.trim()).filter(Boolean);
     if (
       scope.includes('drive') &&
-      grantedScopes &&
-      !grantedScopes.includes('https://www.googleapis.com/auth/drive')
+      grantedScopesStr &&
+      !grantedScopesStr.includes('https://www.googleapis.com/auth/drive')
     ) {
       throw new Error(
         'Ntabwo wemereye Izi AI uburenganzira bwo kureba Google Drive. Kuri Google popup emeza akadirishya ka Drive hanyuma wongere.'
       );
     }
     if (
+      scope.includes('drive.file') &&
+      grantedList.length > 0 &&
+      !grantedList.includes('https://www.googleapis.com/auth/drive.file') &&
+      !grantedList.includes('https://www.googleapis.com/auth/drive')
+    ) {
+      throw new Error('DRIVE_SCOPE_INSUFFICIENT');
+    }
+    if (
       scope.includes('photoslibrary') &&
-      grantedScopes &&
-      !grantedScopes.includes('https://www.googleapis.com/auth/photoslibrary')
+      grantedScopesStr &&
+      !grantedScopesStr.includes('https://www.googleapis.com/auth/photoslibrary')
     ) {
       throw new Error(
         'Ntabwo wemereye Izi AI uburenganzira bwo kureba Google Photos. Kuri Google emeza akadirishya ka Photos hanyuma wongere.'
       );
     }
+    return grantedList.length > 0 ? grantedList : undefined;
   } catch (scopeCheckErr: any) {
     if (
       scopeCheckErr instanceof Error &&
-      (scopeCheckErr.message.includes('Google Drive') || scopeCheckErr.message.includes('Google Photos'))
+      (scopeCheckErr.message === 'DRIVE_SCOPE_INSUFFICIENT' ||
+        scopeCheckErr.message.includes('Google Drive') ||
+        scopeCheckErr.message.includes('Google Photos'))
     ) {
       throw scopeCheckErr;
     }
+    return undefined;
   }
 }
 
@@ -1485,11 +1794,15 @@ export async function requestGoogleCloudAccessToken(
   const nativeBridge = typeof window !== 'undefined' ? (window as any).KevinAgentBridge : null;
   if (isCapacitorApkRuntime() && typeof nativeBridge?.startGmailAuth === 'function') {
     try {
-      const nativeAuth = await requestNativeGoogleOAuthToken([scope], {
+      const requestedScopes = scope.split(/\s+/).filter(Boolean);
+      const nativeAuth = await requestNativeGoogleOAuthToken(requestedScopes, {
         loginHint: options?.loginHintEmail || auth.currentUser?.email || undefined,
         forceAccountSelect: options?.forceAccountSelect,
       });
-      await verifyRequestedGoogleScope(nativeAuth.accessToken, scope);
+      const granted = await verifyRequestedGoogleScope(nativeAuth.accessToken, scope);
+      if (scope.includes('drive')) {
+        setInMemoryDriveStorageAuth(nativeAuth.accessToken, { grantedScopes: granted });
+      }
       if (!auth.currentUser && nativeAuth.idToken) {
         await signInWithCredential(
           auth,
@@ -1506,7 +1819,9 @@ export async function requestGoogleCloudAccessToken(
   }
 
   const provider = new GoogleAuthProvider();
-  provider.addScope(scope);
+  for (const s of scope.split(/\s+/).filter(Boolean)) {
+    provider.addScope(s);
+  }
 
   const currentUser = auth.currentUser;
   const userEmail = options?.loginHintEmail || currentUser?.email || undefined;
@@ -1532,12 +1847,17 @@ export async function requestGoogleCloudAccessToken(
         result = await signInWithPopup(auth, provider, resolver);
       }
     } else if (currentUser && !isGoogleLinked) {
-      // Email/password signed-in users: request OAuth token directly via Google Identity Services if available,
-      // falling back to Firebase Google sign-in popup if GIS fails.
-      const gisToken = await requestInteractiveGisToken(scope, userEmail, options?.forceAccountSelect).catch(() => null);
-      if (gisToken) {
-        await verifyRequestedGoogleScope(gisToken, scope);
-        return gisToken;
+      // Email/password signed-in users: request OAuth token via preloaded GIS synchronously on click
+      // (without awaiting script load so the browser never blocks the popup), falling back to Firebase popup.
+      if ((window as any).google?.accounts?.oauth2?.initTokenClient) {
+        const gisToken = await requestInteractiveGisToken(scope, userEmail, options?.forceAccountSelect).catch(() => null);
+        if (gisToken) {
+          const granted = await verifyRequestedGoogleScope(gisToken, scope);
+          if (scope.includes('drive')) {
+            setInMemoryDriveStorageAuth(gisToken, { grantedScopes: granted });
+          }
+          return gisToken;
+        }
       }
       result = await signInWithPopup(auth, provider, resolver);
     } else {
@@ -1549,17 +1869,18 @@ export async function requestGoogleCloudAccessToken(
       throw new Error('Nta Google OAuth access token yabonetse.');
     }
 
-    await verifyRequestedGoogleScope(credential.accessToken, scope);
+    const granted = await verifyRequestedGoogleScope(credential.accessToken, scope);
+    if (scope.includes('drive')) {
+      setInMemoryDriveStorageAuth(credential.accessToken, { grantedScopes: granted });
+    }
 
     return credential.accessToken;
   } catch (err: any) {
     if (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') {
       throw new Error('Guhuza Google byahagaritswe.');
     }
-    const gisFallback = await requestInteractiveGisToken(scope, userEmail, options?.forceAccountSelect).catch(() => null);
-    if (gisFallback) {
-      await verifyRequestedGoogleScope(gisFallback, scope);
-      return gisFallback;
+    if (err?.code === 'auth/popup-blocked') {
+      throw new Error('Browser yabujije popup ya Google. Nyamuneka emerera popups kuri iyi paji maze wongere ukande.');
     }
     throw new Error(err?.message || 'Byanze guhuza na Google.');
   }
@@ -1573,8 +1894,6 @@ async function requestInteractiveGisToken(
   if (typeof window === 'undefined' || isCapacitorApkRuntime()) return null;
   const clientId = String((firebaseConfig as any).oAuthClientId || '').trim();
   if (!clientId) return null;
-  const loaded = await ensureGoogleIdentityScriptLoaded();
-  if (!loaded) return null;
   const oauth2 = (window as any).google?.accounts?.oauth2;
   if (!oauth2?.initTokenClient) return null;
 
@@ -1596,6 +1915,11 @@ async function requestInteractiveGisToken(
         callback: (resp: any) => {
           clearTimeout(timer);
           if (resp && !resp.error && typeof resp.access_token === 'string' && resp.access_token) {
+            if (scope.includes('drive') && typeof resp.scope === 'string') {
+              setInMemoryDriveStorageAuth(resp.access_token, {
+                grantedScopes: resp.scope.split(/\s+/).filter(Boolean),
+              });
+            }
             finish(resp.access_token);
           } else {
             finish(null);
@@ -1779,12 +2103,15 @@ export async function importGoogleDriveFileToLibrary(
     skipExtractionBlock?: boolean;
     onEnriched?: (item: LibraryItem) => void;
     onChildSaved?: (item: LibraryItem) => void;
+    onUploadProgress?: (percent: number) => void;
   }
 ): Promise<LibraryItem | null> {
   const skipExtractionBlock = options?.skipExtractionBlock !== false;
 
   if (driveFile.isFolder) {
+    options?.onUploadProgress?.(50);
     const folderItem = await createLibraryFolderInCloud(uid, driveFile.name);
+    options?.onUploadProgress?.(100);
     // Import child files inside this Drive folder asynchronously so Bika responds immediately
     void (async () => {
       try {
@@ -1815,16 +2142,21 @@ export async function importGoogleDriveFileToLibrary(
     return folderItem;
   }
 
-  const isGoogleDoc = driveFile.mimeType === 'application/vnd.google-apps.document';
-  const isGoogleSheet = driveFile.mimeType === 'application/vnd.google-apps.spreadsheet';
-  const isGoogleSlide = driveFile.mimeType === 'application/vnd.google-apps.presentation';
-  const isImage = driveFile.mimeType.startsWith('image/');
-  const isPdf = driveFile.mimeType === 'application/pdf' || driveFile.name.toLowerCase().endsWith('.pdf');
+  options?.onUploadProgress?.(15);
+  const resolvedDriveFile = await resolveGoogleDriveTargetFile(accessToken, driveFile);
+  const isGoogleDoc = resolvedDriveFile.mimeType === 'application/vnd.google-apps.document';
+  const isGoogleSheet = resolvedDriveFile.mimeType === 'application/vnd.google-apps.spreadsheet';
+  const isGoogleSlide = resolvedDriveFile.mimeType === 'application/vnd.google-apps.presentation';
+  const isImage = resolvedDriveFile.mimeType.startsWith('image/');
+  const isPdf =
+    resolvedDriveFile.mimeType === 'application/pdf' ||
+    resolvedDriveFile.name.toLowerCase().endsWith('.pdf');
 
   // 1. Google Workspace formats (Docs, Sheets, Slides) export
   if (isGoogleDoc || isGoogleSheet || isGoogleSlide) {
+    options?.onUploadProgress?.(45);
     const exportMime = isGoogleSheet ? 'text/csv' : 'text/plain';
-    const exportUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFile.id)}/export?mimeType=${encodeURIComponent(exportMime)}`;
+    const exportUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(resolvedDriveFile.id)}/export?mimeType=${encodeURIComponent(exportMime)}`;
     const res = await fetch(exportUrl, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
@@ -1834,22 +2166,31 @@ export async function importGoogleDriveFileToLibrary(
     }
     const text = (await res.text()).slice(0, MAX_TEXT_CONTENT_CHARS);
     const ext = isGoogleSheet ? 'csv' : 'txt';
-    return upsertLibraryItemInCloud(uid, {
-      title: driveFile.name,
-      fileName: `${driveFile.name}.${ext}`,
+    options?.onUploadProgress?.(90);
+    const savedWorkspace = await upsertLibraryItemInCloud(uid, {
+      title: resolvedDriveFile.name,
+      fileName: `${resolvedDriveFile.name}.${ext}`,
       kind: 'document',
       mimeType: exportMime,
       sizeLabel: formatBytesLabel(text.length),
       folderName,
       source: 'google_drive',
-      textContent: text || `Google Drive file: ${driveFile.name}`,
-      externalUrl: driveFile.webViewLink,
-      cloudFileId: driveFile.id,
+      textContent: text || `Google Drive file: ${resolvedDriveFile.name}`,
+      externalUrl: resolvedDriveFile.webViewLink,
+      cloudFileId: resolvedDriveFile.id,
+      storagePath: resolvedDriveFile.id,
+      storageProvider: 'google_drive',
+      storageBucket: 'google_drive',
+      isAppOwnedDriveFile: false,
+      indexingStatus: 'pending',
     });
+    options?.onUploadProgress?.(100);
+    return savedWorkspace;
   }
 
   // 2. Binary download
-  const downloadUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFile.id)}?alt=media`;
+  options?.onUploadProgress?.(35);
+  const downloadUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(resolvedDriveFile.id)}?alt=media&supportsAllDrives=true`;
   const res = await fetch(downloadUrl, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
@@ -1858,10 +2199,11 @@ export async function importGoogleDriveFileToLibrary(
     throw new Error(`Byanze gukurura dosiye muri Google Drive (${res.status}).`);
   }
   const blob = await res.blob();
+  options?.onUploadProgress?.(65);
 
   // 3. Binary & text documents + Office/SQL/Code/GIS/Image/PDF from Google Drive
-  const resolvedMime = inferMimeTypeFromFileName(driveFile.name, driveFile.mimeType);
-  const fileObj = new File([blob], driveFile.name, { type: resolvedMime });
+  const resolvedMime = inferMimeTypeFromFileName(resolvedDriveFile.name, resolvedDriveFile.mimeType);
+  const fileObj = new File([blob], resolvedDriveFile.name, { type: resolvedMime });
 
   // 4. Image
   if (isImage) {
@@ -1872,34 +2214,39 @@ export async function importGoogleDriveFileToLibrary(
       const ocrRes = await extractLibraryFileContentDetailedViaApi({
         base64: compressedUrl,
         mimeType: 'image/jpeg',
-        fileName: driveFile.name,
+        fileName: resolvedDriveFile.name,
         timeoutMs: 25000,
       });
       extractedOcr = ocrRes.textContent;
       ocrError = ocrRes.error;
     }
+    options?.onUploadProgress?.(90);
     const savedImg = await upsertLibraryItemInCloud(uid, {
-      title: driveFile.name,
-      fileName: driveFile.name,
+      title: resolvedDriveFile.name,
+      fileName: resolvedDriveFile.name,
       kind: 'image',
       mimeType: resolvedMime || 'image/jpeg',
       sizeLabel: formatBytesLabel(blob.size),
       folderName,
       source: 'google_drive',
       imageUrl: compressedUrl,
-      rawBlob: blob,
       textContent: extractedOcr || undefined,
       indexingStatus: extractedOcr ? 'pending' : ocrError ? 'failed' : skipExtractionBlock ? 'processing' : 'unindexed',
       markProcessingStarted: skipExtractionBlock && Boolean(compressedUrl),
       lastProcessingError: ocrError,
-      externalUrl: driveFile.webViewLink,
-      cloudFileId: driveFile.id,
+      externalUrl: resolvedDriveFile.webViewLink,
+      cloudFileId: resolvedDriveFile.id,
+      storagePath: resolvedDriveFile.id,
+      storageProvider: 'google_drive',
+      storageBucket: 'google_drive',
+      isAppOwnedDriveFile: false,
     });
+    options?.onUploadProgress?.(100);
     if (skipExtractionBlock && savedImg && compressedUrl) {
       void extractLibraryFileContentDetailedViaApi({
         base64: compressedUrl,
         mimeType: 'image/jpeg',
-        fileName: driveFile.name,
+        fileName: resolvedDriveFile.name,
         timeoutMs: 25000,
       })
         .then(async (bgRes) => {
@@ -1914,12 +2261,15 @@ export async function importGoogleDriveFileToLibrary(
             source: 'google_drive',
             imageUrl: compressedUrl,
             storagePath: savedImg.storagePath,
+            storageProvider: savedImg.storageProvider,
+            storageBucket: savedImg.storageBucket,
+            isAppOwnedDriveFile: false,
             textContent: bgRes.textContent || undefined,
             indexingStatus: bgRes.textContent ? 'pending' : 'failed',
             clearProcessingError: Boolean(bgRes.textContent),
             lastProcessingError: bgRes.textContent ? undefined : bgRes.error || 'Image OCR failed.',
-            externalUrl: driveFile.webViewLink,
-            cloudFileId: driveFile.id,
+            externalUrl: resolvedDriveFile.webViewLink,
+            cloudFileId: resolvedDriveFile.id,
           }).catch(() => null);
           if (updated) options?.onEnriched?.(updated);
         })
@@ -1942,7 +2292,7 @@ export async function importGoogleDriveFileToLibrary(
       const pdfRes = await extractLibraryFileContentDetailedViaApi({
         base64: pdfDataUrl,
         mimeType: 'application/pdf',
-        fileName: driveFile.name,
+        fileName: resolvedDriveFile.name,
         timeoutMs: 25000,
       });
       extractedText = pdfRes.textContent;
@@ -1957,7 +2307,7 @@ export async function importGoogleDriveFileToLibrary(
       extractedTopics = structured.suggestedTopics;
       extractionError = structured.warnings?.[0];
     } catch (err) {
-      extractionError = err instanceof Error ? err.message : `Failed to parse "${driveFile.name}".`;
+      extractionError = err instanceof Error ? err.message : `Failed to parse "${resolvedDriveFile.name}".`;
     }
   }
 
@@ -1973,20 +2323,20 @@ export async function importGoogleDriveFileToLibrary(
       ? 'pending'
       : 'failed';
 
+  options?.onUploadProgress?.(90);
   const savedDoc = await upsertLibraryItemInCloud(uid, {
-    title: driveFile.name,
-    fileName: driveFile.name,
+    title: resolvedDriveFile.name,
+    fileName: resolvedDriveFile.name,
     kind: 'document',
     mimeType: resolvedMime || 'application/pdf',
     sizeLabel: formatBytesLabel(blob.size),
     folderName,
     source: 'google_drive',
-    rawBlob: blob,
     fileDataUrl: rawDataUrl && rawDataUrl.length <= MAX_FILE_DATA_URL_CHARS ? rawDataUrl : undefined,
     textContent:
       extractedText ||
       (isPdf
-        ? `[Document: ${driveFile.name}]\n[Format: Google Drive PDF (${formatBytesLabel(blob.size)})]`
+        ? `[Document: ${resolvedDriveFile.name}]\n[Format: Google Drive PDF (${formatBytesLabel(blob.size)})]`
         : undefined),
     summary: extractedSummary,
     subject: extractedSubject,
@@ -1994,9 +2344,14 @@ export async function importGoogleDriveFileToLibrary(
     indexingStatus: initialStatus,
     markProcessingStarted: initialStatus === 'processing',
     lastProcessingError: extractionError,
-    externalUrl: driveFile.webViewLink,
-    cloudFileId: driveFile.id,
+    externalUrl: resolvedDriveFile.webViewLink,
+    cloudFileId: resolvedDriveFile.id,
+    storagePath: resolvedDriveFile.id,
+    storageProvider: 'google_drive',
+    storageBucket: 'google_drive',
+    isAppOwnedDriveFile: false,
   });
+  options?.onUploadProgress?.(100);
 
   if (skipExtractionBlock && isPdf && savedDoc && blob.size <= 24 * 1024 * 1024) {
     void (async () => {
@@ -2004,7 +2359,7 @@ export async function importGoogleDriveFileToLibrary(
       return extractLibraryFileContentDetailedViaApi({
         base64: pdfDataUrl,
         mimeType: 'application/pdf',
-        fileName: driveFile.name,
+        fileName: resolvedDriveFile.name,
         timeoutMs: 30000,
       });
     })()
@@ -2019,13 +2374,16 @@ export async function importGoogleDriveFileToLibrary(
           folderName: savedDoc.folderName,
           source: 'google_drive',
           storagePath: savedDoc.storagePath,
+          storageProvider: savedDoc.storageProvider,
+          storageBucket: savedDoc.storageBucket,
+          isAppOwnedDriveFile: false,
           fileDataUrl: savedDoc.fileDataUrl,
           textContent: bgRes.textContent || undefined,
           indexingStatus: bgRes.textContent ? 'pending' : 'failed',
           clearProcessingError: Boolean(bgRes.textContent),
           lastProcessingError: bgRes.textContent ? undefined : bgRes.error || 'PDF extraction failed.',
-          externalUrl: driveFile.webViewLink,
-          cloudFileId: driveFile.id,
+          externalUrl: resolvedDriveFile.webViewLink,
+          cloudFileId: resolvedDriveFile.id,
         }).catch(() => null);
         if (updated) options?.onEnriched?.(updated);
       })
@@ -2033,6 +2391,37 @@ export async function importGoogleDriveFileToLibrary(
   }
 
   return savedDoc;
+}
+
+export async function importGoogleDriveFileToFirestoreOnlyFallback(
+  uid: string,
+  accessToken: string,
+  driveFile: GoogleDriveRemoteFile,
+  folderName = 'Google Drive'
+): Promise<LibraryItem | null> {
+  const imported = await importGoogleDriveFileToLibrary(uid, accessToken, driveFile, folderName, {
+    skipExtractionBlock: true,
+  }).catch(() => null);
+  if (imported) return imported;
+
+  return upsertLibraryItemInCloud(uid, {
+    title: driveFile.name,
+    fileName: driveFile.name,
+    kind: driveFile.mimeType.startsWith('image/') ? 'image' : 'document',
+    mimeType: driveFile.mimeType || 'application/octet-stream',
+    sizeLabel: driveFile.sizeLabel || 'File',
+    folderName,
+    source: 'google_drive',
+    textContent: `[Google Drive File: ${driveFile.name}]${driveFile.webViewLink ? `\n[Link: ${driveFile.webViewLink}]` : ''}`,
+    externalUrl: driveFile.webViewLink,
+    cloudFileId: driveFile.id,
+    storagePath: driveFile.id,
+    storageProvider: 'google_drive',
+    storageBucket: 'google_drive',
+    isAppOwnedDriveFile: false,
+    indexingStatus: 'pending',
+    skipBinaryStorageUpload: true,
+  });
 }
 
 export async function listGooglePhotosMediaItems(
@@ -2154,7 +2543,6 @@ let memoryCachedDriveFiles: GoogleDriveRemoteFile[] = [];
 let memoryCachedDriveAccountEmail: string | null = null;
 const memoryCachedDriveFileTexts = new Map<string, string>();
 let gisClientLoadPromise: Promise<boolean> | null = null;
-let silentDriveRefreshPromise: Promise<string | null> | null = null;
 
 function ensureGoogleIdentityScriptLoaded(): Promise<boolean> {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
@@ -2203,79 +2591,27 @@ function ensureGoogleIdentityScriptLoaded(): Promise<boolean> {
   return gisClientLoadPromise;
 }
 
-export async function trySilentGoogleDriveToken(loginHintEmail?: string): Promise<string | null> {
+export async function trySilentGoogleDriveToken(_loginHintEmail?: string): Promise<string | null> {
   if (typeof window === 'undefined' || isCapacitorApkRuntime()) return memoryCachedDriveToken;
   const uid = auth.currentUser?.uid || '';
-  if (memoryCachedDriveToken) return memoryCachedDriveToken;
+  if (memoryCachedDriveToken) {
+    setInMemoryDriveStorageAuth(memoryCachedDriveToken);
+    return memoryCachedDriveToken;
+  }
   if (uid) {
     const existingSession = readSessionOAuthToken(uid, 'drive');
     if (existingSession?.token) {
       memoryCachedDriveToken = existingSession.token;
+      setInMemoryDriveStorageAuth(existingSession.token, {
+        expiresAtMs: existingSession.expiresAt,
+        grantedScopes: existingSession.grantedScopes,
+      });
       return existingSession.token;
     }
   }
-  const clientId = String((firebaseConfig as any).oAuthClientId || '').trim();
-  if (!clientId) return null;
-
-  if (silentDriveRefreshPromise) return silentDriveRefreshPromise;
-
-  silentDriveRefreshPromise = (async () => {
-    try {
-      const loaded = await ensureGoogleIdentityScriptLoaded();
-      if (!loaded) return null;
-      const oauth2 = (window as any).google?.accounts?.oauth2;
-      if (!oauth2?.initTokenClient) return null;
-
-      const hint = loginHintEmail || memoryCachedDriveAccountEmail || auth.currentUser?.email || undefined;
-      const token = await new Promise<string | null>((resolve) => {
-        let settled = false;
-        const finish = (val: string | null) => {
-          if (settled) return;
-          settled = true;
-          resolve(val);
-        };
-        const timer = setTimeout(() => finish(null), 2200);
-        try {
-          const client = oauth2.initTokenClient({
-            client_id: clientId,
-            scope: GOOGLE_DRIVE_SCOPE,
-            ...(hint ? { hint } : {}),
-            prompt: '',
-            callback: (resp: any) => {
-              clearTimeout(timer);
-              if (resp && !resp.error && typeof resp.access_token === 'string' && resp.access_token) {
-                finish(resp.access_token);
-              } else {
-                finish(null);
-              }
-            },
-            error_callback: () => {
-              clearTimeout(timer);
-              finish(null);
-            },
-          });
-          client.requestAccessToken({ prompt: '' });
-        } catch {
-          clearTimeout(timer);
-          finish(null);
-        }
-      });
-
-      if (token) {
-        memoryCachedDriveToken = token;
-        if (uid) {
-          writeSessionOAuthToken(uid, 'drive', token, Date.now() + 55 * 60 * 1000);
-        }
-      }
-      return token;
-    } catch {
-      return null;
-    } finally {
-      silentDriveRefreshPromise = null;
-    }
-  })();
-
-  return silentDriveRefreshPromise;
+  // Never call GIS requestAccessToken({ prompt: '' }) outside a user gesture:
+  // GIS opens a popup window that browsers block automatically on startup/async flows.
+  return null;
 }
 
 export function getCachedGoogleDriveToken(): string | null {
@@ -2295,7 +2631,14 @@ export function setCachedGoogleDriveData(
   files?: GoogleDriveRemoteFile[],
   accountEmail?: string | null
 ): void {
-  if (token !== undefined) memoryCachedDriveToken = token;
+  if (token !== undefined) {
+    memoryCachedDriveToken = token;
+    if (token) {
+      setInMemoryDriveStorageAuth(token);
+    } else {
+      clearInMemoryDriveStorageAuth();
+    }
+  }
   if (files !== undefined) memoryCachedDriveFiles = files;
   if (accountEmail !== undefined) memoryCachedDriveAccountEmail = accountEmail;
 }
@@ -2322,7 +2665,8 @@ function writeSessionOAuthToken(
   uid: string,
   provider: 'drive' | 'photos',
   token: string | null,
-  expiresAt?: number
+  expiresAt?: number,
+  grantedScopes?: string[]
 ): void {
   if (typeof window === 'undefined' || !uid) return;
   try {
@@ -2336,6 +2680,7 @@ function writeSessionOAuthToken(
       JSON.stringify({
         token,
         expiresAt: expiresAt || Date.now() + 55 * 60 * 1000,
+        ...(Array.isArray(grantedScopes) && grantedScopes.length > 0 ? { grantedScopes } : {}),
       })
     );
   } catch {
@@ -2346,18 +2691,21 @@ function writeSessionOAuthToken(
 function readSessionOAuthToken(
   uid: string,
   provider: 'drive' | 'photos'
-): { token: string; expiresAt?: number } | null {
+): { token: string; expiresAt?: number; grantedScopes?: string[] } | null {
   if (typeof window === 'undefined' || !uid) return null;
   try {
     const raw = window.sessionStorage.getItem(getOAuthSessionTokenKey(uid, provider));
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { token?: string; expiresAt?: number };
+    const parsed = JSON.parse(raw) as { token?: string; expiresAt?: number; grantedScopes?: unknown };
     if (!parsed?.token || typeof parsed.token !== 'string') return null;
     if (typeof parsed.expiresAt === 'number' && parsed.expiresAt <= Date.now()) {
       window.sessionStorage.removeItem(getOAuthSessionTokenKey(uid, provider));
       return null;
     }
-    return { token: parsed.token, expiresAt: parsed.expiresAt };
+    const grantedScopes = Array.isArray(parsed.grantedScopes)
+      ? parsed.grantedScopes.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      : undefined;
+    return { token: parsed.token, expiresAt: parsed.expiresAt, grantedScopes };
   } catch {
     return null;
   }
@@ -3532,6 +3880,7 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
     const uid = currentUidRef.current;
     activeSessionRef.current += 1;
     memoryCachedDriveToken = null;
+    clearInMemoryDriveStorageAuth();
     memoryCachedDriveFiles = [];
     memoryCachedDriveAccountEmail = null;
     memoryCachedDriveFileTexts.clear();
@@ -3593,6 +3942,16 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
     let cancelled = false;
     const reqSession = ++activeSessionRef.current;
 
+    // Quietly preload GIS script for non-Google-linked accounts so interactive click never awaits script load.
+    if (
+      typeof window !== 'undefined' &&
+      !isCapacitorApkRuntime() &&
+      auth.currentUser &&
+      !auth.currentUser.providerData?.some((p) => p.providerId === 'google.com')
+    ) {
+      void ensureGoogleIdentityScriptLoaded();
+    }
+
     const sessionDrive = readSessionOAuthToken(uid, 'drive');
     const sessionPhotos = readSessionOAuthToken(uid, 'photos');
     if (sessionPhotos?.token) {
@@ -3614,6 +3973,10 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
       }
       if (sessionDrive?.token) {
         memoryCachedDriveToken = sessionDrive.token;
+        setInMemoryDriveStorageAuth(sessionDrive.token, {
+          expiresAtMs: sessionDrive.expiresAt,
+          grantedScopes: sessionDrive.grantedScopes,
+        });
         setDriveToken(sessionDrive.token);
         setDriveNeedsReauth(false);
       } else {
@@ -3624,6 +3987,10 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
       }
     } else if (sessionDrive?.token) {
       memoryCachedDriveToken = sessionDrive.token;
+      setInMemoryDriveStorageAuth(sessionDrive.token, {
+        expiresAtMs: sessionDrive.expiresAt,
+        grantedScopes: sessionDrive.grantedScopes,
+      });
       setDriveToken(sessionDrive.token);
       setIsDriveConnected(true);
       setDriveNeedsReauth(false);
@@ -3665,6 +4032,10 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
       }
       if (liveSessionToken) {
         memoryCachedDriveToken = liveSessionToken;
+        setInMemoryDriveStorageAuth(liveSessionToken, {
+          expiresAtMs: readSessionOAuthToken(uid, 'drive')?.expiresAt,
+          grantedScopes: readSessionOAuthToken(uid, 'drive')?.grantedScopes,
+        });
         setDriveToken(liveSessionToken);
         try {
           const targetId = cloudState.lastFolderId || 'root';
@@ -3701,6 +4072,7 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
           if (cancelled || reqSession !== activeSessionRef.current) return;
           if (err?.message === 'DRIVE_TOKEN_EXPIRED' || err?.message === 'DRIVE_SCOPE_INSUFFICIENT') {
             memoryCachedDriveToken = null;
+            clearInMemoryDriveStorageAuth();
             writeSessionOAuthToken(uid, 'drive', null);
             setDriveToken(null);
             setDriveNeedsReauth(true);
@@ -3738,7 +4110,20 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
 
         const expiresAt = Date.now() + 55 * 60 * 1000;
         memoryCachedDriveToken = token;
-        if (uid) writeSessionOAuthToken(uid, 'drive', token, expiresAt);
+        const grantedScopes = getInMemoryDriveGrantedScopes();
+        setInMemoryDriveStorageAuth(token, {
+          expiresAtMs: expiresAt,
+          grantedScopes: grantedScopes.length > 0 ? grantedScopes : undefined,
+        });
+        if (uid) {
+          writeSessionOAuthToken(
+            uid,
+            'drive',
+            token,
+            expiresAt,
+            grantedScopes.length > 0 ? grantedScopes : undefined
+          );
+        }
         setDriveToken(token);
         setIsDriveConnected(true);
         setDriveNeedsReauth(false);
@@ -3787,6 +4172,7 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
         const msg = err?.message || String(err || '');
         if (msg === 'DRIVE_TOKEN_EXPIRED' || msg === 'DRIVE_SCOPE_INSUFFICIENT') {
           memoryCachedDriveToken = null;
+          clearInMemoryDriveStorageAuth();
           if (uid) writeSessionOAuthToken(uid, 'drive', null);
           setDriveToken(null);
           setDriveNeedsReauth(true);
@@ -3816,6 +4202,7 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
   const disconnectGoogleDrive = useCallback(async () => {
     const uid = currentUidRef.current;
     memoryCachedDriveToken = null;
+    clearInMemoryDriveStorageAuth();
     memoryCachedDriveFiles = [];
     memoryCachedDriveAccountEmail = null;
     memoryCachedDriveFileTexts.clear();
@@ -3875,6 +4262,7 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
         const msg = err?.message || String(err || '');
         if (msg === 'DRIVE_TOKEN_EXPIRED' || msg === 'DRIVE_SCOPE_INSUFFICIENT') {
           memoryCachedDriveToken = null;
+          clearInMemoryDriveStorageAuth();
           if (currentUidRef.current) writeSessionOAuthToken(currentUidRef.current, 'drive', null);
           setDriveToken(null);
           setDriveNeedsReauth(true);
@@ -3916,6 +4304,7 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
         const msg = err?.message || String(err || '');
         if (msg === 'DRIVE_TOKEN_EXPIRED' || msg === 'DRIVE_SCOPE_INSUFFICIENT') {
           memoryCachedDriveToken = null;
+          clearInMemoryDriveStorageAuth();
           if (currentUidRef.current) writeSessionOAuthToken(currentUidRef.current, 'drive', null);
           setDriveToken(null);
           setDriveNeedsReauth(true);
@@ -3960,6 +4349,7 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
         const msg = err?.message || String(err || '');
         if (msg === 'DRIVE_TOKEN_EXPIRED' || msg === 'DRIVE_SCOPE_INSUFFICIENT') {
           memoryCachedDriveToken = null;
+          clearInMemoryDriveStorageAuth();
           if (currentUidRef.current) writeSessionOAuthToken(currentUidRef.current, 'drive', null);
           setDriveToken(null);
           setDriveNeedsReauth(true);
@@ -4008,6 +4398,7 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
         const msg = err?.message || String(err || '');
         if (msg === 'DRIVE_TOKEN_EXPIRED' || msg === 'DRIVE_SCOPE_INSUFFICIENT') {
           memoryCachedDriveToken = null;
+          clearInMemoryDriveStorageAuth();
           if (currentUidRef.current) writeSessionOAuthToken(currentUidRef.current, 'drive', null);
           setDriveToken(null);
           setDriveNeedsReauth(true);

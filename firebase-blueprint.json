@@ -436,6 +436,31 @@
           "description": "Backup Gemini API key 4.",
           "maxLength": 256
         },
+        "backup5": {
+          "type": "string",
+          "description": "Backup Gemini API key 5.",
+          "maxLength": 256
+        },
+        "backup6": {
+          "type": "string",
+          "description": "Backup Gemini API key 6.",
+          "maxLength": 256
+        },
+        "backup7": {
+          "type": "string",
+          "description": "Backup Gemini API key 7.",
+          "maxLength": 256
+        },
+        "backup8": {
+          "type": "string",
+          "description": "Backup Gemini API key 8.",
+          "maxLength": 256
+        },
+        "backup9": {
+          "type": "string",
+          "description": "Backup Gemini API key 9.",
+          "maxLength": 256
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -650,8 +675,19 @@
         },
         "storagePath": {
           "type": "string",
-          "description": "Firebase Storage object path for the original uploaded/imported file.",
+          "description": "Google Drive file ID (primary 'google_drive'), legacy Firebase Storage path (users/{uid}/library/...), or legacy Supabase path ({uid}/{itemId}/{safeFileName}).",
           "maxLength": 500
+        },
+        "storageProvider": {
+          "type": "string",
+          "description": "Cloud storage backend holding the original file ('google_drive', or legacy 'firebase'/'supabase').",
+          "enum": ["google_drive", "firebase", "supabase"],
+          "maxLength": 16
+        },
+        "storageBucket": {
+          "type": "string",
+          "description": "Storage container/folder name (e.g. 'Izi AI Library' for Google Drive or legacy bucket name).",
+          "maxLength": 128
         },
         "summary": {
           "type": "string",

@@ -12,25 +12,7 @@ import { auth, db } from './firebaseClient';
 import type { LibraryItem, LibraryChunkRecord, LibraryIndexingStatus } from './libraryService';
 import { upsertLibraryItemInCloud, deleteLibraryChunksForItem, fetchLibraryChunksForItem } from './libraryService';
 import { clearUserChunksCache } from './libraryRetrievalService';
-
-function getUserCustomApiKey(): string {
-  if (typeof window === 'undefined') return '';
-  return localStorage.getItem('kevin_ai_custom_api_key') || localStorage.getItem('kevin_custom_api_key') || '';
-}
-
-function getGeminiApiKeysArray(): string[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem('kevin_ai_keys');
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-}
-
-function resolveApiEndpoint(path: string): string {
-  return path;
-}
+import { getUserCustomApiKey, getGeminiApiKeysArray, resolveApiEndpoint } from './geminiService';
 
 export const SUPPORTED_SUBJECTS = [
   'SQL Database',
@@ -310,6 +292,8 @@ export async function processLibraryItemIndexing(
     fileDataUrl: item.fileDataUrl,
     textContent: item.textContent,
     storagePath: item.storagePath,
+    storageProvider: item.storageProvider,
+    storageBucket: item.storageBucket,
     indexingStatus: 'processing',
     markProcessingStarted: true,
     clearProcessingError: true,
@@ -417,6 +401,8 @@ export async function processLibraryItemIndexing(
       fileDataUrl: item.fileDataUrl,
       textContent: item.textContent,
       storagePath: item.storagePath,
+      storageProvider: item.storageProvider,
+      storageBucket: item.storageBucket,
       subject,
       topics,
       summary,
@@ -442,6 +428,8 @@ export async function processLibraryItemIndexing(
       fileDataUrl: item.fileDataUrl,
       textContent: item.textContent,
       storagePath: item.storagePath,
+      storageProvider: item.storageProvider,
+      storageBucket: item.storageBucket,
       indexingStatus: 'failed',
       lastProcessingError: errorMsg,
     });

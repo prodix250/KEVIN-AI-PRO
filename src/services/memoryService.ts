@@ -86,7 +86,9 @@ export function setAiMemoryEnabledLocal(enabled: boolean): void {
   }
 }
 
+const MEMORIES_CACHE_TTL_MS = 120_000;
 const cachedMemoriesByUid = new Map<string, UserMemoryItem[]>();
+const lastFetchedAtByUid = new Map<string, number>();
 const pendingExtractionByUid = new Map<string, Promise<void>>();
 const lastExtractionAttemptAtByUid = new Map<string, number>();
 
@@ -212,9 +214,11 @@ export function getCachedUserMemories(uid: string): UserMemoryItem[] {
 export function clearMemoryServiceCache(uid?: string): void {
   if (uid) {
     cachedMemoriesByUid.delete(uid);
+    lastFetchedAtByUid.delete(uid);
     lastExtractionAttemptAtByUid.delete(uid);
   } else {
     cachedMemoriesByUid.clear();
+    lastFetchedAtByUid.clear();
     lastExtractionAttemptAtByUid.clear();
   }
 }
@@ -487,14 +491,23 @@ export function selectRelevantMemoriesForQuery(
 
 // --- Firestore CRUD ---
 
-export async function fetchUserMemoriesFromCloud(uid: string): Promise<UserMemoryItem[]> {
+export async function fetchUserMemoriesFromCloud(
+  uid: string,
+  options?: { forceRefresh?: boolean }
+): Promise<UserMemoryItem[]> {
   if (!uid || !VALID_ID_REGEX.test(uid)) return [];
 
+  const cachedAt = lastFetchedAtByUid.get(uid) || 0;
+  const cachedItems = cachedMemoriesByUid.get(uid);
+  if (!options?.forceRefresh && cachedItems && Date.now() - cachedAt < MEMORIES_CACHE_TTL_MS) {
+    return cachedItems;
+  }
+
   const pending = pendingExtractionByUid.get(uid);
-  if (pending) {
+  if (pending && !cachedItems) {
     await Promise.race([
       pending.catch(() => {}),
-      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+      new Promise<void>((resolve) => setTimeout(resolve, 600)),
     ]);
   }
 
@@ -529,6 +542,7 @@ export async function fetchUserMemoriesFromCloud(uid: string): Promise<UserMemor
   items.sort((a, b) => (b.updatedAtMs || b.createdAtMs || 0) - (a.updatedAtMs || a.createdAtMs || 0));
   const bounded = items.slice(0, MAX_MEMORIES_PER_USER);
   cachedMemoriesByUid.set(uid, bounded);
+  lastFetchedAtByUid.set(uid, Date.now());
   return bounded;
 }
 
@@ -791,7 +805,7 @@ async function extractOperationsViaBackend(
   const attemptFetch = async (): Promise<{ ok: boolean; status: number; ops: MemoryOperation[] } | null> => {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10000);
+      const timer = setTimeout(() => controller.abort(new Error('Memory extract timed out')), 10000);
       const res = await fetch(endpointUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1031,7 +1045,7 @@ export async function generateMemorySummary(params: {
 
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 11000);
+    const timer = setTimeout(() => controller.abort(new Error('Memory summary timed out')), 11000);
     const res = await fetch(summaryEndpointUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1108,7 +1122,7 @@ export async function askOrUpdateUserMemories(params: {
   let result: { reply: string; operations: MemoryOperation[] } | null = null;
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
+    const timer = setTimeout(() => controller.abort(new Error('Memory update timed out')), 12000);
     const res = await fetch(endpointUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1197,6 +1211,7 @@ export function subscribeToUserMemoriesInCloud(
         }))
       );
       cachedMemoriesByUid.set(uid, bounded);
+      lastFetchedAtByUid.set(uid, Date.now());
       if (sig === lastSig) return;
       lastSig = sig;
       onUpdate(bounded);

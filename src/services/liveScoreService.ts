@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { isCapacitorApkRuntime } from './geminiService';
+import { isCapacitorApkRuntime, resolveApiEndpoint } from './geminiService';
 
 export type FootballRegion = 'europe' | 'africa';
 export type MatchStatusState = 'in' | 'pre' | 'post';
@@ -286,11 +286,7 @@ function saveCachedFootballScores(data: LiveScoreResponse): void {
 }
 
 function getEndpoint(path: string): string {
-  const configuredBase = (import.meta as any).env?.VITE_API_BASE_URL?.trim?.() || '';
-  if (configuredBase) {
-    return `${configuredBase.replace(/\/$/, '')}${path}`;
-  }
-  return path;
+  return resolveApiEndpoint(path);
 }
 
 function formatKigaliDateParts(date: Date): { year: string; month: string; day: string } {

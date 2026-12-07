@@ -1848,8 +1848,14 @@ export default function App() {
     backup2: '',
     backup3: '',
     backup4: '',
+    backup5: '',
+    backup6: '',
+    backup7: '',
+    backup8: '',
+    backup9: '',
   };
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
+  const [showMoreApiKeys, setShowMoreApiKeys] = useState(false);
   const [keysPool, setKeysPool] = useState<GeminiKeysPool>(() => getGeminiKeysPool());
   const [savedApiKeyStatus, setSavedApiKeyStatus] = useState<string | null>(null);
   const [isSavingApiKeys, setIsSavingApiKeys] = useState(false);
@@ -1860,6 +1866,11 @@ export default function App() {
     backup2: false,
     backup3: false,
     backup4: false,
+    backup5: false,
+    backup6: false,
+    backup7: false,
+    backup8: false,
+    backup9: false,
   });
 
   const [pastedApiKeyField, setPastedApiKeyField] = useState<keyof GeminiKeysPool | null>(null);
@@ -1972,6 +1983,11 @@ export default function App() {
       backup2: String(keysPool.backup2 || '').trim(),
       backup3: String(keysPool.backup3 || '').trim(),
       backup4: String(keysPool.backup4 || '').trim(),
+      backup5: String(keysPool.backup5 || '').trim(),
+      backup6: String(keysPool.backup6 || '').trim(),
+      backup7: String(keysPool.backup7 || '').trim(),
+      backup8: String(keysPool.backup8 || '').trim(),
+      backup9: String(keysPool.backup9 || '').trim(),
     };
     try {
       await auth.authStateReady();
@@ -3092,6 +3108,7 @@ export default function App() {
   const openApiKeyModal = (fromStep: ModalStepId | null) => {
     setApiKeyPasteFeedback(null);
     setSavedApiKeyStatus(null);
+    setShowMoreApiKeys(false);
     const activeUid = auth.currentUser?.uid || authUid;
     if (!activeUid) {
       if (pendingApiKeyDraftRef.current && hasAnyApiKeys(pendingApiKeyDraftRef.current)) {
@@ -9510,6 +9527,15 @@ export default function App() {
                     { field: 'backup2', label: '3. Backup Key 2:', placeholder: 'Shyiramo Backup Key 2 hano...', ariaLabel: 'Backup Key 2' },
                     { field: 'backup3', label: '4. Backup Key 3:', placeholder: 'Shyiramo Backup Key 3 hano...', ariaLabel: 'Backup Key 3' },
                     { field: 'backup4', label: '5. Backup Key 4:', placeholder: 'Shyiramo Backup Key 4 hano...', ariaLabel: 'Backup Key 4' },
+                    ...(showMoreApiKeys
+                      ? [
+                          { field: 'backup5', label: '6. Backup Key 5:', placeholder: 'Shyiramo Backup Key 5 hano...', ariaLabel: 'Backup Key 5' },
+                          { field: 'backup6', label: '7. Backup Key 6:', placeholder: 'Shyiramo Backup Key 6 hano...', ariaLabel: 'Backup Key 6' },
+                          { field: 'backup7', label: '8. Backup Key 7:', placeholder: 'Shyiramo Backup Key 7 hano...', ariaLabel: 'Backup Key 7' },
+                          { field: 'backup8', label: '9. Backup Key 8:', placeholder: 'Shyiramo Backup Key 8 hano...', ariaLabel: 'Backup Key 8' },
+                          { field: 'backup9', label: '10. Backup Key 9:', placeholder: 'Shyiramo Backup Key 9 hano...', ariaLabel: 'Backup Key 9' },
+                        ]
+                      : []),
                   ] as { field: keyof GeminiKeysPool; label: string; placeholder: string; ariaLabel: string }[]
                 ).map(({ field, label, placeholder, ariaLabel }) => (
                   <div key={field}>
@@ -9562,6 +9588,38 @@ export default function App() {
                   </div>
                 ))}
 
+                {(() => {
+                  const extraActiveCount = [
+                    keysPool.backup5,
+                    keysPool.backup6,
+                    keysPool.backup7,
+                    keysPool.backup8,
+                    keysPool.backup9,
+                  ].filter((k) => String(k || '').trim().length > 0).length;
+
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setShowMoreApiKeys((prev) => !prev)}
+                      className="w-full py-2 px-3 rounded-xl border border-dashed border-gray-300 dark:border-[#2f3b43] hover:border-[#00a884] text-xs font-bold text-[#075E54] dark:text-[#00FF88] hover:bg-[#075E54]/5 dark:hover:bg-[#00FF88]/10 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {showMoreApiKeys ? (
+                        <>
+                          <ChevronDown size={14} className="rotate-180 transition-transform" />
+                          <span>Hide extra (5)</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus size={14} />
+                          <span>
+                            Add more{extraActiveCount > 0 ? ` (${extraActiveCount}/5)` : ''}
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  );
+                })()}
+
                 <p className="text-[11px] text-gray-500 dark:text-[#8696a0] flex items-center justify-between">
                   <span>Keys zibikwa muri konti yawe (Account).</span>
                   <a 
@@ -9598,6 +9656,11 @@ export default function App() {
                           backup2: String(keysPool.backup2 || '').trim(),
                           backup3: String(keysPool.backup3 || '').trim(),
                           backup4: String(keysPool.backup4 || '').trim(),
+                          backup5: String(keysPool.backup5 || '').trim(),
+                          backup6: String(keysPool.backup6 || '').trim(),
+                          backup7: String(keysPool.backup7 || '').trim(),
+                          backup8: String(keysPool.backup8 || '').trim(),
+                          backup9: String(keysPool.backup9 || '').trim(),
                         };
                         pendingApiKeyDraftRef.current = hasAnyApiKeys(draft) ? draft : null;
                         navigateModalStep('apiKey', 'profileModal');

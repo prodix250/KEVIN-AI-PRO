@@ -501,7 +501,8 @@ export function saveAgentPermissions(perms: AgentPermissions): void {
     const userName = window.localStorage.getItem('kevin_user_name')
       || window.localStorage.getItem('kevin_ai_user_name')
       || 'Kevin';
-    const backendBaseUrl = isCapacitorApkRuntime() ? PRODUCTION_BACKEND_URL : window.location.origin;
+    const resolvedBackend = resolveApiEndpoint('');
+    const backendBaseUrl = resolvedBackend || window.location.origin;
     const bridge = (window as any).KevinAgentBridge;
     if (bridge?.setAgentConfig) {
       bridge.setAgentConfig(
@@ -2281,6 +2282,11 @@ export interface GeminiKeysPool {
   backup2: string;
   backup3: string;
   backup4: string;
+  backup5: string;
+  backup6: string;
+  backup7: string;
+  backup8: string;
+  backup9: string;
 }
 
 export const KEYS_POOL_STORAGE_KEY = 'kevin_ai_keys_pool';
@@ -2296,10 +2302,26 @@ const LEGACY_API_KEY_STORAGE_KEYS = [
   'kevin_ai_key_backup2',
   'kevin_ai_key_backup3',
   'kevin_ai_key_backup4',
+  'kevin_ai_key_backup5',
+  'kevin_ai_key_backup6',
+  'kevin_ai_key_backup7',
+  'kevin_ai_key_backup8',
+  'kevin_ai_key_backup9',
 ];
 
 function createEmptyGeminiKeysPool(): GeminiKeysPool {
-  return { primary: '', backup1: '', backup2: '', backup3: '', backup4: '' };
+  return {
+    primary: '',
+    backup1: '',
+    backup2: '',
+    backup3: '',
+    backup4: '',
+    backup5: '',
+    backup6: '',
+    backup7: '',
+    backup8: '',
+    backup9: '',
+  };
 }
 
 // Active signed-in user's API keys are kept strictly in memory (persisted in their Firestore account, never localStorage).
@@ -2335,6 +2357,11 @@ function parseStoredKeysList(raw: string | null): string[] {
         parsed.backup2,
         parsed.backup3,
         parsed.backup4,
+        parsed.backup5,
+        parsed.backup6,
+        parsed.backup7,
+        parsed.backup8,
+        parsed.backup9,
       ].filter((k): k is string => typeof k === 'string' && k.trim().length > 0).map(k => k.trim());
     }
   } catch {
@@ -2363,6 +2390,11 @@ export function consumeLegacyLocalStorageApiKeys(): GeminiKeysPool {
         backup2: String(parsed?.backup2 || '').trim(),
         backup3: String(parsed?.backup3 || '').trim(),
         backup4: String(parsed?.backup4 || '').trim(),
+        backup5: String(parsed?.backup5 || '').trim(),
+        backup6: String(parsed?.backup6 || '').trim(),
+        backup7: String(parsed?.backup7 || '').trim(),
+        backup8: String(parsed?.backup8 || '').trim(),
+        backup9: String(parsed?.backup9 || '').trim(),
       };
     }
   } catch {}
@@ -2380,6 +2412,11 @@ export function consumeLegacyLocalStorageApiKeys(): GeminiKeysPool {
     backup2: migrated.backup2 || safeStorageGet('kevin_ai_key_backup2')?.trim() || kevinKeysArr[2] || '',
     backup3: migrated.backup3 || safeStorageGet('kevin_ai_key_backup3')?.trim() || kevinKeysArr[3] || '',
     backup4: migrated.backup4 || safeStorageGet('kevin_ai_key_backup4')?.trim() || kevinKeysArr[4] || '',
+    backup5: migrated.backup5 || safeStorageGet('kevin_ai_key_backup5')?.trim() || kevinKeysArr[5] || '',
+    backup6: migrated.backup6 || safeStorageGet('kevin_ai_key_backup6')?.trim() || kevinKeysArr[6] || '',
+    backup7: migrated.backup7 || safeStorageGet('kevin_ai_key_backup7')?.trim() || kevinKeysArr[7] || '',
+    backup8: migrated.backup8 || safeStorageGet('kevin_ai_key_backup8')?.trim() || kevinKeysArr[8] || '',
+    backup9: migrated.backup9 || safeStorageGet('kevin_ai_key_backup9')?.trim() || kevinKeysArr[9] || '',
   };
 
   purgeLegacyLocalStorageApiKeys();
@@ -2397,6 +2434,11 @@ export function setGeminiKeysPool(pool: GeminiKeysPool): void {
     backup2: (pool.backup2 || '').trim(),
     backup3: (pool.backup3 || '').trim(),
     backup4: (pool.backup4 || '').trim(),
+    backup5: (pool.backup5 || '').trim(),
+    backup6: (pool.backup6 || '').trim(),
+    backup7: (pool.backup7 || '').trim(),
+    backup8: (pool.backup8 || '').trim(),
+    backup9: (pool.backup9 || '').trim(),
   };
   activeAccountKeysPool = cleaned;
   if (typeof window !== 'undefined') {
@@ -2418,6 +2460,11 @@ export function getGeminiApiKeysArray(): string[] {
     pool.backup2,
     pool.backup3,
     pool.backup4,
+    pool.backup5,
+    pool.backup6,
+    pool.backup7,
+    pool.backup8,
+    pool.backup9,
   ];
   return Array.from(new Set(
     keys.filter((k): k is string => typeof k === 'string' && k.trim().length > 0).map(k => k.trim())
@@ -2495,6 +2542,35 @@ const isValidAudioBase64 = (data: string): boolean =>
 
 const PRODUCTION_BACKEND_URL = 'https://kevin-ai-pro.onrender.com';
 
+const STATIC_FRONTEND_HOST_SUFFIXES = [
+  '.github.io',
+  '.vercel.app',
+  '.netlify.app',
+  '.pages.dev',
+  '.web.app',
+  '.firebaseapp.com',
+  '.surge.sh',
+];
+
+let sameOriginApiUnavailable = false;
+
+function getConfiguredApiBaseUrl(): string {
+  try {
+    const raw = (import.meta as any)?.env?.VITE_API_BASE_URL;
+    if (typeof raw === 'string' && raw.trim()) {
+      return raw.trim().replace(/\/+$/, '');
+    }
+  } catch {}
+  return '';
+}
+
+function isStaticFrontendHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const hostname = (window.location.hostname || '').toLowerCase();
+  if (!hostname) return false;
+  return STATIC_FRONTEND_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix));
+}
+
 export function isCapacitorApkRuntime(): boolean {
   if (typeof window === 'undefined') return false;
   try {
@@ -2509,16 +2585,63 @@ export function isCapacitorApkRuntime(): boolean {
 }
 
 export const resolveApiEndpoint = (path: string): string => {
-  if (isCapacitorApkRuntime()) {
-    return `${PRODUCTION_BACKEND_URL}${path}`;
+  const normalizedPath = path ? (path.startsWith('/') ? path : `/${path}`) : '';
+  const configuredBase = getConfiguredApiBaseUrl();
+  if (configuredBase) {
+    return `${configuredBase}${normalizedPath}`;
   }
-  if (typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io')) {
-    return `${PRODUCTION_BACKEND_URL}${path}`;
+  if (isCapacitorApkRuntime() || isStaticFrontendHost() || sameOriginApiUnavailable) {
+    return `${PRODUCTION_BACKEND_URL}${normalizedPath}`;
   }
-  return path;
+  return normalizedPath;
 };
 
 const getEndpoint = resolveApiEndpoint;
+
+function isNonJsonStaticNotFound(res: Response): boolean {
+  if (res.status !== 404 && res.status !== 405) return false;
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  return !contentType.includes('application/json');
+}
+
+async function fetchApiWithStaticFallback(path: string, init?: RequestInit): Promise<Response> {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const targetUrl = resolveApiEndpoint(normalizedPath);
+  const res = await fetch(targetUrl, init);
+  if (targetUrl === normalizedPath && isNonJsonStaticNotFound(res)) {
+    sameOriginApiUnavailable = true;
+    return fetch(`${PRODUCTION_BACKEND_URL}${normalizedPath}`, init);
+  }
+  return res;
+}
+
+async function readResponseErrorMessage(res: Response, fallbackMessage: string): Promise<string> {
+  try {
+    const rawText = await res.text();
+    const trimmed = rawText.trim();
+    if (!trimmed) return fallbackMessage;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed?.error === 'string' && parsed.error.trim()) {
+        return parsed.error.trim();
+      }
+      if (typeof parsed?.error?.message === 'string' && parsed.error.message.trim()) {
+        return parsed.error.message.trim();
+      }
+      if (typeof parsed?.message === 'string' && parsed.message.trim()) {
+        return parsed.message.trim();
+      }
+    } catch {
+      // Response is plain text or HTML
+    }
+    if (/^\s*(?:<!doctype|<html)/i.test(trimmed)) {
+      return fallbackMessage;
+    }
+    return trimmed.slice(0, 300);
+  } catch {
+    return fallbackMessage;
+  }
+}
 
 let apkCachedNativeContacts: SavedContact[] | null = null;
 let apkCachedNativeContactsAt = 0;
@@ -2673,7 +2796,7 @@ export async function transcribeAudioWithSTT(
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('Audio transcription timed out')), 20000);
-    const res = await fetch(getEndpoint('/api/stt'), {
+    const res = await fetchApiWithStaticFallback('/api/stt', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2688,11 +2811,7 @@ export async function transcribeAudioWithSTT(
     clearTimeout(timer);
 
     if (!res.ok) {
-      let errMessage = 'STT transcription failed';
-      try {
-        const errJson = await res.json();
-        if (errJson.error) errMessage = errJson.error;
-      } catch {}
+      const errMessage = await readResponseErrorMessage(res, `STT transcription failed (${res.status})`);
       throw new Error(errMessage);
     }
 
@@ -2772,7 +2891,7 @@ export async function generateWhatsAppAutoReply(
   const customApiKeys = getGeminiApiKeysArray();
 
   try {
-    const res = await fetch(getEndpoint('/api/whatsapp-reply'), {
+    const res = await fetchApiWithStaticFallback('/api/whatsapp-reply', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -3037,7 +3156,7 @@ export async function sendMessageToGemini(
     );
     let res: Response;
     try {
-      res = await fetch(getEndpoint('/api/chat'), {
+      res = await fetchApiWithStaticFallback('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -3066,14 +3185,7 @@ export async function sendMessageToGemini(
     }
 
     if (!res.ok) {
-      let errMessage = `HTTP ${res.status} Server error during chat`;
-      try {
-        const errJson = await res.json();
-        if (errJson.error) errMessage = errJson.error;
-      } catch {
-        const textErr = await res.text();
-        if (textErr) errMessage = textErr;
-      }
+      const errMessage = await readResponseErrorMessage(res, `HTTP ${res.status} Server error during chat`);
       throw new Error(errMessage);
     }
 
@@ -3411,13 +3523,14 @@ export async function searchGoogleGrounded(query: string): Promise<{
   const customApiKey = getUserCustomApiKey();
   const customApiKeys = getGeminiApiKeysArray();
   try {
-    const res = await fetch(resolveApiEndpoint('/api/web-search'), {
+    const res = await fetchApiWithStaticFallback('/api/web-search', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query, customApiKey, customApiKeys }),
     });
     if (!res.ok) {
-      throw new Error(`Web search failed: HTTP ${res.status}`);
+      const errMessage = await readResponseErrorMessage(res, `Web search failed: HTTP ${res.status}`);
+      throw new Error(errMessage);
     }
     const data = await res.json();
     return {

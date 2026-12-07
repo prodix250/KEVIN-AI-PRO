@@ -11,17 +11,17 @@ import type {
   ExtractedQuestion,
   QueryAnalysisResult,
 } from './libraryQueryAnalysisService';
+import { getUserCustomApiKey, getGeminiApiKeysArray, resolveApiEndpoint } from './geminiService';
 
 async function generateEmbeddingsBatch(texts: string[]): Promise<Array<number[] | undefined>> {
   if (!texts || texts.length === 0) return [];
   try {
-    const customApiKey = typeof localStorage !== 'undefined'
-      ? (localStorage.getItem('kevin_ai_custom_api_key') || localStorage.getItem('kevin_custom_api_key') || '')
-      : '';
-    const res = await fetch('/api/library/embed', {
+    const customApiKey = getUserCustomApiKey();
+    const customApiKeys = getGeminiApiKeysArray();
+    const res = await fetch(resolveApiEndpoint('/api/library/embed'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ texts, customApiKey }),
+      body: JSON.stringify({ texts, customApiKey, customApiKeys }),
     });
     if (res.ok) {
       const data = await res.json();

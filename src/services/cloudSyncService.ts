@@ -303,6 +303,11 @@ export function normalizeCloudApiKeysPool(pool: Partial<GeminiKeysPool>): Gemini
     backup2: String(pool.backup2 || '').trim().slice(0, 256),
     backup3: String(pool.backup3 || '').trim().slice(0, 256),
     backup4: String(pool.backup4 || '').trim().slice(0, 256),
+    backup5: String(pool.backup5 || '').trim().slice(0, 256),
+    backup6: String(pool.backup6 || '').trim().slice(0, 256),
+    backup7: String(pool.backup7 || '').trim().slice(0, 256),
+    backup8: String(pool.backup8 || '').trim().slice(0, 256),
+    backup9: String(pool.backup9 || '').trim().slice(0, 256),
   };
 }
 
@@ -313,7 +318,12 @@ export function hasAnyApiKeys(pool: Partial<GeminiKeysPool> | null | undefined):
     String(pool.backup1 || '').trim() ||
     String(pool.backup2 || '').trim() ||
     String(pool.backup3 || '').trim() ||
-    String(pool.backup4 || '').trim()
+    String(pool.backup4 || '').trim() ||
+    String(pool.backup5 || '').trim() ||
+    String(pool.backup6 || '').trim() ||
+    String(pool.backup7 || '').trim() ||
+    String(pool.backup8 || '').trim() ||
+    String(pool.backup9 || '').trim()
   );
 }
 

@@ -1,3 +1,5 @@
+import { getUserCustomApiKey, getGeminiApiKeysArray, resolveApiEndpoint } from './geminiService';
+
 export interface AttachmentItem {
   data?: string;
   base64?: string;
@@ -6,25 +8,6 @@ export interface AttachmentItem {
   name?: string;
   size?: string;
   textContent?: string;
-}
-
-function getUserCustomApiKey(): string {
-  if (typeof window === 'undefined') return '';
-  return localStorage.getItem('kevin_ai_custom_api_key') || localStorage.getItem('kevin_custom_api_key') || '';
-}
-
-function getGeminiApiKeysArray(): string[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem('kevin_ai_keys');
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-}
-
-function resolveApiEndpoint(path: string): string {
-  return path;
 }
 
 export type QuestionType =
@@ -303,7 +286,9 @@ export async function analyzeImageQuestionsViaApi(params: {
   const endpoint = resolveApiEndpoint('/api/library/analyze-image-questions');
 
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeoutId = controller ? setTimeout(() => controller.abort(), 40000) : undefined;
+  const timeoutId = controller
+    ? setTimeout(() => controller.abort(new Error('Image question analysis timed out')), 15000)
+    : undefined;
 
   try {
     const res = await fetch(endpoint, {

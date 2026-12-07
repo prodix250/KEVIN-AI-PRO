@@ -1256,13 +1256,10 @@ async function startServer() {
       };
     }
 
+    const englishHint = buildCleanWebSearchQuery(rawQuery);
     for (const key of availableKeys) {
       try {
-        const ai = new GoogleGenAI({
-          apiKey: key,
-          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-        });
-        const englishHint = buildCleanWebSearchQuery(rawQuery);
+        const ai = new GoogleGenAI({ apiKey: key, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
         const resp = await ai.models.generateContent({
           model: 'gemini-4-hydrogen',
           contents: `Perform a concise live Google Search for: "${rawQuery}" (Search query hint: "${englishHint}"). Today in Rwanda is ${getKigaliTodayLabel()}. Provide exact, verified, up-to-date facts, dates, fixtures, scores, or news.`,
@@ -3587,19 +3584,16 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                     });
                   };
 
-                  const streamPromise = ai.models.generateContentStream({
-                    model: modelName,
-                    contents: phaseContents as any,
-                    config: {
-                      systemInstruction: getEffectiveSystemInstruction(toolMode),
-                      ...buildToolsConfig(toolMode),
-                      ...modelThinkingConfig,
-                    },
-                  });
-                  streamPromise.catch(() => {});
-
                   const responseStream = await raceWithTimeout(
-                    streamPromise,
+                    ai.models.generateContentStream({
+                      model: modelName,
+                      contents: phaseContents as any,
+                      config: {
+                        systemInstruction: getEffectiveSystemInstruction(toolMode),
+                        ...buildToolsConfig(toolMode),
+                        ...modelThinkingConfig,
+                      },
+                    }),
                     firstChunkDeadlineMs,
                     '503 Model response timed out during high demand'
                   );
@@ -3659,7 +3653,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                       }
                     }
                   } catch (streamLoopErr) {
-                    void iterator.return?.().catch(() => {});
+                    try { void iterator.return?.(); } catch {}
                     throw streamLoopErr;
                   }
                 };
@@ -3717,7 +3711,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                   }
                 }
 
-                // If search returned empty text OR 0 grounding chunks on a live/timely/challenge question or refusal claiming no live search, run a clean forced Google Search rescue WITHOUT poisoned assistant refusal turns
+                // If search returned empty text OR 0 grounding chunks on an ungrounded refusal or live-fact query, run a clean forced Google Search rescue
                 const looksLikeUngroundedRefusal = googleSearchChunkCount === 0 && isRefusalText(accumulatedText);
                 if (!streamStarted && phase === 'search' && (
                   !accumulatedText.trim()
@@ -3908,9 +3902,9 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
 
                 if (phase === 'search' || phase === 'hybrid' || phase === 'video_media' || phase === 'video_url_context') {
                   if (hasFallbackModel || phase !== phases[phases.length - 1]) {
-                    console.info(`[${phase}] ${modelName} key #${keyIdx + 1} fallback (${errorText}).`);
+                    console.info(`[${phase}] ${modelName} fallback (${errorText}).`);
                   } else {
-                    console.warn(`[${phase}] ${modelName} key #${keyIdx + 1} failed (${errorText}).`);
+                    console.warn(`[${phase}] ${modelName} failed (${errorText}).`);
                   }
                   if (isInvalidApiKeyError(error, combinedText)) {
                     invalidKeys.add(key);
@@ -3935,13 +3929,13 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                 }
 
                 if (isInvalidApiKeyError(error, combinedText)) {
-                  console.warn(`[Chat Key Rotation] Key #${keyIdx + 1} invalid (${errorText}). Skipping key and rotating...`);
+                  console.warn(`[Chat Key Rotation] Key #${keyIdx + 1} invalid (${errorText}). Rotating...`);
                   invalidKeys.add(key);
                   break;
                 }
 
                 if (isRotateKeyError) {
-                  console.warn(`[Chat Key Rotation] Key #${keyIdx + 1} hit quota/rate-limit on ${modelName}. Rotating...`);
+                  console.warn(`[Chat Key Rotation] Key #${keyIdx + 1} hit quota/rate limit on ${modelName}. Rotating immediately...`);
                   break;
                 }
 
@@ -3952,15 +3946,13 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                 }
 
                 if (isUnavailableError) {
-                  console.warn(`Model ${modelName} unavailable/high demand (attempt ${attempt + 1}, key #${keyIdx + 1}).`);
-                  if (!isLastAttemptOverall) {
-                    break;
-                  }
+                  console.warn(`Model ${modelName} experiencing high demand / unavailable (attempt ${attempt + 1}).`);
+                  if (!isLastAttemptOverall) break;
                   if (attempt === 0) {
                     await sleep(450);
                     continue;
                   }
-                  // Try bounded non-streaming generateContent rescue across reliable GA fallback models
+                  // Try bounded non-streaming generateContent rescue across reliable fallback models
                   const rescueModels = Array.from(new Set([modelName, 'gemini-4-hydrogen', 'gemini-3.1-flash-lite']));
                   const rescueToolConfig = phase === 'device'
                     ? { tools: [{ functionDeclarations: deviceActionDeclarations }] }
@@ -3969,20 +3961,18 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
                       : {};
                   for (const rescueModel of rescueModels) {
                     try {
-                      const fallbackPromise = ai.models.generateContent({
-                        model: rescueModel,
-                        contents: phaseContents as any,
-                        config: {
-                          systemInstruction: effectiveSystemInstruction,
-                          ...rescueToolConfig,
-                          ...(rescueModel === 'gemini-4-hydrogen'
-                            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                            : {}),
-                        },
-                      });
-                      fallbackPromise.catch(() => {});
                       const fallbackRes = await Promise.race([
-                        fallbackPromise,
+                        ai.models.generateContent({
+                          model: rescueModel,
+                          contents: phaseContents as any,
+                          config: {
+                            systemInstruction: effectiveSystemInstruction,
+                            ...rescueToolConfig,
+                            ...(rescueModel === 'gemini-4-hydrogen'
+                              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                              : {}),
+                          },
+                        }),
                         new Promise<never>((_, reject) =>
                           setTimeout(() => reject(new Error('503 Fallback timed out')), 10000)
                         ),
@@ -4677,28 +4667,46 @@ Do not summarize away details or invent text. Output clean plain text / Markdown
         return;
       }
 
-      const clientKeys: string[] = [];
-      if (customApiKey) clientKeys.push(customApiKey);
-      if (Array.isArray(customApiKeys)) clientKeys.push(...customApiKeys);
-      if (process.env.GEMINI_API_KEY) clientKeys.push(process.env.GEMINI_API_KEY);
-      if (process.env.VITE_GEMINI_API_KEY) clientKeys.push(process.env.VITE_GEMINI_API_KEY);
-      const uniqueKeys = Array.from(new Set(clientKeys.filter(Boolean)));
+      const availableKeys = getServerApiKeys(customApiKeys || customApiKey);
+      if (availableKeys.length === 0) {
+        res.status(500).json({ error: 'No API key configured for embedding.' });
+        return;
+      }
 
-      const keyToUse = uniqueKeys[0] || process.env.GEMINI_API_KEY || process.env.API_KEY || '';
-      const ai = new GoogleGenAI({ apiKey: keyToUse });
-
+      const invalidKeys = new Set<string>();
       const embeddings: Array<number[] | null> = [];
+      let startKeyIdx = 0;
+
       for (const t of texts) {
-        try {
-          const resp = await ai.models.embedContent({
-            model: 'text-embedding-004',
-            contents: t.slice(0, 8000),
-          });
-          const values = (resp as any).embedding?.values || (resp as any).embeddings?.[0]?.values;
-          embeddings.push(Array.isArray(values) ? values : null);
-        } catch {
-          embeddings.push(null);
+        let embeddedVec: number[] | null = null;
+        for (let offset = 0; offset < availableKeys.length; offset++) {
+          const idx = (startKeyIdx + offset) % availableKeys.length;
+          const key = availableKeys[idx];
+          if (invalidKeys.has(key)) continue;
+          try {
+            const ai = new GoogleGenAI({ apiKey: key });
+            const resp = await ai.models.embedContent({
+              model: 'text-embedding-004',
+              contents: t.slice(0, 8000),
+            });
+            const values = (resp as any).embedding?.values || (resp as any).embeddings?.[0]?.values;
+            embeddedVec = Array.isArray(values) ? values : null;
+            startKeyIdx = idx;
+            break;
+          } catch (embedErr: any) {
+            const readable = extractReadableError(embedErr);
+            const combined = `${embedErr?.message || ''} ${readable}`;
+            if (isInvalidApiKeyError(embedErr, combined)) {
+              invalidKeys.add(key);
+              continue;
+            }
+            if (shouldRotateApiKey(embedErr, combined)) {
+              continue;
+            }
+            break;
+          }
         }
+        embeddings.push(embeddedVec);
       }
 
       res.json({ embeddings });

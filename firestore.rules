@@ -284,7 +284,7 @@ service cloud.firestore {
 
     function isValidUserApiKeys(data, userId) {
       return data.keys().hasAll(['userId', 'primary', 'backup1', 'backup2', 'backup3', 'backup4', 'createdAt', 'updatedAt']) &&
-             data.keys().hasOnly(['userId', 'primary', 'backup1', 'backup2', 'backup3', 'backup4', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['userId', 'primary', 'backup1', 'backup2', 'backup3', 'backup4', 'backup5', 'backup6', 'backup7', 'backup8', 'backup9', 'createdAt', 'updatedAt']) &&
              data.userId is string &&
              isValidId(data.userId) &&
              data.userId == userId &&
@@ -299,6 +299,11 @@ service cloud.firestore {
              data.backup3.size() <= 256 &&
              data.backup4 is string &&
              data.backup4.size() <= 256 &&
+             (!('backup5' in data) || (data.backup5 is string && data.backup5.size() <= 256)) &&
+             (!('backup6' in data) || (data.backup6 is string && data.backup6.size() <= 256)) &&
+             (!('backup7' in data) || (data.backup7 is string && data.backup7.size() <= 256)) &&
+             (!('backup8' in data) || (data.backup8 is string && data.backup8.size() <= 256)) &&
+             (!('backup9' in data) || (data.backup9 is string && data.backup9.size() <= 256)) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -346,6 +351,8 @@ service cloud.firestore {
                'indexingStatus',
                'chunkCount',
                'storagePath',
+               'storageProvider',
+               'storageBucket',
                'summary',
                'processingStartedAt',
                'indexedAt',
@@ -389,6 +396,8 @@ service cloud.firestore {
              (!('indexingStatus' in data) || (data.indexingStatus is string && data.indexingStatus.size() <= 20 && data.indexingStatus in ['unindexed', 'pending', 'processing', 'indexed', 'failed'])) &&
              (!('chunkCount' in data) || (data.chunkCount is number && data.chunkCount >= 0)) &&
              (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500)) &&
+             (!('storageProvider' in data) || (data.storageProvider is string && data.storageProvider.size() <= 16 && data.storageProvider in ['google_drive', 'firebase', 'supabase'])) &&
+             (!('storageBucket' in data) || (data.storageBucket is string && data.storageBucket.size() >= 1 && data.storageBucket.size() <= 128)) &&
              (!('summary' in data) || (data.summary is string && data.summary.size() <= 2000)) &&
              (!('processingStartedAt' in data) || data.processingStartedAt is timestamp) &&
              (!('indexedAt' in data) || data.indexedAt is timestamp) &&
@@ -775,11 +784,14 @@ service cloud.firestore {
             'fileDataUrl',
             'textContent',
             'externalUrl',
+            'cloudFileId',
             'subject',
             'topics',
             'indexingStatus',
             'chunkCount',
             'storagePath',
+            'storageProvider',
+            'storageBucket',
             'summary',
             'processingStartedAt',
             'indexedAt',
@@ -1036,6 +1048,11 @@ service cloud.firestore {
           'backup2',
           'backup3',
           'backup4',
+          'backup5',
+          'backup6',
+          'backup7',
+          'backup8',
+          'backup9',
           'updatedAt'
         ]);
 

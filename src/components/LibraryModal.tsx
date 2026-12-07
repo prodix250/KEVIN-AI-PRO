@@ -32,10 +32,14 @@ import type {
   LibraryItem,
 } from '../services/libraryService';
 import {
+  downloadLibraryStorageFileBlob,
   fetchLibraryItemFullContent,
   getLibraryStorageDownloadUrl,
+  hasDriveFileWriteScope,
+  importGoogleDriveFileToFirestoreOnlyFallback,
   importGoogleDriveFileToLibrary,
   importGooglePhotoToLibrary,
+  importLocalFileToFirestoreOnlyFallback,
   importLocalFileToLibraryItem,
   useGoogleCloudLibraryIntegration,
 } from '../services/libraryService';
@@ -43,6 +47,7 @@ import {
   processLibraryItemIndexing,
   runLibraryBackfillIndexing,
 } from '../services/libraryIndexingService';
+import { LIBRARY_FILE_ACCEPT_STRING } from '../services/documentService';
 
 interface LibraryModalProps {
   isOpen: boolean;
@@ -112,8 +117,20 @@ export default function LibraryModal({
     isFolder?: boolean;
     folderName?: string;
   } | null>(null);
+  const [saveErrorBanner, setSaveErrorBanner] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<{ fileName: string; percent: number } | null>(null);
+  const [failedUploadRetryState, setFailedUploadRetryState] = useState<{
+    message: string;
+    errorCode?: string;
+    pendingLocalFiles: File[];
+    pendingDriveFile?: GoogleDriveRemoteFile;
+    targetFolder?: string;
+  } | null>(null);
+  const [isSavingFirestoreFallback, setIsSavingFirestoreFallback] = useState(false);
   const [isIndexingAll, setIsIndexingAll] = useState(false);
   const [indexingItemIds, setIndexingItemIds] = useState<Set<string>>(new Set());
+  const [pendingDeleteItem, setPendingDeleteItem] = useState<LibraryItem | null>(null);
+  const [isDeletingItem, setIsDeletingItem] = useState(false);
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleIndexAll = async () => {
@@ -269,40 +286,136 @@ export default function LibraryModal({
     if (fileList.length === 0) return;
 
     if (!authUid) {
-      onToast('Nyamuneka banza winjire muri konti yawe (Login) kugira ngo amadosiye abikwe muri Library yawe.');
+      const msg = 'Nyamuneka banza winjire muri konti yawe (Login) kugira ngo amadosiye abikwe muri Library yawe.';
+      setSaveErrorBanner(msg);
+      onToast(msg);
       return;
     }
 
+    let activeDriveToken =
+      cloudIntegration.driveToken && !cloudIntegration.driveNeedsReauth && hasDriveFileWriteScope()
+        ? cloudIntegration.driveToken
+        : null;
+
+    setSaveErrorBanner(null);
+    setFailedUploadRetryState(null);
     setIsImportingLocal(true);
     let savedCount = 0;
     let onlyImages = true;
+    const failedErrors: string[] = [];
+    const retryableFiles: File[] = [];
+    let firstErrorCode = '';
+    let firstErrorMessage = '';
+    const targetFolder = activeFilter === 'folders' && activeFolder ? activeFolder : undefined;
+
     try {
+      if (!activeDriveToken) {
+        activeDriveToken = await cloudIntegration.connectGoogleDrive(undefined, { forcePopup: true });
+      }
+
+      if (!activeDriveToken) {
+        const authMsg =
+          cloudIntegration.cloudStatusMessage ||
+          'Kugira ngo dosiye zibikwe mu mutekano muri Google Drive yawe (folder "Izi AI Library"), banza wemeze Google Drive maze ukande "Connect Google Drive & Retry".';
+        setFailedUploadRetryState({
+          message: authMsg,
+          errorCode: 'drive/auth-required',
+          pendingLocalFiles: fileList,
+          targetFolder,
+        });
+        setSaveErrorBanner(authMsg);
+        onToast(authMsg);
+        return;
+      }
+
       for (const file of fileList) {
-        const saved = await importLocalFileToLibraryItem(
-          authUid,
-          file,
-          activeFilter === 'folders' && activeFolder ? activeFolder : undefined,
-          (enriched) => onLibraryItemSaved?.(enriched)
-        );
-        if (saved) {
-          onLibraryItemSaved?.(saved);
-          if (saved.kind !== 'image') onlyImages = false;
-          savedCount++;
-        } else {
-          throw new Error(`Ntibishobotse kubika "${file.name}" muri Library.`);
+        try {
+          setUploadProgress({ fileName: file.name, percent: 5 });
+          const saved = await importLocalFileToLibraryItem(
+            authUid,
+            file,
+            targetFolder,
+            {
+              driveAccessToken: activeDriveToken,
+              onEnriched: (enriched) => onLibraryItemSaved?.(enriched),
+              onUploadProgress: (percent) => setUploadProgress({ fileName: file.name, percent }),
+            }
+          );
+          if (saved) {
+            onLibraryItemSaved?.(saved);
+            if (saved.kind !== 'image') onlyImages = false;
+            savedCount++;
+          } else {
+            failedErrors.push(`"${file.name}": Ntibishobotse kubika dosiye muri Library.`);
+            retryableFiles.push(file);
+          }
+        } catch (fileErr: any) {
+          const rawMsg = fileErr instanceof Error ? fileErr.message : 'Byanze kubika dosiye muri Library.';
+          const errCode =
+            String(fileErr?.code || '') ||
+            (rawMsg === 'DRIVE_TOKEN_EXPIRED'
+              ? 'drive/token-expired'
+              : rawMsg === 'DRIVE_SCOPE_INSUFFICIENT'
+                ? 'drive/scope-insufficient'
+                : '');
+          const detail =
+            errCode === 'drive/token-expired' || rawMsg === 'DRIVE_TOKEN_EXPIRED'
+              ? 'Session ya Google Drive yarangiye. Kanda "Connect Google Drive & Retry" wongere wemeze.'
+              : errCode === 'drive/scope-insufficient' || rawMsg === 'DRIVE_SCOPE_INSUFFICIENT'
+                ? 'Uruhushya rwo kubika muri Google Drive (drive.file) ntirwemejwe. Kanda "Connect Google Drive & Retry" wongere wemeze.'
+                : rawMsg;
+          retryableFiles.push(file);
+          if (!firstErrorCode && errCode) firstErrorCode = errCode;
+          if (!firstErrorMessage) firstErrorMessage = detail;
+          failedErrors.push(`"${file.name}": ${detail}`);
         }
       }
+
+      if (retryableFiles.length > 0) {
+        setFailedUploadRetryState({
+          message: firstErrorMessage || failedErrors[0],
+          errorCode: firstErrorCode || undefined,
+          pendingLocalFiles: retryableFiles,
+          targetFolder,
+        });
+      }
+
       if (savedCount > 0) {
         setActiveCloudPanel('none');
         setSearchQuery('');
         if (!(activeFilter === 'folders' && activeFolder)) {
           setActiveFilter(onlyImages && activeFilter === 'images' ? 'images' : 'all');
         }
-        onToast(`📁 Amadosiye ${savedCount} yabitswe muri Library yawe!`);
+        setRecentlySavedNotice({
+          label: savedCount === 1 ? fileList[0].name : `${savedCount} files`,
+          folderName: targetFolder,
+        });
+      }
+
+      if (failedErrors.length > 0) {
+        const errSummary = failedErrors.join(' | ');
+        setSaveErrorBanner(errSummary);
+        onToast(
+          savedCount > 0
+            ? `⚠️ Amadosiye ${savedCount} yabitswe, ariko ${failedErrors.length} yanze: ${failedErrors[0]}`
+            : `⚠️ ${failedErrors[0]}`
+        );
+      } else if (savedCount > 0) {
+        onToast(`📁 Amadosiye ${savedCount} yabitswe muri Google Drive & Library yawe!`);
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Byanze kubika dosiye muri Library.');
+      const errCode = String((err as any)?.code || '');
+      const msg = err instanceof Error ? err.message : 'Byanze kubika dosiye muri Library.';
+      setFailedUploadRetryState({
+        message: msg,
+        errorCode: errCode || undefined,
+        pendingLocalFiles: fileList,
+        targetFolder,
+      });
+      setSaveErrorBanner(msg);
+      onToast(msg);
     } finally {
+      setUploadProgress(null);
       setIsImportingLocal(false);
     }
   };
@@ -328,28 +441,32 @@ export default function LibraryModal({
     analyzeRightAway = false
   ) => {
     if (!authUid) {
-      onToast('Banza winjire muri konti kugira ngo ubike amadosiye muri Library.');
+      const msg = 'Banza winjire muri konti kugira ngo ubike amadosiye muri Library.';
+      setSaveErrorBanner(msg);
+      onToast(msg);
       return;
     }
     if (!cloudIntegration.driveToken) {
       await cloudIntegration.connectGoogleDrive(undefined, { forcePopup: true });
       return;
     }
+    setSaveErrorBanner(null);
+    setFailedUploadRetryState(null);
     setImportingCloudId(file.id);
+    const folderLabel = cloudIntegration.currentDriveFolder?.name;
+    const isGenericRoot =
+      !folderLabel ||
+      folderLabel === 'My Drive' ||
+      folderLabel === 'Drive Yose (All)' ||
+      folderLabel === 'Shared with me';
+    const targetFolder =
+      activeFilter === 'folders' && activeFolder
+        ? activeFolder
+        : !isGenericRoot
+          ? folderLabel
+          : 'Google Drive';
     try {
-      const folderLabel = cloudIntegration.currentDriveFolder?.name;
-      const isGenericRoot =
-        !folderLabel ||
-        folderLabel === 'My Drive' ||
-        folderLabel === 'Drive Yose (All)' ||
-        folderLabel === 'Shared with me';
-      const targetFolder =
-        activeFilter === 'folders' && activeFolder
-          ? activeFolder
-          : !isGenericRoot
-            ? folderLabel
-            : 'Google Drive';
-
+      setUploadProgress({ fileName: file.name, percent: 5 });
       const saved = await importGoogleDriveFileToLibrary(
         authUid,
         cloudIntegration.driveToken,
@@ -359,10 +476,13 @@ export default function LibraryModal({
           skipExtractionBlock: !analyzeRightAway,
           onEnriched: (enriched) => onLibraryItemSaved?.(enriched),
           onChildSaved: (child) => onLibraryItemSaved?.(child),
+          onUploadProgress: (percent) => setUploadProgress({ fileName: file.name, percent }),
         }
       );
       if (!saved) {
-        onToast('Byanze kubika muri Library. Genzura ko winjiye muri konti yawe.');
+        const msg = `Ntibishobotse kubika "${file.name}" muri Library. Genzura ko winjiye muri konti yawe.`;
+        setSaveErrorBanner(msg);
+        onToast(msg);
         return;
       }
       onLibraryItemSaved?.(saved);
@@ -381,13 +501,233 @@ export default function LibraryModal({
       }
     } catch (err: any) {
       if (err?.message === 'DRIVE_TOKEN_EXPIRED') {
-        onToast('Session ya Google Drive yarangiye. Kanda "Reconnect Drive" wongere ufungure.');
+        const msg = 'Session ya Google Drive yarangiye. Kanda "Reconnect Drive" wongere ufungure.';
+        setSaveErrorBanner(msg);
+        onToast(msg);
         await cloudIntegration.connectGoogleDrive(undefined, { forcePopup: true });
       } else {
-        onToast(err instanceof Error ? err.message : 'Byanze gukurura dosiye muri Google Drive.');
+        const errCode = String(err?.code || '');
+        const msg = err instanceof Error ? err.message : 'Byanze gukurura dosiye muri Google Drive.';
+        setFailedUploadRetryState({
+          message: msg,
+          errorCode: errCode || undefined,
+          pendingLocalFiles: [],
+          pendingDriveFile: file,
+          targetFolder,
+        });
+        setSaveErrorBanner(`"${file.name}": ${msg}`);
+        onToast(`⚠️ "${file.name}": ${msg}`);
       }
     } finally {
+      setUploadProgress(null);
       setImportingCloudId(null);
+    }
+  };
+
+  const handleSaveFirestoreFallback = async () => {
+    if (!authUid || !failedUploadRetryState) return;
+    setIsSavingFirestoreFallback(true);
+    setSaveErrorBanner(null);
+
+    try {
+      const { pendingLocalFiles, pendingDriveFile, targetFolder } = failedUploadRetryState;
+      let savedCount = 0;
+      const errors: string[] = [];
+
+      for (const localFile of pendingLocalFiles) {
+        try {
+          const saved = await importLocalFileToFirestoreOnlyFallback(
+            authUid,
+            localFile,
+            targetFolder
+          );
+          if (saved) {
+            onLibraryItemSaved?.(saved);
+            savedCount++;
+            void processLibraryItemIndexing(authUid, saved)
+              .then((indexed) => {
+                if (indexed) onLibraryItemSaved?.(indexed);
+              })
+              .catch(() => undefined);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Byanze kubika muri Firestore.';
+          errors.push(`"${localFile.name}": ${msg}`);
+        }
+      }
+
+      if (pendingDriveFile) {
+        if (!cloudIntegration.driveToken) {
+          errors.push(`"${pendingDriveFile.name}": Banza wongere uhuze Google Drive.`);
+        } else {
+          try {
+            const saved = await importGoogleDriveFileToFirestoreOnlyFallback(
+              authUid,
+              cloudIntegration.driveToken,
+              pendingDriveFile,
+              targetFolder || 'Google Drive'
+            );
+            if (saved) {
+              onLibraryItemSaved?.(saved);
+              savedCount++;
+              void processLibraryItemIndexing(authUid, saved)
+                .then((indexed) => {
+                  if (indexed) onLibraryItemSaved?.(indexed);
+                })
+                .catch(() => undefined);
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Byanze kubika muri Firestore.';
+            errors.push(`"${pendingDriveFile.name}": ${msg}`);
+          }
+        }
+      }
+
+      if (savedCount > 0) {
+        const label =
+          pendingDriveFile?.name ||
+          (pendingLocalFiles.length === 1 ? pendingLocalFiles[0].name : `${savedCount} files`);
+        setActiveCloudPanel('none');
+        setSearchQuery('');
+        setRecentlySavedNotice({ label, folderName: targetFolder });
+        onToast(`✅ Inyandiko (${label}) yabitswe muri Firestore kandi irimo gushyirwa mu nkoranya ya AI!`);
+      }
+
+      if (errors.length > 0) {
+        setSaveErrorBanner(errors.join(' | '));
+        onToast(`⚠️ ${errors[0]}`);
+      } else {
+        setFailedUploadRetryState(null);
+      }
+    } finally {
+      setIsSavingFirestoreFallback(false);
+    }
+  };
+
+  const handleRetryFailedUpload = async (explicitDriveToken?: string | null) => {
+    if (!authUid || !failedUploadRetryState) return;
+    const { pendingLocalFiles, pendingDriveFile, targetFolder } = failedUploadRetryState;
+    if (pendingDriveFile) {
+      await handleImportDriveFile(pendingDriveFile, false);
+      return;
+    }
+    if (pendingLocalFiles.length === 0) return;
+
+    let activeDriveToken =
+      explicitDriveToken ??
+      (cloudIntegration.driveToken && !cloudIntegration.driveNeedsReauth && hasDriveFileWriteScope()
+        ? cloudIntegration.driveToken
+        : null);
+
+    setSaveErrorBanner(null);
+    setFailedUploadRetryState(null);
+    setIsImportingLocal(true);
+    let savedCount = 0;
+    const failedErrors: string[] = [];
+    const stillFailedFiles: File[] = [];
+    let firstErrorCode = '';
+    let firstErrorMessage = '';
+
+    try {
+      if (!activeDriveToken) {
+        activeDriveToken = await cloudIntegration.connectGoogleDrive(undefined, { forcePopup: true });
+      }
+      if (!activeDriveToken) {
+        const authMsg =
+          cloudIntegration.cloudStatusMessage ||
+          'Banza wemeze Google Drive maze ukande "Connect Google Drive & Retry".';
+        setFailedUploadRetryState({
+          message: authMsg,
+          errorCode: 'drive/auth-required',
+          pendingLocalFiles,
+          targetFolder,
+        });
+        setSaveErrorBanner(authMsg);
+        onToast(authMsg);
+        return;
+      }
+
+      for (const file of pendingLocalFiles) {
+        try {
+          setUploadProgress({ fileName: file.name, percent: 5 });
+          const saved = await importLocalFileToLibraryItem(
+            authUid,
+            file,
+            targetFolder,
+            {
+              driveAccessToken: activeDriveToken,
+              onEnriched: (enriched) => onLibraryItemSaved?.(enriched),
+              onUploadProgress: (percent) => setUploadProgress({ fileName: file.name, percent }),
+            }
+          );
+          if (saved) {
+            onLibraryItemSaved?.(saved);
+            savedCount++;
+          }
+        } catch (err: any) {
+          const rawMsg = err instanceof Error ? err.message : 'Byanze kubika dosiye.';
+          const errCode =
+            String(err?.code || '') ||
+            (rawMsg === 'DRIVE_TOKEN_EXPIRED'
+              ? 'drive/token-expired'
+              : rawMsg === 'DRIVE_SCOPE_INSUFFICIENT'
+                ? 'drive/scope-insufficient'
+                : '');
+          const detail =
+            errCode === 'drive/token-expired' || rawMsg === 'DRIVE_TOKEN_EXPIRED'
+              ? 'Session ya Google Drive yarangiye. Kanda "Connect Google Drive & Retry" wongere wemeze.'
+              : rawMsg;
+          stillFailedFiles.push(file);
+          if (!firstErrorCode && errCode) firstErrorCode = errCode;
+          if (!firstErrorMessage) firstErrorMessage = detail;
+          failedErrors.push(`"${file.name}": ${detail}`);
+        }
+      }
+
+      if (stillFailedFiles.length > 0) {
+        setFailedUploadRetryState({
+          message: firstErrorMessage || failedErrors[0],
+          errorCode: firstErrorCode || undefined,
+          pendingLocalFiles: stillFailedFiles,
+          targetFolder,
+        });
+      }
+      if (savedCount > 0) {
+        setActiveCloudPanel('none');
+        setSearchQuery('');
+        setRecentlySavedNotice({
+          label: savedCount === 1 ? pendingLocalFiles[0].name : `${savedCount} files`,
+          folderName: targetFolder,
+        });
+        onToast(`📁 Amadosiye ${savedCount} yabitswe muri Google Drive & Library yawe!`);
+      }
+      if (failedErrors.length > 0) {
+        setSaveErrorBanner(failedErrors.join(' | '));
+        onToast(`⚠️ ${failedErrors[0]}`);
+      }
+    } finally {
+      setUploadProgress(null);
+      setIsImportingLocal(false);
+    }
+  };
+
+  const handleConnectDriveAndRetry = async () => {
+    const token = await cloudIntegration.connectGoogleDrive(undefined, { forcePopup: true });
+    if (token) {
+      await handleRetryFailedUpload(token);
+    } else if (cloudIntegration.cloudStatusMessage) {
+      setSaveErrorBanner(cloudIntegration.cloudStatusMessage);
+    }
+  };
+
+  const handleConfirmDeleteItem = async () => {
+    if (!pendingDeleteItem) return;
+    setIsDeletingItem(true);
+    try {
+      await onDeleteItem(pendingDeleteItem.itemId);
+      setPendingDeleteItem(null);
+    } finally {
+      setIsDeletingItem(false);
     }
   };
 
@@ -396,9 +736,12 @@ export default function LibraryModal({
     analyzeRightAway = false
   ) => {
     if (!authUid) {
-      onToast('Banza winjire muri konti kugira ngo ubike amafoto muri Library.');
+      const msg = 'Banza winjire muri konti kugira ngo ubike amafoto muri Library.';
+      setSaveErrorBanner(msg);
+      onToast(msg);
       return;
     }
+    setSaveErrorBanner(null);
     setImportingCloudId(photo.id);
     try {
       const saved = await importGooglePhotoToLibrary(
@@ -411,7 +754,9 @@ export default function LibraryModal({
         }
       );
       if (!saved) {
-        onToast('Byanze kubika ifoto muri Library. Genzura ko winjiye muri konti yawe.');
+        const msg = 'Byanze kubika ifoto muri Library. Genzura ko winjiye muri konti yawe.';
+        setSaveErrorBanner(msg);
+        onToast(msg);
         return;
       }
       onLibraryItemSaved?.(saved);
@@ -424,7 +769,9 @@ export default function LibraryModal({
         onAnalyzeItem(saved, 'analyze');
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Byanze kubika ifoto ya Google Photos.');
+      const msg = err instanceof Error ? err.message : 'Byanze kubika ifoto ya Google Photos.';
+      setSaveErrorBanner(`"${photo.filename}": ${msg}`);
+      onToast(msg);
     } finally {
       setImportingCloudId(null);
     }
@@ -444,13 +791,36 @@ export default function LibraryModal({
   const handleDownloadLibraryItem = async (item: LibraryItem) => {
     try {
       if (authUid && item.storagePath) {
-        const signedUrl = await getLibraryStorageDownloadUrl(authUid, item.storagePath);
+        let storageErrCode = '';
+        const blob = await downloadLibraryStorageFileBlob(authUid, item).catch((err: any) => {
+          storageErrCode = String(err?.code || '');
+          return null;
+        });
+        if (blob) {
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = item.fileName || item.title || 'izi_ai_file';
+          link.click();
+          window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+          return;
+        }
+        const signedUrl = await getLibraryStorageDownloadUrl(authUid, item).catch(() => null);
         if (signedUrl) {
           const link = document.createElement('a');
           link.href = signedUrl;
           link.download = item.fileName || item.title || 'izi_ai_file';
           link.rel = 'noopener noreferrer';
           link.click();
+          return;
+        }
+        if (
+          item.storageProvider === 'google_drive' &&
+          (storageErrCode === 'drive/auth-required' ||
+            storageErrCode === 'drive/token-expired' ||
+            storageErrCode === 'drive/scope-insufficient')
+        ) {
+          onToast('Banza ukande "Connect Google Drive" kugira ngo ugere kuri iyi dosiye iri muri Drive yawe.');
           return;
         }
       }
@@ -605,7 +975,7 @@ export default function LibraryModal({
                   ref={localFileInputRef}
                   type="file"
                   multiple
-                  accept="image/*,application/pdf,.pdf,.doc,.docx,.txt,.md,.csv,.json"
+                  accept={LIBRARY_FILE_ACCEPT_STRING}
                   className="hidden"
                   onChange={handleLocalFilesChosen}
                 />
@@ -613,6 +983,7 @@ export default function LibraryModal({
                   type="button"
                   disabled={isImportingLocal}
                   onClick={() => localFileInputRef.current?.click()}
+                  title="Upload PDF, DOCX, XLSX, PPTX, TXT, CSV, SQL, Code, GIS, or Images"
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#075E54] hover:bg-[#086e62] dark:bg-[#00a884] dark:hover:bg-[#009474] text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer disabled:opacity-60"
                 >
                   {isImportingLocal ? (
@@ -620,7 +991,13 @@ export default function LibraryModal({
                   ) : (
                     <Upload size={14} />
                   )}
-                  <span>{isImportingLocal ? 'Saving...' : 'Local Files (PDF / Image)'}</span>
+                  <span>
+                    {isImportingLocal
+                      ? uploadProgress
+                        ? `Saving... ${uploadProgress.percent}%`
+                        : 'Saving...'
+                      : 'Local Files (PDF / Docs / Img)'}
+                  </span>
                 </button>
 
                 <button
@@ -719,6 +1096,104 @@ export default function LibraryModal({
 
             {/* Scrollable Body */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 scrollbar-thin">
+              {uploadProgress && (
+                <div className="rounded-2xl border border-emerald-200 dark:border-[#2a3942] bg-emerald-50/70 dark:bg-[#1a242b] px-4 py-3 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[#075E54] dark:text-[#00FF88] font-semibold">
+                    <span className="truncate">Saving &quot;{uploadProgress.fileName}&quot;...</span>
+                    <span>{uploadProgress.percent}%</span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-emerald-100 dark:bg-[#2a3942] overflow-hidden">
+                    <div
+                      className="h-full bg-[#00a884] transition-all duration-200"
+                      style={{ width: `${Math.min(100, Math.max(5, uploadProgress.percent))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {(failedUploadRetryState || saveErrorBanner) && (
+                <div className="rounded-2xl border border-red-300 dark:border-red-800/70 bg-red-50 dark:bg-red-950/40 px-4 py-3.5 text-xs text-red-800 dark:text-red-200 space-y-2.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <AlertTriangle size={16} className="text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0 break-words">
+                        <p className="font-bold">Kubika dosiye muri Library byanze:</p>
+                        <p className="mt-0.5 opacity-95">
+                          {saveErrorBanner || failedUploadRetryState?.message}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSaveErrorBanner(null);
+                        setFailedUploadRetryState(null);
+                      }}
+                      aria-label="Dismiss save error"
+                      className="p-1 rounded-lg text-red-500 hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer shrink-0"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                  {failedUploadRetryState &&
+                    (failedUploadRetryState.pendingLocalFiles.length > 0 ||
+                      Boolean(failedUploadRetryState.pendingDriveFile)) && (
+                      <div className="flex flex-wrap items-center gap-2 pl-6">
+                        {(failedUploadRetryState.errorCode === 'drive/auth-required' ||
+                          failedUploadRetryState.errorCode === 'drive/token-expired' ||
+                          failedUploadRetryState.errorCode === 'drive/scope-insufficient' ||
+                          failedUploadRetryState.errorCode === 'drive/popup-blocked') ? (
+                          <button
+                            type="button"
+                            disabled={
+                              isImportingLocal ||
+                              isSavingFirestoreFallback ||
+                              importingCloudId !== null ||
+                              cloudIntegration.isConnectingDrive
+                            }
+                            onClick={() => void handleConnectDriveAndRetry()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#075E54] hover:bg-[#086e62] dark:bg-[#00a884] dark:hover:bg-[#009474] text-white font-semibold shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+                          >
+                            {cloudIntegration.isConnectingDrive ? (
+                              <Loader2 size={13} className="animate-spin" />
+                            ) : (
+                              <HardDrive size={13} />
+                            )}
+                            <span>Connect Google Drive &amp; Retry</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isImportingLocal || isSavingFirestoreFallback || importingCloudId !== null}
+                            onClick={() => void handleRetryFailedUpload()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-[#202c33] border border-red-300 dark:border-red-700 text-red-900 dark:text-red-100 font-semibold hover:border-red-500 transition-colors cursor-pointer disabled:opacity-60"
+                          >
+                            <RefreshCw size={13} />
+                            <span>Ongera ugerageze (Retry)</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isSavingFirestoreFallback || isImportingLocal}
+                          onClick={() => void handleSaveFirestoreFallback()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-[#202c33] border border-emerald-300 dark:border-emerald-700 text-[#075E54] dark:text-[#00FF88] font-semibold hover:border-[#00a884] transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          {isSavingFirestoreFallback ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <Sparkles size={13} />
+                          )}
+                          <span>
+                            {isSavingFirestoreFallback
+                              ? 'Birimo kubikwa muri Firestore...'
+                              : 'Bika Inyandiko gusa muri Firestore (Text & AI Index)'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                </div>
+              )}
+
               {/* Connected Google Drive / Photos Browser Panel */}
               {activeCloudPanel !== 'none' && (
                 <div className="rounded-2xl border border-emerald-200 dark:border-[#2a3942] bg-white dark:bg-[#1a242b] p-4 space-y-3 shadow-xs">
@@ -1549,7 +2024,7 @@ export default function LibraryModal({
 
                                   <button
                                     type="button"
-                                    onClick={() => void onDeleteItem(item.itemId)}
+                                    onClick={() => setPendingDeleteItem(item)}
                                     title="Delete from Library"
                                     className="p-2 rounded-xl text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
                                   >
@@ -1580,6 +2055,58 @@ export default function LibraryModal({
                 </>
               )}
             </div>
+
+            {pendingDeleteItem && (
+              <div
+                className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+                onClick={() => {
+                  if (!isDeletingItem) setPendingDeleteItem(null);
+                }}
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-md rounded-2xl bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#2f3b43] p-5 shadow-2xl space-y-4"
+                >
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                      <AlertTriangle size={20} />
+                    </div>
+                    <div className="space-y-1 min-w-0">
+                      <h3 className="text-sm font-bold text-gray-900 dark:text-white">
+                        Siba dosiye muri Library?
+                      </h3>
+                      <p className="text-xs text-gray-600 dark:text-[#d1d7db] leading-relaxed break-words">
+                        {pendingDeleteItem.storageProvider === 'google_drive' &&
+                        pendingDeleteItem.source !== 'google_drive'
+                          ? `"${pendingDeleteItem.title}" izasibwa muri Library ya Izi AI kandi kopi yayo yabitswe muri folder ya "Izi AI Library" kuri Google Drive yawe nayo izasibwa.`
+                          : pendingDeleteItem.source === 'google_drive'
+                            ? `"${pendingDeleteItem.title}" izavanwa muri Library ya Izi AI gusa. Dosiye y'umwimerere iri muri Google Drive yawe ntizakorwaho.`
+                            : `Urashaka gusiba "${pendingDeleteItem.title}" muri Library ya Izi AI?`}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={isDeletingItem}
+                      onClick={() => setPendingDeleteItem(null)}
+                      className="px-3.5 py-2 rounded-xl bg-gray-100 dark:bg-[#111b21] hover:bg-gray-200 dark:hover:bg-[#2a3942] text-xs font-semibold text-gray-700 dark:text-gray-200 cursor-pointer disabled:opacity-50"
+                    >
+                      Oya (Cancel)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isDeletingItem}
+                      onClick={() => void handleConfirmDeleteItem()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      {isDeletingItem && <Loader2 size={13} className="animate-spin" />}
+                      <span>{isDeletingItem ? 'Birimo gusibwa...' : 'Emeza Gusiba'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </motion.div>
         </div>
       )}

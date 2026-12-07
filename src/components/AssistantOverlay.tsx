@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Mic, Camera, Keyboard, Send, X, Maximize2, Sparkles, Phone, Play, MessageSquare, RotateCcw, MonitorUp, Square, Globe, ChevronDown, ExternalLink } from 'lucide-react';
+import { Mic, Camera, Keyboard, Send, X, Maximize2, Sparkles, Phone, Play, MessageSquare, RotateCcw, MonitorUp, Square, Globe, ChevronDown, ExternalLink, Info } from 'lucide-react';
 import kevin2Url from '../assets/kevin_2.jpg';
 import MarkdownRenderer from './MarkdownRenderer';
 import {
@@ -1266,15 +1266,27 @@ export default function AssistantOverlay({
                 {errorMsg && (
                   <div className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 rounded-xl px-3 py-2 space-y-2">
                     <p>{errorMsg}</p>
-                    {errorMsg.includes('APK_NO_API_KEY') && isDedicatedOverlay && (
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {errorMsg.includes('APK_NO_API_KEY') && isDedicatedOverlay && (
+                        <button
+                          type="button"
+                          onClick={handleExpand}
+                          className="inline-flex items-center px-3 py-1 rounded-full bg-[#075E54] text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Fungura Settings (IZI API Key)
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={handleExpand}
-                        className="inline-flex items-center px-3 py-1 rounded-full bg-[#075E54] text-white text-[11px] font-bold cursor-pointer"
+                        onClick={() => {
+                          window.dispatchEvent(new CustomEvent('open-help-modal'));
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-cyan-600 text-white text-[11px] font-bold cursor-pointer"
                       >
-                        Fungura Settings (IZI API Key)
+                        <Info size={12} />
+                        <span>Help & Support</span>
                       </button>
-                    )}
+                    </div>
                   </div>
                 )}
               </div>

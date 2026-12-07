@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import rehypeHighlight from 'rehype-highlight';
-import { Copy, Check, Terminal, Sparkles, Download, ExternalLink, Loader2 } from 'lucide-react';
+import { Copy, Check, Terminal, Sparkles, Download, ExternalLink, Loader2, Info } from 'lucide-react';
 
 const MarkdownImage = ({ src, alt }: { src?: string; alt?: string }) => {
   const [error, setError] = useState(false);
@@ -325,6 +325,23 @@ const MarkdownRenderer = ({ content }: { content: string }) => {
             return <li className="leading-relaxed">{children}</li>;
           },
           a({ href, children }) {
+            if (href === '#help' || href === 'action:help' || href === '#support') {
+              return (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    window.dispatchEvent(new CustomEvent('open-help-modal'));
+                  }}
+                  className="inline-flex items-center gap-1 font-bold text-[#075E54] dark:text-[#00FF88] underline hover:opacity-80 cursor-pointer ml-0.5"
+                  title="Fungura Ubufasha (Help & Support)"
+                >
+                  <Info size={13} className="shrink-0 text-cyan-500" />
+                  <span>{children}</span>
+                </button>
+              );
+            }
             return (
               <a
                 href={href}

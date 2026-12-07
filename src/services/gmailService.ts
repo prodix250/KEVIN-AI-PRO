@@ -466,6 +466,20 @@ const signInWithGoogleForGmailNativeApk = async (
   return { user: resolvedUser, accessToken: cachedAccessToken, firebaseSignedIn };
 };
 
+export const prewarmGooglePopupAuth = async (): Promise<void> => {
+  try {
+    const resolver = new SafePopupRedirectResolver();
+    await resolver._initialize(auth).catch(() => {});
+  } catch {}
+};
+
+export const signInWithGoogleAccount = async (loginHint?: string): Promise<{
+  user: GmailUser;
+  accessToken: string;
+}> => {
+  return signInWithGoogleForGmail(loginHint);
+};
+
 export const signInWithGoogleForGmail = async (loginHint?: string): Promise<{
   user: GmailUser;
   accessToken: string;

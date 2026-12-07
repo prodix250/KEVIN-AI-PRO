@@ -49,8 +49,11 @@ export interface FirestoreErrorInfo {
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const configuredDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
+export const db = configuredDatabaseId ? getFirestore(app, configuredDatabaseId) : getFirestore(app);
 export const storage = getStorage(app);
+storage.maxUploadRetryTime = 15_000;
+storage.maxOperationRetryTime = 15_000;
 
 export function handleFirestoreError(
   error: unknown,
@@ -273,9 +276,9 @@ export async function createDatabaseAccount(params: {
     }
   }
 
+  const safeName = sanitizeDisplayName(displayName || cleanUsernameKey || 'Umukoresha');
   const credential = await createUserWithEmailAndPassword(auth, authEmail, password);
   const user = credential.user;
-  const safeName = sanitizeDisplayName(displayName || cleanUsernameKey || 'Umukoresha');
 
   try {
     await updateProfile(user, { displayName: safeName });
