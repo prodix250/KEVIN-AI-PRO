@@ -58,19 +58,38 @@ export const IMAGE_EXTENSIONS = [
   ".bmp",
   ".heic",
   ".heif",
+  ".avif",
+  ".ico",
+  ".tif",
+  ".tiff",
 ] as const;
 
 export const OFFICE_EXTENSIONS = [
   ".pdf",
   ".docx",
   ".doc",
+  ".docm",
+  ".dotx",
   ".xlsx",
   ".xls",
+  ".xlsm",
+  ".xltx",
+  ".xlsb",
   ".pptx",
+  ".ppt",
+  ".pptm",
+  ".ppsx",
+  ".potx",
+  ".odt",
+  ".ods",
+  ".odp",
+  ".rtf",
+  ".epub",
 ] as const;
 
 export const CODE_AND_DB_EXTENSIONS = [
   ".sql",
+  ".ipynb",
   ".cs",
   ".py",
   ".js",
@@ -80,15 +99,58 @@ export const CODE_AND_DB_EXTENSIONS = [
   ".java",
   ".cpp",
   ".c",
+  ".h",
+  ".hpp",
+  ".php",
+  ".rb",
+  ".go",
+  ".rs",
+  ".kt",
+  ".kts",
+  ".swift",
+  ".dart",
+  ".r",
+  ".m",
+  ".scala",
+  ".lua",
+  ".pl",
+  ".sh",
+  ".bash",
+  ".zsh",
+  ".bat",
+  ".cmd",
+  ".ps1",
   ".html",
+  ".htm",
   ".css",
+  ".scss",
+  ".less",
+  ".sass",
+  ".vue",
+  ".svelte",
+  ".astro",
+  ".svg",
   ".json",
   ".xml",
   ".yaml",
   ".yml",
+  ".toml",
+  ".ini",
+  ".cfg",
+  ".conf",
+  ".env",
+  ".log",
   ".md",
   ".txt",
   ".csv",
+  ".tsv",
+  ".tex",
+  ".bib",
+  ".rst",
+  ".adoc",
+  ".graphql",
+  ".gql",
+  ".proto",
 ] as const;
 
 export const GIS_EXTENSIONS = [
@@ -132,7 +194,7 @@ export const CHAT_DOC_AUDIO_ACCEPT_STRING = [
 ].join(",");
 
 export const SUPPORTED_FORMATS_SUMMARY =
-  "PDF, DOCX, XLSX/XLS, PPTX, SQL, C#/Py/JS/TS/Java/C++/HTML/CSS/JSON/XML/YAML/MD/TXT/CSV, GIS (GeoJSON, KML, KMZ, GPX, GML, PRJ, DBF, SHP/ZIP), Images (OCR)";
+  "PDF, DOCX/DOC, XLSX/XLS, PPTX/PPT, ODT/ODS/ODP, RTF, IPYNB (Colab), SQL, Code/Data/Config, GIS, Images (OCR)";
 
 const UNSUPPORTED_BINARY_MIMES = new Set([
   "application/x-msdownload",
@@ -155,28 +217,70 @@ export function classifyDocumentCategory(fileName: string, mimeType = ""): Docum
   const ext = getExtension(fileName);
   const lowerMime = String(mimeType || "").toLowerCase();
 
+  if (ext === ".svg" || lowerMime === "image/svg+xml") {
+    return "structured_data";
+  }
   if (lowerMime.startsWith("image/") || (IMAGE_EXTENSIONS as readonly string[]).includes(ext)) {
     return "image";
   }
-  if (ext === ".pdf" || lowerMime === "application/pdf") return "pdf";
-  if (ext === ".docx" || ext === ".doc" || lowerMime.includes("wordprocessingml") || lowerMime === "application/msword") {
+  if (ext === ".pdf" || lowerMime === "application/pdf" || lowerMime === "application/x-pdf") return "pdf";
+  if (
+    [".docx", ".doc", ".docm", ".dotx", ".odt", ".rtf", ".epub"].includes(ext) ||
+    lowerMime.includes("wordprocessingml") ||
+    lowerMime === "application/msword" ||
+    lowerMime.includes("opendocument.text") ||
+    lowerMime === "application/rtf" ||
+    lowerMime === "text/rtf" ||
+    lowerMime === "application/epub+zip"
+  ) {
     return "office_word";
   }
-  if (ext === ".xlsx" || ext === ".xls" || lowerMime.includes("spreadsheetml") || lowerMime === "application/vnd.ms-excel") {
+  if (
+    [".xlsx", ".xls", ".xlsm", ".xltx", ".xlsb", ".ods"].includes(ext) ||
+    lowerMime.includes("spreadsheetml") ||
+    lowerMime === "application/vnd.ms-excel" ||
+    lowerMime.includes("opendocument.spreadsheet")
+  ) {
     return "office_excel";
   }
-  if (ext === ".pptx" || lowerMime.includes("presentationml")) {
+  if (
+    [".pptx", ".ppt", ".pptm", ".ppsx", ".potx", ".odp"].includes(ext) ||
+    lowerMime.includes("presentationml") ||
+    lowerMime === "application/vnd.ms-powerpoint" ||
+    lowerMime.includes("opendocument.presentation")
+  ) {
     return "office_powerpoint";
   }
   if (ext === ".sql" || lowerMime.includes("sql")) return "database_sql";
-  if ([".geojson", ".kml", ".kmz", ".gpx", ".gml", ".prj", ".dbf", ".shp"].includes(ext) || lowerMime.includes("geo+json") || lowerMime.includes("kml") || lowerMime.includes("kmz") || lowerMime.includes("gpx")) {
-    return "gis";
-  }
-  if (ext === ".zip") return "gis";
-  if ([".cs", ".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".cpp", ".c", ".html", ".css"].includes(ext)) {
+  if (
+    ext === ".ipynb" ||
+    lowerMime.includes("colaboratory") ||
+    lowerMime.includes("ipynb")
+  ) {
     return "programming_code";
   }
-  if ([".json", ".xml", ".yaml", ".yml", ".csv"].includes(ext)) {
+  if (
+    [".geojson", ".kml", ".kmz", ".gpx", ".gml", ".prj", ".dbf", ".shp"].includes(ext) ||
+    lowerMime.includes("geo+json") ||
+    lowerMime.includes("kml") ||
+    lowerMime.includes("kmz") ||
+    lowerMime.includes("gpx")
+  ) {
+    return "gis";
+  }
+  if (ext === ".zip" || lowerMime === "application/zip" || lowerMime === "application/x-zip-compressed") return "gis";
+  if (
+    [
+      ".cs", ".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".cpp", ".c", ".h", ".hpp",
+      ".php", ".rb", ".go", ".rs", ".kt", ".kts", ".swift", ".dart", ".r", ".m",
+      ".scala", ".lua", ".pl", ".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1",
+      ".html", ".htm", ".css", ".scss", ".less", ".sass", ".vue", ".svelte", ".astro",
+      ".graphql", ".gql", ".proto",
+    ].includes(ext)
+  ) {
+    return "programming_code";
+  }
+  if ([".json", ".xml", ".yaml", ".yml", ".csv", ".tsv", ".toml", ".svg"].includes(ext)) {
     return "structured_data";
   }
   return "text";
@@ -184,16 +288,33 @@ export function classifyDocumentCategory(fileName: string, mimeType = ""): Docum
 
 export function inferMimeTypeFromFileName(fileName: string, rawMime = ""): string {
   const cleanRaw = String(rawMime || "").trim();
-  if (cleanRaw && cleanRaw !== "application/octet-stream") return cleanRaw;
+  if (cleanRaw && cleanRaw !== "application/octet-stream" && cleanRaw !== "binary/octet-stream") {
+    return cleanRaw;
+  }
 
   const ext = getExtension(fileName);
   switch (ext) {
     case ".pdf": return "application/pdf";
     case ".docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    case ".docm": return "application/vnd.ms-word.document.macroEnabled.12";
+    case ".dotx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.template";
     case ".doc": return "application/msword";
+    case ".odt": return "application/vnd.oasis.opendocument.text";
+    case ".rtf": return "application/rtf";
+    case ".epub": return "application/epub+zip";
     case ".xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    case ".xlsm": return "application/vnd.ms-excel.sheet.macroEnabled.12";
+    case ".xltx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.template";
+    case ".xlsb": return "application/vnd.ms-excel.sheet.binary.macroEnabled.12";
     case ".xls": return "application/vnd.ms-excel";
+    case ".ods": return "application/vnd.oasis.opendocument.spreadsheet";
     case ".pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    case ".pptm": return "application/vnd.ms-powerpoint.presentation.macroEnabled.12";
+    case ".ppsx": return "application/vnd.openxmlformats-officedocument.presentationml.slideshow";
+    case ".potx": return "application/vnd.openxmlformats-officedocument.presentationml.template";
+    case ".ppt": return "application/vnd.ms-powerpoint";
+    case ".odp": return "application/vnd.oasis.opendocument.presentation";
+    case ".ipynb": return "application/x-ipynb+json";
     case ".sql": return "application/sql";
     case ".cs": return "text/x-csharp";
     case ".py": return "text/x-python";
@@ -202,17 +323,42 @@ export function inferMimeTypeFromFileName(fileName: string, rawMime = ""): strin
     case ".ts":
     case ".tsx": return "text/typescript";
     case ".java": return "text/x-java-source";
-    case ".cpp": return "text/x-c++src";
-    case ".c": return "text/x-csrc";
-    case ".html": return "text/html";
-    case ".css": return "text/css";
+    case ".cpp":
+    case ".hpp": return "text/x-c++src";
+    case ".c":
+    case ".h": return "text/x-csrc";
+    case ".php": return "application/x-httpd-php";
+    case ".rb": return "text/x-ruby";
+    case ".go": return "text/x-go";
+    case ".rs": return "text/rust";
+    case ".kt":
+    case ".kts": return "text/x-kotlin";
+    case ".swift": return "text/x-swift";
+    case ".dart": return "application/dart";
+    case ".sh":
+    case ".bash":
+    case ".zsh": return "application/x-sh";
+    case ".html":
+    case ".htm": return "text/html";
+    case ".css":
+    case ".scss":
+    case ".less":
+    case ".sass": return "text/css";
+    case ".svg": return "image/svg+xml";
     case ".json": return "application/json";
     case ".xml": return "application/xml";
     case ".yaml":
     case ".yml": return "application/yaml";
     case ".md": return "text/markdown";
     case ".csv": return "text/csv";
-    case ".txt": return "text/plain";
+    case ".tsv": return "text/tab-separated-values";
+    case ".txt":
+    case ".log":
+    case ".ini":
+    case ".cfg":
+    case ".conf":
+    case ".env":
+    case ".toml": return "text/plain";
     case ".geojson": return "application/geo+json";
     case ".kml": return "application/vnd.google-earth.kml+xml";
     case ".kmz": return "application/vnd.google-earth.kmz";
@@ -228,6 +374,9 @@ export function inferMimeTypeFromFileName(fileName: string, rawMime = ""): strin
     case ".webp": return "image/webp";
     case ".gif": return "image/gif";
     case ".bmp": return "image/bmp";
+    case ".heic": return "image/heic";
+    case ".heif": return "image/heif";
+    case ".avif": return "image/avif";
     default: return cleanRaw || "application/octet-stream";
   }
 }
@@ -274,13 +423,16 @@ export function validateDocumentFile(file: {
     };
   }
 
-  if (UNSUPPORTED_BINARY_MIMES.has(rawMime)) {
+  if (
+    UNSUPPORTED_BINARY_MIMES.has(rawMime) ||
+    [".exe", ".dll", ".so", ".dmg", ".iso", ".msi", ".deb", ".rpm"].includes(ext)
+  ) {
     return {
       valid: false,
       extension: ext,
       mimeType,
       category,
-      error: `Unsupported executable or binary format "${fileName}".`,
+      error: `Unsupported executable or disk-image format "${fileName}".`,
     };
   }
 
@@ -289,29 +441,30 @@ export function validateDocumentFile(file: {
   const isTextMime = rawMime.startsWith("text/");
   const isOfficeOrPdfMime =
     rawMime === "application/pdf" ||
+    rawMime === "application/x-pdf" ||
     rawMime.includes("wordprocessingml") ||
     rawMime.includes("spreadsheetml") ||
     rawMime.includes("presentationml") ||
+    rawMime.includes("opendocument") ||
+    rawMime.includes("colaboratory") ||
+    rawMime.includes("ipynb") ||
+    rawMime.includes("json") ||
+    rawMime.includes("xml") ||
+    rawMime.includes("zip") ||
     rawMime === "application/msword" ||
-    rawMime === "application/vnd.ms-excel";
+    rawMime === "application/vnd.ms-excel" ||
+    rawMime === "application/vnd.ms-powerpoint" ||
+    rawMime === "application/rtf";
+  const isExtensionlessTextOrDriveBinary =
+    !ext && (!rawMime || rawMime === "application/octet-stream" || rawMime === "binary/octet-stream");
 
-  if (!isSupportedExt && !isImageMime && !isTextMime && !isOfficeOrPdfMime) {
+  if (!isSupportedExt && !isImageMime && !isTextMime && !isOfficeOrPdfMime && !isExtensionlessTextOrDriveBinary) {
     return {
       valid: false,
       extension: ext || "(none)",
       mimeType,
       category,
       error: `Unsupported file format "${ext || fileName}". Supported: ${SUPPORTED_FORMATS_SUMMARY}.`,
-    };
-  }
-
-  if (ext === ".ppt") {
-    return {
-      valid: false,
-      extension: ext,
-      mimeType,
-      category: "office_powerpoint",
-      error: `Legacy binary .ppt ("${fileName}") is not supported directly. Please save/export it as .pptx or .pdf.`,
     };
   }
 
@@ -343,6 +496,11 @@ function buildSummaryFromStructuredText(text: string, fallback = ""): string {
 }
 
 function isLikelyBinaryBytes(bytes: Uint8Array): boolean {
+  if (bytes.length >= 2) {
+    if ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff)) {
+      return false; // UTF-16 BOM text
+    }
+  }
   const checkLen = Math.min(bytes.length, 4096);
   if (checkLen === 0) return false;
   let controlCount = 0;
@@ -356,12 +514,80 @@ function isLikelyBinaryBytes(bytes: Uint8Array): boolean {
   return controlCount / checkLen > 0.15;
 }
 
+function decodeTextWithBomSupport(bytes: Uint8Array): string {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder("utf-16le", { fatal: false }).decode(bytes.subarray(2));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder("utf-16be", { fatal: false }).decode(bytes.subarray(2));
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+}
+
 function readUtf8Safe(bytes: Uint8Array, label = "Text file"): string {
   if (isLikelyBinaryBytes(bytes)) {
     throw new Error(`${label} appears to contain unreadable binary bytes rather than valid text.`);
   }
   const slice = bytes.byteLength > MAX_TEXT_PARSE_BYTES ? bytes.subarray(0, MAX_TEXT_PARSE_BYTES) : bytes;
-  return new TextDecoder("utf-8", { fatal: false }).decode(slice);
+  return decodeTextWithBomSupport(slice);
+}
+
+const OLE2_BOILERPLATE_RX = /^(?:Root Entry|PowerPoint Document|Current User|WordDocument|\d*Table|SummaryInformation|DocumentSummaryInformation|Pictures|Workbook|CompObj|Times New Roman|Arial|Calibri|Cambria|Wingdings|Symbol|Default Design|Blank Presentation|Microsoft (?:PowerPoint|Word|Excel|Office)|Normal\.dotm?)$/i;
+
+export function extractReadableTextFromOle2Bytes(bytes: Uint8Array): string[] {
+  const maxScan = Math.min(bytes.length, 10 * 1024 * 1024);
+  const found: string[] = [];
+  const seen = new Set<string>();
+
+  const pushCandidate = (raw: string) => {
+    const cleaned = raw.replace(/\s+/g, " ").trim();
+    if (cleaned.length < 4) return;
+    if (OLE2_BOILERPLATE_RX.test(cleaned)) return;
+    // Must have meaningful alphabetic/numeric content rather than binary symbol noise
+    const wordMatches = cleaned.match(/[A-Za-z0-9\u00C0-\u024F]{2,}/g);
+    if (!wordMatches || wordMatches.length === 0) return;
+    const alnumCount = (cleaned.match(/[A-Za-z0-9\u00C0-\u024F]/g) || []).length;
+    if (alnumCount / cleaned.length < 0.45) return;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      found.push(cleaned);
+    }
+  };
+
+  // 1. Scan UTF-16LE runs (PowerPoint TextCharsAtom & Word Unicode text)
+  let currentU16 = "";
+  for (let i = 0; i + 1 < maxScan; i += 2) {
+    const code = bytes[i] | (bytes[i + 1] << 8);
+    if (code === 0x0d || code === 0x0a || code === 0x0b || code === 0x09) {
+      if (currentU16.length >= 4) pushCandidate(currentU16);
+      currentU16 = "";
+    } else if ((code >= 0x20 && code <= 0x7e) || (code >= 0x00a0 && code <= 0x024f)) {
+      currentU16 += String.fromCharCode(code);
+    } else {
+      if (currentU16.length >= 4) pushCandidate(currentU16);
+      currentU16 = "";
+    }
+  }
+  if (currentU16.length >= 4) pushCandidate(currentU16);
+
+  // 2. Scan single-byte ASCII/Latin-1 runs (PowerPoint TextBytesAtom & Word ANSI text)
+  let currentAscii = "";
+  for (let i = 0; i < maxScan; i++) {
+    const b = bytes[i];
+    if (b === 13 || b === 10 || b === 11 || b === 9) {
+      if (currentAscii.length >= 5) pushCandidate(currentAscii);
+      currentAscii = "";
+    } else if (b >= 32 && b <= 126) {
+      currentAscii += String.fromCharCode(b);
+    } else {
+      if (currentAscii.length >= 5) pushCandidate(currentAscii);
+      currentAscii = "";
+    }
+  }
+  if (currentAscii.length >= 5) pushCandidate(currentAscii);
+
+  return found;
 }
 
 function hasZipSignature(bytes: Uint8Array): boolean {
@@ -744,6 +970,34 @@ export async function extractPptxBuffer(
     lines.push("");
   }
 
+  // Extract SmartArt diagrams and charts text inside the PPTX if present
+  const extraXmlPaths = Object.keys(zip.files)
+    .filter((p) => /^ppt\/(?:diagrams\/data|charts\/chart)\d+\.xml$/i.test(p))
+    .sort();
+  if (extraXmlPaths.length > 0) {
+    const extraTexts: string[] = [];
+    for (const xp of extraXmlPaths.slice(0, 20)) {
+      const xml = await zip.file(xp)?.async("string").catch(() => "");
+      if (!xml) continue;
+      const texts = Array.from(xml.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi))
+        .map((m) => decodeXmlEntities(m[1]).replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+      if (texts.length > 0) {
+        extraTexts.push(`[Diagram/Chart (${xp.split("/").pop()})]: ${texts.join(" | ")}`);
+      }
+    }
+    if (extraTexts.length > 0) {
+      lines.push("[Diagrams & Charts]");
+      lines.push(...extraTexts);
+      lines.push("");
+    }
+  }
+
+  const mediaCount = Object.keys(zip.files).filter((p) => /^ppt\/media\//i.test(p) && !zip.files[p].dir).length;
+  if (mediaCount > 0) {
+    lines.push(`[Embedded Slide Media Images: ${mediaCount}]`);
+  }
+
   const clamped = clampExtractedText(lines.join("\n"));
   if (clamped.truncated) warnings.push("Presentation text output clamped at safe limit.");
 
@@ -760,6 +1014,246 @@ export async function extractPptxBuffer(
     suggestedTopics: slideTitles.slice(0, 12),
     pageOrSlideCount: totalSlides,
     warnings: warnings.length > 0 ? warnings : undefined,
+  };
+}
+
+export function extractRtfDocumentText(
+  rawText: string,
+  fileName: string,
+  ext = ".rtf"
+): StructuredExtractionResult {
+  const clean = String(rawText || "");
+  if (!clean.trim()) {
+    throw new Error(`RTF document "${fileName}" is empty.`);
+  }
+  const stripped = clean
+    .replace(/\{\\\*(?:fonttbl|colortbl|stylesheet|info|pict|object|fldinst|themedata|colorschememapping)[\s\S]*?\}/gi, " ")
+    .replace(/\\'([0-9a-fA-F]{2})/g, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCharCode(code) : "";
+    })
+    .replace(/\\u(-?\d+)\??/g, (_, numStr) => {
+      let code = parseInt(numStr, 10);
+      if (code < 0) code += 65536;
+      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
+    })
+    .replace(/\\(?:par[d]?|line)\b/g, "\n")
+    .replace(/\\tab\b/g, "\t")
+    .replace(/\\[a-zA-Z]+-?\d*\s?/g, "")
+    .replace(/[{}]/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  const body = stripped || clean.trim();
+  const clamped = clampExtractedText(
+    `[Document: ${fileName}]\n[Format: Rich Text Format (${ext})]\n\n${body}`
+  );
+  return {
+    success: true,
+    fileName,
+    extension: ext,
+    mimeType: "application/rtf",
+    category: "office_word",
+    structuredText: clamped.text,
+    summary: buildSummaryFromStructuredText(body, fileName),
+  };
+}
+
+export async function extractPptLegacyBuffer(
+  buffer: ArrayBuffer,
+  fileName: string
+): Promise<StructuredExtractionResult> {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length === 0) {
+    throw new Error(`Presentation "${fileName}" is empty.`);
+  }
+  if (hasZipSignature(bytes)) {
+    return extractPptxBuffer(buffer, fileName);
+  }
+  if (!hasOle2Signature(bytes) && !isLikelyBinaryBytes(bytes)) {
+    const textPreview = decodeTextWithBomSupport(bytes);
+    if (/<html/i.test(textPreview) || /<body/i.test(textPreview)) {
+      const { text, headings } = htmlToStructuredDocumentText(textPreview);
+      const clamped = clampExtractedText(
+        `[Document: ${fileName}]\n[Format: PowerPoint HTML Presentation]\n\n${text}`
+      );
+      return {
+        success: true,
+        fileName,
+        extension: ".ppt",
+        mimeType: "application/vnd.ms-powerpoint",
+        category: "office_powerpoint",
+        structuredText: clamped.text,
+        summary: buildSummaryFromStructuredText(text, fileName),
+        suggestedTopics: headings.slice(0, 12),
+      };
+    }
+  }
+
+  const oleLines = extractReadableTextFromOle2Bytes(bytes);
+  const body =
+    oleLines.length > 0
+      ? oleLines.join("\n")
+      : `Legacy PowerPoint presentation "${fileName}" contains minimal extractable text (slides may be image-only or locked).`;
+  const clamped = clampExtractedText(
+    `[Document: ${fileName}]\n[Format: PowerPoint 97-2003 Presentation (.ppt)]\n\n${body}`
+  );
+  return {
+    success: true,
+    fileName,
+    extension: ".ppt",
+    mimeType: "application/vnd.ms-powerpoint",
+    category: "office_powerpoint",
+    structuredText: clamped.text,
+    summary: buildSummaryFromStructuredText(body, fileName),
+    warnings: oleLines.length === 0 ? ["Limited text found inside binary .ppt stream."] : undefined,
+  };
+}
+
+export async function extractOdfBuffer(
+  buffer: ArrayBuffer,
+  fileName: string,
+  ext: string
+): Promise<StructuredExtractionResult> {
+  const bytes = new Uint8Array(buffer);
+  if (!hasZipSignature(bytes)) {
+    throw new Error(`Invalid OpenDocument archive "${fileName}".`);
+  }
+  const zip = await JSZip.loadAsync(bytes);
+  const contentXml = await zip.file("content.xml")?.async("string").catch(() => "");
+  if (!contentXml) {
+    throw new Error(`OpenDocument "${fileName}" is missing content.xml.`);
+  }
+
+  const category: DocumentFormatCategory =
+    ext === ".ods"
+      ? "office_excel"
+      : ext === ".odp"
+        ? "office_powerpoint"
+        : "office_word";
+
+  const lines: string[] = [
+    `[Document: ${fileName}]`,
+    `[Format: OpenDocument (${ext.toUpperCase()})]`,
+    "",
+  ];
+  const topics: string[] = [];
+
+  if (ext === ".ods") {
+    const tables = getAllXmlTagMatches(contentXml, "table");
+    tables.forEach((tblXml, idx) => {
+      const nameMatch = tblXml.match(/\btable:name="([^"]+)"/i);
+      const sheetName = nameMatch ? decodeXmlEntities(nameMatch[1]) : `Sheet ${idx + 1}`;
+      topics.push(sheetName);
+      lines.push(`[Sheet: ${sheetName}]`);
+      const rowsXml = getAllXmlTagMatches(tblXml, "table-row");
+      const matrix: string[][] = [];
+      for (const rXml of rowsXml.slice(0, MAX_XLSX_ROWS_PER_SHEET)) {
+        const cellsXml = getAllXmlTagMatches(rXml, "table-cell");
+        const rowVals = cellsXml.map((c) => stripTagsClean(c));
+        if (rowVals.some(Boolean)) matrix.push(rowVals);
+      }
+      if (matrix.length > 0) {
+        lines.push(formatMarkdownTable(matrix[0], matrix.slice(1), MAX_XLSX_ROWS_PER_SHEET));
+      } else {
+        lines.push("(Empty sheet)");
+      }
+      lines.push("");
+    });
+  } else if (ext === ".odp") {
+    const pages = getAllXmlTagMatches(contentXml, "page");
+    pages.forEach((pXml, idx) => {
+      lines.push(`[Slide ${idx + 1}]`);
+      const textParagraphs = [
+        ...getAllXmlTagMatches(pXml, "h"),
+        ...getAllXmlTagMatches(pXml, "p"),
+      ]
+        .map((n) => stripTagsClean(n))
+        .filter(Boolean);
+      if (textParagraphs[0]) topics.push(textParagraphs[0]);
+      lines.push(textParagraphs.join("\n") || "(Visual / blank slide)");
+      lines.push("");
+    });
+  } else {
+    const blocks = contentXml.match(/<(?:text:[hp]|table:table)\b[^>]*>[\s\S]*?<\/(?:text:[hp]|table:table)>/gi) || [];
+    for (const blk of blocks) {
+      if (blk.startsWith("<table:table")) {
+        const rowsXml = getAllXmlTagMatches(blk, "table-row");
+        const matrix = rowsXml
+          .map((r) => getAllXmlTagMatches(r, "table-cell").map((c) => stripTagsClean(c)))
+          .filter((r) => r.some(Boolean));
+        if (matrix.length > 0) {
+          lines.push(`[Table]\n${formatMarkdownTable(matrix[0], matrix.slice(1), 150)}\n`);
+        }
+      } else {
+        const txt = stripTagsClean(blk);
+        if (!txt) continue;
+        if (/^<text:h\b/i.test(blk)) {
+          topics.push(txt);
+          lines.push(`\n[Section: ${txt}]\n## ${txt}`);
+        } else {
+          lines.push(txt);
+        }
+      }
+    }
+  }
+
+  if (lines.length <= 3) {
+    const fallbackText = stripTagsClean(contentXml);
+    if (fallbackText) lines.push(fallbackText);
+  }
+
+  const clamped = clampExtractedText(lines.join("\n"));
+  return {
+    success: true,
+    fileName,
+    extension: ext,
+    mimeType: inferMimeTypeFromFileName(fileName),
+    category,
+    structuredText: clamped.text,
+    summary: buildSummaryFromStructuredText(clamped.text, fileName),
+    suggestedTopics: topics.slice(0, 12),
+  };
+}
+
+export async function extractEpubBuffer(
+  buffer: ArrayBuffer,
+  fileName: string
+): Promise<StructuredExtractionResult> {
+  const bytes = new Uint8Array(buffer);
+  if (!hasZipSignature(bytes)) {
+    throw new Error(`Invalid EPUB archive "${fileName}".`);
+  }
+  const zip = await JSZip.loadAsync(bytes);
+  const htmlPaths = Object.keys(zip.files)
+    .filter((p) => !zip.files[p].dir && /\.(?:xhtml|html|htm)$/i.test(p))
+    .sort();
+  const sections: string[] = [
+    `[Document: ${fileName}]`,
+    `[Format: EPUB E-Book (${htmlPaths.length} section files)]`,
+    "",
+  ];
+  const topics: string[] = [];
+  for (const p of htmlPaths.slice(0, 40)) {
+    const rawHtml = await zip.file(p)?.async("string").catch(() => "");
+    if (!rawHtml) continue;
+    const { text, headings } = htmlToStructuredDocumentText(rawHtml);
+    if (text) {
+      sections.push(`--- Chapter: ${p.split("/").pop()} ---\n${text}\n`);
+      topics.push(...headings);
+    }
+  }
+  const clamped = clampExtractedText(sections.join("\n"));
+  return {
+    success: true,
+    fileName,
+    extension: ".epub",
+    mimeType: "application/epub+zip",
+    category: "office_word",
+    structuredText: clamped.text,
+    summary: buildSummaryFromStructuredText(clamped.text, fileName),
+    suggestedTopics: topics.slice(0, 12),
   };
 }
 
@@ -859,22 +1353,7 @@ export async function extractDocxBuffer(
         };
       }
       if (textPreview.trimStart().startsWith("{\\rtf")) {
-        const strippedRtf = textPreview
-          .replace(/\\par[d]?/g, "\n")
-          .replace(/\\[a-zA-Z]+-?\d*\s?/g, "")
-          .replace(/[{}]/g, "")
-          .replace(/\n{3,}/g, "\n\n")
-          .trim();
-        const clamped = clampExtractedText(`[Document: ${fileName}]\n[Format: Rich Text Document (.doc)]\n\n${strippedRtf}`);
-        return {
-          success: true,
-          fileName,
-          extension: ext,
-          mimeType: inferMimeTypeFromFileName(fileName),
-          category: "office_word",
-          structuredText: clamped.text,
-          summary: buildSummaryFromStructuredText(strippedRtf, fileName),
-        };
+        return extractRtfDocumentText(textPreview, fileName, ext);
       }
       const clamped = clampExtractedText(`[Document: ${fileName}]\n[Format: Word Document (.doc)]\n\n${textPreview}`);
       return {
@@ -887,9 +1366,24 @@ export async function extractDocxBuffer(
         summary: buildSummaryFromStructuredText(textPreview, fileName),
       };
     }
-    throw new Error(
-      `Legacy binary .doc ("${fileName}") uses proprietary OLE2 binary format. Please convert/save it as .docx or .pdf for structured extraction.`
+    const oleLines = extractReadableTextFromOle2Bytes(bytes);
+    const body =
+      oleLines.length > 0
+        ? oleLines.join("\n")
+        : `Legacy binary Word document "${fileName}" contains minimal extractable plain text (it may consist primarily of embedded images or locked sections).`;
+    const clamped = clampExtractedText(
+      `[Document: ${fileName}]\n[Format: Word 97-2003 Document (.doc)]\n\n${body}`
     );
+    return {
+      success: true,
+      fileName,
+      extension: ext,
+      mimeType: inferMimeTypeFromFileName(fileName),
+      category: "office_word",
+      structuredText: clamped.text,
+      summary: buildSummaryFromStructuredText(body, fileName),
+      warnings: oleLines.length === 0 ? ["Limited text found inside binary .doc stream."] : undefined,
+    };
   }
 
   // Validate OOXML ZIP signature for .docx
@@ -1211,6 +1705,97 @@ export function extractStructuredTextOrData(
     throw new Error(`File "${fileName}" is empty.`);
   }
 
+  if (ext === ".ipynb") {
+    let nb: any;
+    try {
+      nb = JSON.parse(clean);
+    } catch (err) {
+      throw new Error(
+        `Invalid Notebook (.ipynb) JSON in "${fileName}": ${err instanceof Error ? err.message : "Syntax error."}`
+      );
+    }
+    const cells: any[] = Array.isArray(nb?.cells)
+      ? nb.cells
+      : Array.isArray(nb?.worksheets?.[0]?.cells)
+        ? nb.worksheets[0].cells
+        : [];
+    const langName = nb?.metadata?.kernelspec?.language || nb?.metadata?.language_info?.name || "python";
+    const lines: string[] = [
+      `[Document: ${fileName}]`,
+      `[Format: Jupyter / Google Colab Notebook (.ipynb)]`,
+      `[Kernel Language: ${langName}]`,
+      `[Total Cells: ${cells.length}]`,
+      "",
+    ];
+    const headings: string[] = [];
+
+    cells.forEach((cell, idx) => {
+      const cType = String(cell?.cell_type || "code").toLowerCase();
+      const srcArr = Array.isArray(cell?.source)
+        ? cell.source
+        : typeof cell?.source === "string"
+          ? [cell.source]
+          : Array.isArray(cell?.input)
+            ? cell.input
+            : [];
+      const srcText = srcArr.join("").trim();
+      if (!srcText && (!Array.isArray(cell?.outputs) || cell.outputs.length === 0)) return;
+
+      lines.push(`[Cell ${idx + 1}: ${cType}]`);
+      if (cType === "markdown") {
+        for (const l of srcText.split("\n")) {
+          const hM = l.match(/^#{1,4}\s+(.+)/);
+          if (hM) headings.push(hM[1].trim());
+        }
+        lines.push(srcText);
+      } else if (cType === "code") {
+        lines.push(`\`\`\`${langName}`);
+        lines.push(srcText);
+        lines.push("```");
+        if (Array.isArray(cell?.outputs) && cell.outputs.length > 0) {
+          const outParts: string[] = [];
+          for (const out of cell.outputs.slice(0, 6)) {
+            if (Array.isArray(out?.text)) {
+              outParts.push(out.text.join(""));
+            } else if (typeof out?.text === "string") {
+              outParts.push(out.text);
+            } else if (Array.isArray(out?.data?.["text/plain"])) {
+              outParts.push(out.data["text/plain"].join(""));
+            } else if (typeof out?.data?.["text/plain"] === "string") {
+              outParts.push(out.data["text/plain"]);
+            } else if (out?.ename || out?.evalue) {
+              outParts.push(`${out.ename || "Error"}: ${out.evalue || ""}`);
+            } else if (out?.data?.["image/png"] || out?.data?.["image/jpeg"]) {
+              outParts.push("[Plot / Image output]");
+            }
+          }
+          const combinedOut = outParts.join("\n").trim().slice(0, 1200);
+          if (combinedOut) {
+            lines.push(`[Output]\n${combinedOut}`);
+          }
+        }
+      } else {
+        lines.push(srcText);
+      }
+      lines.push("");
+    });
+
+    const clamped = clampExtractedText(lines.join("\n"));
+    return {
+      success: true,
+      fileName,
+      extension: ".ipynb",
+      mimeType: "application/x-ipynb+json",
+      category: "programming_code",
+      structuredText: clamped.text,
+      summary: buildSummaryFromStructuredText(
+        `Colab/Jupyter Notebook ${fileName}: ${cells.length} cells (${langName})`
+      ),
+      suggestedSubject: `${String(langName).toUpperCase()} / Colab Notebook`,
+      suggestedTopics: headings.slice(0, 12),
+    };
+  }
+
   if (ext === ".json") {
     let parsed: any;
     try {
@@ -1219,6 +1804,9 @@ export function extractStructuredTextOrData(
       throw new Error(
         `Invalid JSON in "${fileName}": ${err instanceof Error ? err.message : "Syntax error."}`
       );
+    }
+    if (parsed && typeof parsed === "object" && (Array.isArray(parsed.cells) || parsed.nbformat)) {
+      return extractStructuredTextOrData(clean, fileName, ".ipynb");
     }
     // Auto-route GeoJSON stored with .json extension
     if (
@@ -1251,8 +1839,8 @@ export function extractStructuredTextOrData(
     };
   }
 
-  if (ext === ".csv") {
-    const wb = XLSX.read(clean, { type: "string", raw: false });
+  if (ext === ".csv" || ext === ".tsv") {
+    const wb = XLSX.read(clean, { type: "string", raw: false, FS: ext === ".tsv" ? "\t" : "," });
     const firstSheetName = wb.SheetNames[0];
     const ws = firstSheetName ? wb.Sheets[firstSheetName] : undefined;
     const matrix = ws
@@ -1267,7 +1855,7 @@ export function extractStructuredTextOrData(
       const rows = matrix.slice(1);
       const output = [
         `[Document: ${fileName}]`,
-        `[Format: CSV Table]`,
+        `[Format: ${ext === ".tsv" ? "TSV Table" : "CSV Table"}]`,
         `[Columns: ${columns.join(", ")}]`,
         `[Rows: ${rows.length}]`,
         "",
@@ -1278,15 +1866,39 @@ export function extractStructuredTextOrData(
         success: true,
         fileName,
         extension: ext,
-        mimeType: "text/csv",
+        mimeType: ext === ".tsv" ? "text/tab-separated-values" : "text/csv",
         category: "structured_data",
         structuredText: clamped.text,
         summary: buildSummaryFromStructuredText(
-          `CSV ${fileName}: ${rows.length} rows, columns: ${columns.join(", ")}`
+          `${ext.slice(1).toUpperCase()} ${fileName}: ${rows.length} rows, columns: ${columns.join(", ")}`
         ),
         suggestedTopics: columns.slice(0, 10),
       };
     }
+  }
+
+  if (ext === ".svg") {
+    const svgTexts = Array.from(clean.matchAll(/<(?:text|tspan|title|desc)\b[^>]*>([\s\S]*?)<\/(?:text|tspan|title|desc)>/gi))
+      .map((m) => stripTagsClean(m[1]))
+      .filter(Boolean);
+    const body = [
+      `[Document: ${fileName}]`,
+      `[Format: SVG Vector Graphic]`,
+      svgTexts.length > 0 ? `[SVG Text Labels]\n${svgTexts.join("\n")}` : "",
+      `\`\`\`svg\n${clean.trim().slice(0, 60000)}\n\`\`\``,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    const clamped = clampExtractedText(body);
+    return {
+      success: true,
+      fileName,
+      extension: ext,
+      mimeType: "image/svg+xml",
+      category: "structured_data",
+      structuredText: clamped.text,
+      summary: buildSummaryFromStructuredText(svgTexts.join(" "), fileName),
+    };
   }
 
   if (ext === ".xml") {
@@ -1329,7 +1941,7 @@ export function extractStructuredTextOrData(
     };
   }
 
-  // .md or .txt — annotate headings with [Section: ...] cleanly
+  // .md or .txt or fallback — annotate headings with [Section: ...] cleanly
   const headings: string[] = [];
   const annotatedLines = clean.split("\n").map((line) => {
     const mdHeading = line.match(/^(#{1,6})\s+(.+)$/);
@@ -2259,22 +2871,46 @@ export async function extractZipArchiveBuffer(
     sections.push("");
   }
 
-  // Also parse any supported non-shapefile files inside the ZIP (GeoJSON, KML, GPX, GML, CSV, etc.)
-  const supportedInZip = otherEntries.filter((p) => {
+  // Clean directory listing + extract readable code/text/document files inside ZIP (e.g. Django, Web, GIS, Docs)
+  const visibleEntries = otherEntries.filter(
+    (p) => !/(?:^|\/)(?:node_modules|\.git|__pycache__|\.venv|venv|dist|build|\.DS_Store)(?:\/|$)/i.test(p)
+  );
+  if (visibleEntries.length > 0) {
+    sections.push(`[Archive File Tree (${visibleEntries.length} files)]`);
+    sections.push(visibleEntries.slice(0, 120).map((p) => `- ${p}`).join("\n"));
+    sections.push("");
+  }
+
+  const EXTENSIONLESS_TEXT_NAMES = /^(?:dockerfile|procfile|makefile|readme|license|gemfile|rakefile|\.gitignore|\.env(?:\.example)?)$/i;
+  const supportedInZip = visibleEntries.filter((p) => {
     const e = getExtension(p);
-    return e && e !== ".zip" && SUPPORTED_DOCUMENT_EXTENSIONS.includes(e) && !(IMAGE_EXTENSIONS as readonly string[]).includes(e) && e !== ".pdf";
+    const base = (p.split("/").pop() || "").toLowerCase();
+    return (
+      (e && e !== ".zip" && SUPPORTED_DOCUMENT_EXTENSIONS.includes(e) && !(IMAGE_EXTENSIONS as readonly string[]).includes(e) && e !== ".pdf") ||
+      EXTENSIONLESS_TEXT_NAMES.test(base)
+    );
   });
 
-  for (const entryPath of supportedInZip.slice(0, 8)) {
-    const entryBuf = await zip.file(entryPath)!.async("arraybuffer");
-    const subFile = new File([entryBuf], entryPath.split("/").pop() || entryPath, {
-      type: inferMimeTypeFromFileName(entryPath),
-    });
+  let extractedCount = 0;
+  for (const entryPath of supportedInZip.slice(0, 25)) {
+    const entryObj = zip.file(entryPath);
+    if (!entryObj) continue;
+    const entryBuf = await entryObj.async("arraybuffer");
+    if (entryBuf.byteLength === 0 || entryBuf.byteLength > 2 * 1024 * 1024) continue;
+    const baseName = entryPath.split("/").pop() || entryPath;
+    const inferredExt = getExtension(entryPath);
+    const subFile = new File(
+      [entryBuf],
+      inferredExt ? baseName : `${baseName}.txt`,
+      { type: inferredExt ? inferMimeTypeFromFileName(entryPath) : "text/plain" }
+    );
     try {
       const subRes = await extractStructuredDocumentFromFile(subFile);
+      sections.push(`--- Archive Entry: ${entryPath} ---`);
       sections.push(subRes.structuredText);
       sections.push("");
       topics.push(subFile.name);
+      extractedCount += 1;
     } catch (err) {
       warnings.push(
         `Skipped "${entryPath}": ${err instanceof Error ? err.message : "Unreadable entry."}`
@@ -2282,9 +2918,9 @@ export async function extractZipArchiveBuffer(
     }
   }
 
-  if (!hasShapefile && supportedInZip.length === 0) {
+  if (!hasShapefile && extractedCount === 0 && visibleEntries.length === 0) {
     throw new Error(
-      `ZIP archive "${fileName}" does not contain a Shapefile bundle (.shp/.shx/.dbf/.prj) or supported text/GIS/Office documents.`
+      `ZIP archive "${fileName}" does not contain readable files.`
     );
   }
 
@@ -2335,7 +2971,9 @@ export async function extractStructuredDocumentFromFile(
     };
   }
 
-  if (category === "pdf") {
+  // Sniff magic bytes to handle extensionless Drive files or mismatched extensions cleanly
+  const headBytes = new Uint8Array(await file.slice(0, 2048).arrayBuffer());
+  if (hasPdfSignature(headBytes) || category === "pdf") {
     await validatePdfHeader(file, fileName);
     return {
       success: true,
@@ -2350,17 +2988,29 @@ export async function extractStructuredDocumentFromFile(
   }
 
   // Binary Office & Binary GIS containers
-  if (ext === ".xlsx" || ext === ".xls") {
+  if ([".xlsx", ".xls", ".xlsm", ".xltx", ".xlsb"].includes(ext) || (category === "office_excel" && ext !== ".ods")) {
     const buffer = await file.arrayBuffer();
-    return extractXlsxBuffer(buffer, fileName, ext);
+    return extractXlsxBuffer(buffer, fileName, ext || ".xlsx");
   }
-  if (ext === ".pptx") {
+  if ([".pptx", ".pptm", ".ppsx", ".potx"].includes(ext) || (category === "office_powerpoint" && ext !== ".ppt" && ext !== ".odp")) {
     const buffer = await file.arrayBuffer();
     return extractPptxBuffer(buffer, fileName);
   }
-  if (ext === ".docx" || ext === ".doc") {
+  if (ext === ".ppt") {
     const buffer = await file.arrayBuffer();
-    return extractDocxBuffer(buffer, fileName, ext);
+    return extractPptLegacyBuffer(buffer, fileName);
+  }
+  if ([".docx", ".doc", ".docm", ".dotx"].includes(ext) || (category === "office_word" && ![".odt", ".rtf", ".epub"].includes(ext))) {
+    const buffer = await file.arrayBuffer();
+    return extractDocxBuffer(buffer, fileName, ext || ".docx");
+  }
+  if ([".odt", ".ods", ".odp"].includes(ext)) {
+    const buffer = await file.arrayBuffer();
+    return extractOdfBuffer(buffer, fileName, ext);
+  }
+  if (ext === ".epub") {
+    const buffer = await file.arrayBuffer();
+    return extractEpubBuffer(buffer, fileName);
   }
   if (ext === ".kmz") {
     const buffer = await file.arrayBuffer();
@@ -2374,21 +3024,62 @@ export async function extractStructuredDocumentFromFile(
     const buffer = await file.arrayBuffer();
     return extractShpBuffer(buffer, fileName);
   }
-  if (ext === ".zip") {
+  if (ext === ".zip" || hasZipSignature(headBytes)) {
     const buffer = await file.arrayBuffer();
-    return extractZipArchiveBuffer(buffer, fileName);
+    if (ext === ".zip") {
+      return extractZipArchiveBuffer(buffer, fileName);
+    }
+    // Extensionless ZIP-based container from Google Drive: detect OOXML/ODF/EPUB/KMZ/ZIP
+    try {
+      const zip = await JSZip.loadAsync(new Uint8Array(buffer));
+      const names = Object.keys(zip.files);
+      if (names.some((n) => /^ppt\/slides\//i.test(n))) return extractPptxBuffer(buffer, fileName);
+      if (names.some((n) => /^word\/document\.xml$/i.test(n))) return extractDocxBuffer(buffer, fileName, ".docx");
+      if (names.some((n) => /^xl\/workbook\.xml$/i.test(n))) return extractXlsxBuffer(buffer, fileName, ".xlsx");
+      if (names.includes("content.xml")) return extractOdfBuffer(buffer, fileName, ".odt");
+      if (names.some((n) => /^doc\.kml$/i.test(n))) return extractKmzBuffer(buffer, fileName);
+      if (names.some((n) => /META-INF\/container\.xml/i.test(n))) return extractEpubBuffer(buffer, fileName);
+      return extractZipArchiveBuffer(buffer, fileName);
+    } catch {
+      // Fall through if not a valid ZIP archive
+    }
+  }
+  if (hasOle2Signature(headBytes)) {
+    const buffer = await file.arrayBuffer();
+    try {
+      return extractXlsxBuffer(buffer, fileName, ".xls");
+    } catch {
+      const oleLines = extractReadableTextFromOle2Bytes(new Uint8Array(buffer));
+      const body = oleLines.join("\n") || `Binary Office document "${fileName}"`;
+      const clamped = clampExtractedText(`[Document: ${fileName}]\n[Format: Legacy Microsoft Office Binary]\n\n${body}`);
+      return {
+        success: true,
+        fileName,
+        extension: ext || ".bin",
+        mimeType,
+        category: "office_word",
+        structuredText: clamped.text,
+        summary: buildSummaryFromStructuredText(body, fileName),
+      };
+    }
   }
 
-  // Text-based DB, Programming, GIS XML/JSON, Markdown, CSV
+  // Text-based DB, Notebooks, Programming, GIS XML/JSON, RTF, Markdown, CSV/TSV
   const readSlice = file.size > MAX_TEXT_PARSE_BYTES ? file.slice(0, MAX_TEXT_PARSE_BYTES) : file;
   const rawBytes = new Uint8Array(await readSlice.arrayBuffer());
   const rawText = readUtf8Safe(rawBytes, `File "${fileName}"`);
 
+  if (ext === ".rtf" || rawText.trimStart().startsWith("{\\rtf")) {
+    return extractRtfDocumentText(rawText, fileName, ext || ".rtf");
+  }
+  if (ext === ".ipynb" || mimeType.includes("colaboratory") || mimeType.includes("ipynb")) {
+    return extractStructuredTextOrData(rawText, fileName, ".ipynb");
+  }
   if (ext === ".sql") {
     return extractSqlText(rawText, fileName);
   }
   if (category === "programming_code") {
-    return extractProgrammingCodeText(rawText, fileName, ext);
+    return extractProgrammingCodeText(rawText, fileName, ext || ".txt");
   }
   if (ext === ".geojson") {
     let parsed: any;
@@ -2412,6 +3103,20 @@ export async function extractStructuredDocumentFromFile(
   }
   if (ext === ".prj") {
     return extractPrjText(rawText, fileName);
+  }
+  if (ext === ".svg" || /^<svg\b/i.test(rawText.trimStart())) {
+    return extractStructuredTextOrData(rawText, fileName, ".svg");
+  }
+  if (!ext && rawText.trimStart().startsWith("{")) {
+    try {
+      const maybeObj = JSON.parse(rawText);
+      if (maybeObj && typeof maybeObj === "object" && (Array.isArray(maybeObj.cells) || maybeObj.nbformat)) {
+        return extractStructuredTextOrData(rawText, fileName, ".ipynb");
+      }
+      return extractStructuredTextOrData(rawText, fileName, ".json");
+    } catch {
+      // Not strict JSON — fall through to plain text
+    }
   }
 
   return extractStructuredTextOrData(rawText, fileName, ext || ".txt");

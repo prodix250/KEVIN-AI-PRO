@@ -36,12 +36,14 @@ import { auth, db, handleFirestoreError, OperationType, storage } from './fireba
 import { requestNativeGoogleOAuthToken, SafePopupRedirectResolver } from './gmailService';
 import { toSafeFirestoreId } from './cloudSyncService';
 import {
+  extractReadableTextFromOle2Bytes,
   extractStructuredDocumentFromFile,
   inferMimeTypeFromFileName,
   validateDocumentFile,
   validatePdfHeader,
 } from './documentService';
 import {
+  type AttachmentItem,
   cleanBase64,
   getGeminiApiKeysArray,
   getUserCustomApiKey,
@@ -160,6 +162,8 @@ export interface GoogleDriveRemoteFile {
   thumbnailLink?: string;
   parents?: string[];
   parentId?: string;
+  shortcutTargetId?: string;
+  shortcutTargetMimeType?: string;
 }
 
 export interface GooglePhotosRemoteItem {
@@ -1507,7 +1511,7 @@ export async function requestGoogleCloudAccessToken(
   const currentUser = auth.currentUser;
   const userEmail = options?.loginHintEmail || currentUser?.email || undefined;
   provider.setCustomParameters({
-    prompt: options?.forceAccountSelect ? 'select_account consent' : 'consent select_account',
+    prompt: options?.forceAccountSelect ? 'select_account consent' : (userEmail ? 'consent' : 'consent select_account'),
     include_granted_scopes: 'true',
     ...(userEmail && !options?.forceAccountSelect ? { login_hint: userEmail } : {}),
   });
@@ -1527,6 +1531,15 @@ export async function requestGoogleCloudAccessToken(
         }
         result = await signInWithPopup(auth, provider, resolver);
       }
+    } else if (currentUser && !isGoogleLinked) {
+      // Email/password signed-in users: request OAuth token directly via Google Identity Services if available,
+      // falling back to Firebase Google sign-in popup if GIS fails.
+      const gisToken = await requestInteractiveGisToken(scope, userEmail, options?.forceAccountSelect).catch(() => null);
+      if (gisToken) {
+        await verifyRequestedGoogleScope(gisToken, scope);
+        return gisToken;
+      }
+      result = await signInWithPopup(auth, provider, resolver);
     } else {
       result = await signInWithPopup(auth, provider, resolver);
     }
@@ -1543,8 +1556,66 @@ export async function requestGoogleCloudAccessToken(
     if (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') {
       throw new Error('Guhuza Google byahagaritswe.');
     }
+    const gisFallback = await requestInteractiveGisToken(scope, userEmail, options?.forceAccountSelect).catch(() => null);
+    if (gisFallback) {
+      await verifyRequestedGoogleScope(gisFallback, scope);
+      return gisFallback;
+    }
     throw new Error(err?.message || 'Byanze guhuza na Google.');
   }
+}
+
+async function requestInteractiveGisToken(
+  scope: string,
+  loginHintEmail?: string,
+  forceAccountSelect?: boolean
+): Promise<string | null> {
+  if (typeof window === 'undefined' || isCapacitorApkRuntime()) return null;
+  const clientId = String((firebaseConfig as any).oAuthClientId || '').trim();
+  if (!clientId) return null;
+  const loaded = await ensureGoogleIdentityScriptLoaded();
+  if (!loaded) return null;
+  const oauth2 = (window as any).google?.accounts?.oauth2;
+  if (!oauth2?.initTokenClient) return null;
+
+  return new Promise<string | null>((resolve, reject) => {
+    let settled = false;
+    const finish = (token: string | null, err?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(token);
+    };
+    const timer = setTimeout(() => finish(null), 60_000);
+    try {
+      const client = oauth2.initTokenClient({
+        client_id: clientId,
+        scope,
+        ...(loginHintEmail && !forceAccountSelect ? { hint: loginHintEmail } : {}),
+        prompt: forceAccountSelect ? 'select_account consent' : 'consent',
+        callback: (resp: any) => {
+          clearTimeout(timer);
+          if (resp && !resp.error && typeof resp.access_token === 'string' && resp.access_token) {
+            finish(resp.access_token);
+          } else {
+            finish(null);
+          }
+        },
+        error_callback: (errResp: any) => {
+          clearTimeout(timer);
+          if (errResp?.type === 'popup_closed') {
+            finish(null, new Error('Guhuza Google byahagaritswe.'));
+          } else {
+            finish(null);
+          }
+        },
+      });
+      client.requestAccessToken({ prompt: forceAccountSelect ? 'select_account consent' : 'consent' });
+    } catch {
+      clearTimeout(timer);
+      finish(null);
+    }
+  });
 }
 
 export interface DriveFolderBreadcrumb {
@@ -1601,7 +1672,7 @@ export async function listGoogleDriveFiles(
     `&pageSize=${pageSize}` +
     `&includeItemsFromAllDrives=true&supportsAllDrives=true&corpora=user` +
     `&orderBy=${encodeURIComponent('folder,modifiedTime desc')}` +
-    `&fields=${encodeURIComponent('files(id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink,parents)')}`;
+    `&fields=${encodeURIComponent('files(id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink,parents,shortcutDetails(targetId,targetMimeType))')}`;
 
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
@@ -1652,22 +1723,30 @@ export async function listGoogleDriveFiles(
       webViewLink?: string;
       thumbnailLink?: string;
       parents?: string[];
+      shortcutDetails?: {
+        targetId?: string;
+        targetMimeType?: string;
+      };
     }>;
   };
 
   const parsedList = (data.files || []).map((f) => {
-    const isFolder = f.mimeType === 'application/vnd.google-apps.folder';
+    const effectiveMime =
+      f.mimeType === 'application/vnd.google-apps.shortcut' && f.shortcutDetails?.targetMimeType
+        ? f.shortcutDetails.targetMimeType
+        : f.mimeType;
+    const isFolder = effectiveMime === 'application/vnd.google-apps.folder';
     let sizeLabel = 'File';
     if (isFolder) sizeLabel = 'Folder';
-    else if (f.mimeType === 'application/vnd.google-apps.document') sizeLabel = 'Google Doc';
-    else if (f.mimeType === 'application/vnd.google-apps.spreadsheet') sizeLabel = 'Google Sheet';
-    else if (f.mimeType === 'application/vnd.google-apps.presentation') sizeLabel = 'Google Slides';
+    else if (effectiveMime === 'application/vnd.google-apps.document') sizeLabel = 'Google Doc';
+    else if (effectiveMime === 'application/vnd.google-apps.spreadsheet') sizeLabel = 'Google Sheet';
+    else if (effectiveMime === 'application/vnd.google-apps.presentation') sizeLabel = 'Google Slides';
     else sizeLabel = formatBytesLabel(f.size);
 
     return {
-      id: f.id,
+      id: f.shortcutDetails?.targetId || f.id,
       name: f.name,
-      mimeType: f.mimeType,
+      mimeType: effectiveMime,
       isFolder,
       sizeBytes: f.size ? Number(f.size) : undefined,
       sizeLabel,
@@ -1676,6 +1755,8 @@ export async function listGoogleDriveFiles(
       thumbnailLink: f.thumbnailLink,
       parents: f.parents,
       parentId: Array.isArray(f.parents) && f.parents[0] ? f.parents[0] : undefined,
+      shortcutTargetId: f.shortcutDetails?.targetId,
+      shortcutTargetMimeType: f.shortcutDetails?.targetMimeType,
     };
   });
 
@@ -2071,6 +2152,131 @@ export async function importGooglePhotoToLibrary(
 let memoryCachedDriveToken: string | null = null;
 let memoryCachedDriveFiles: GoogleDriveRemoteFile[] = [];
 let memoryCachedDriveAccountEmail: string | null = null;
+const memoryCachedDriveFileTexts = new Map<string, string>();
+let gisClientLoadPromise: Promise<boolean> | null = null;
+let silentDriveRefreshPromise: Promise<string | null> | null = null;
+
+function ensureGoogleIdentityScriptLoaded(): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.resolve(false);
+  }
+  const win = window as any;
+  if (win.google?.accounts?.oauth2?.initTokenClient) {
+    return Promise.resolve(true);
+  }
+  if (gisClientLoadPromise) return gisClientLoadPromise;
+  gisClientLoadPromise = new Promise<boolean>((resolve) => {
+    try {
+      const existing = document.querySelector('script[src*="accounts.google.com/gsi/client"]');
+      if (existing) {
+        const start = Date.now();
+        const check = () => {
+          if ((window as any).google?.accounts?.oauth2?.initTokenClient) {
+            resolve(true);
+          } else if (Date.now() - start > 2000) {
+            resolve(false);
+          } else {
+            setTimeout(check, 60);
+          }
+        };
+        check();
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.defer = true;
+      const timer = setTimeout(() => resolve(false), 2200);
+      script.onload = () => {
+        clearTimeout(timer);
+        resolve(Boolean((window as any).google?.accounts?.oauth2?.initTokenClient));
+      };
+      script.onerror = () => {
+        clearTimeout(timer);
+        resolve(false);
+      };
+      document.head.appendChild(script);
+    } catch {
+      resolve(false);
+    }
+  });
+  return gisClientLoadPromise;
+}
+
+export async function trySilentGoogleDriveToken(loginHintEmail?: string): Promise<string | null> {
+  if (typeof window === 'undefined' || isCapacitorApkRuntime()) return memoryCachedDriveToken;
+  const uid = auth.currentUser?.uid || '';
+  if (memoryCachedDriveToken) return memoryCachedDriveToken;
+  if (uid) {
+    const existingSession = readSessionOAuthToken(uid, 'drive');
+    if (existingSession?.token) {
+      memoryCachedDriveToken = existingSession.token;
+      return existingSession.token;
+    }
+  }
+  const clientId = String((firebaseConfig as any).oAuthClientId || '').trim();
+  if (!clientId) return null;
+
+  if (silentDriveRefreshPromise) return silentDriveRefreshPromise;
+
+  silentDriveRefreshPromise = (async () => {
+    try {
+      const loaded = await ensureGoogleIdentityScriptLoaded();
+      if (!loaded) return null;
+      const oauth2 = (window as any).google?.accounts?.oauth2;
+      if (!oauth2?.initTokenClient) return null;
+
+      const hint = loginHintEmail || memoryCachedDriveAccountEmail || auth.currentUser?.email || undefined;
+      const token = await new Promise<string | null>((resolve) => {
+        let settled = false;
+        const finish = (val: string | null) => {
+          if (settled) return;
+          settled = true;
+          resolve(val);
+        };
+        const timer = setTimeout(() => finish(null), 2200);
+        try {
+          const client = oauth2.initTokenClient({
+            client_id: clientId,
+            scope: GOOGLE_DRIVE_SCOPE,
+            ...(hint ? { hint } : {}),
+            prompt: '',
+            callback: (resp: any) => {
+              clearTimeout(timer);
+              if (resp && !resp.error && typeof resp.access_token === 'string' && resp.access_token) {
+                finish(resp.access_token);
+              } else {
+                finish(null);
+              }
+            },
+            error_callback: () => {
+              clearTimeout(timer);
+              finish(null);
+            },
+          });
+          client.requestAccessToken({ prompt: '' });
+        } catch {
+          clearTimeout(timer);
+          finish(null);
+        }
+      });
+
+      if (token) {
+        memoryCachedDriveToken = token;
+        if (uid) {
+          writeSessionOAuthToken(uid, 'drive', token, Date.now() + 55 * 60 * 1000);
+        }
+      }
+      return token;
+    } catch {
+      return null;
+    } finally {
+      silentDriveRefreshPromise = null;
+    }
+  })();
+
+  return silentDriveRefreshPromise;
+}
 
 export function getCachedGoogleDriveToken(): string | null {
   return memoryCachedDriveToken;
@@ -2330,47 +2536,769 @@ export async function saveUserDriveIntegrationToCloud(
   }
 }
 
+async function fetchDriveFileMetadataById(
+  accessToken: string,
+  fileId: string
+): Promise<GoogleDriveRemoteFile | null> {
+  const url =
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}` +
+    `?supportsAllDrives=true&fields=${encodeURIComponent('id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink,parents,shortcutDetails(targetId,targetMimeType)')}`;
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+  if (res.status === 401) throw new Error('DRIVE_TOKEN_EXPIRED');
+  if (!res.ok) return null;
+  const f = (await res.json()) as {
+    id: string;
+    name: string;
+    mimeType: string;
+    size?: string;
+    modifiedTime?: string;
+    webViewLink?: string;
+    thumbnailLink?: string;
+    parents?: string[];
+    shortcutDetails?: { targetId?: string; targetMimeType?: string };
+  };
+  if (f.mimeType === 'application/vnd.google-apps.shortcut' && f.shortcutDetails?.targetId) {
+    const resolvedTarget = await fetchDriveFileMetadataById(accessToken, f.shortcutDetails.targetId).catch(() => null);
+    if (resolvedTarget) return resolvedTarget;
+  }
+  const isFolder = f.mimeType === 'application/vnd.google-apps.folder';
+  return {
+    id: f.id,
+    name: f.name,
+    mimeType: f.mimeType,
+    isFolder,
+    sizeBytes: f.size ? Number(f.size) : undefined,
+    sizeLabel: isFolder
+      ? 'Folder'
+      : f.mimeType === 'application/vnd.google-apps.document'
+        ? 'Google Doc'
+        : f.mimeType === 'application/vnd.google-apps.spreadsheet'
+          ? 'Google Sheet'
+          : f.mimeType === 'application/vnd.google-apps.presentation'
+            ? 'Google Slides'
+            : formatBytesLabel(f.size),
+    modifiedTime: f.modifiedTime,
+    webViewLink: f.webViewLink,
+    thumbnailLink: f.thumbnailLink,
+    parents: f.parents,
+    parentId: Array.isArray(f.parents) && f.parents[0] ? f.parents[0] : undefined,
+  };
+}
+
+async function resolveGoogleDriveTargetFile(
+  accessToken: string,
+  driveFile: GoogleDriveRemoteFile
+): Promise<GoogleDriveRemoteFile> {
+  if (driveFile.mimeType === 'application/vnd.google-apps.shortcut') {
+    const targetId = driveFile.shortcutTargetId || driveFile.id;
+    const resolved = await fetchDriveFileMetadataById(accessToken, targetId).catch((err) => {
+      if (err?.message === 'DRIVE_TOKEN_EXPIRED') throw err;
+      return null;
+    });
+    if (resolved) return resolved;
+  }
+  return driveFile;
+}
+
+async function tryDecodePlainUtf8Blob(blob: Blob): Promise<string> {
+  if (!blob || blob.size === 0) return '';
+  try {
+    const slice = blob.size > 6 * 1024 * 1024 ? blob.slice(0, 6 * 1024 * 1024) : blob;
+    const buf = await slice.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+      return new TextDecoder('utf-16le', { fatal: false }).decode(bytes.subarray(2)).trim().slice(0, MAX_TEXT_CONTENT_CHARS);
+    }
+    if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+      return new TextDecoder('utf-16be', { fatal: false }).decode(bytes.subarray(2)).trim().slice(0, MAX_TEXT_CONTENT_CHARS);
+    }
+    const probeLen = Math.min(bytes.length, 4096);
+    let controlCount = 0;
+    for (let i = 0; i < probeLen; i++) {
+      if (bytes[i] === 0) return '';
+      if (bytes[i] < 32 && bytes[i] !== 9 && bytes[i] !== 10 && bytes[i] !== 13) controlCount++;
+    }
+    if (controlCount / Math.max(1, probeLen) > 0.15) return '';
+    const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes).trim();
+    return decoded ? decoded.slice(0, MAX_TEXT_CONTENT_CHARS) : '';
+  } catch {
+    return '';
+  }
+}
+
+const GEMINI_SUPPORTED_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+]);
+
+const GEMINI_SUPPORTED_VIDEO_MIMES = new Set([
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/mpeg',
+  'video/3gpp',
+  'video/x-flv',
+  'video/mpg',
+]);
+
+function inferAudioOrVideoMimeFromExt(fileName: string, rawMime: string): string {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.m4a')) return 'audio/mp4';
+  if (lower.endsWith('.aac')) return 'audio/aac';
+  if (lower.endsWith('.ogg') || lower.endsWith('.opus')) return 'audio/ogg';
+  if (lower.endsWith('.flac')) return 'audio/flac';
+  if (lower.endsWith('.amr')) return 'audio/amr';
+  if (lower.endsWith('.3gp') && !rawMime.startsWith('video/')) return 'audio/3gpp';
+  if (lower.endsWith('.mp4') || lower.endsWith('.m4v')) return 'video/mp4';
+  if (lower.endsWith('.mov')) return 'video/quicktime';
+  if (lower.endsWith('.webm')) return rawMime.startsWith('audio/') ? 'audio/webm' : 'video/webm';
+  if (lower.endsWith('.mpeg') || lower.endsWith('.mpg')) return 'video/mpeg';
+  if (lower.endsWith('.mkv')) return 'video/x-matroska';
+  if (lower.endsWith('.avi')) return 'video/x-msvideo';
+  return rawMime;
+}
+
+async function sniffDriveBlobType(
+  blob: Blob,
+  fileName: string,
+  driveMimeType: string
+): Promise<{ resolvedMime: string; effectiveName: string }> {
+  const baseMime = inferAudioOrVideoMimeFromExt(
+    fileName,
+    inferMimeTypeFromFileName(fileName, driveMimeType)
+  ).toLowerCase();
+
+  try {
+    const headBuf = await blob.slice(0, 2048).arrayBuffer();
+    const bytes = new Uint8Array(headBuf);
+    const ascii = new TextDecoder('ascii', { fatal: false }).decode(bytes);
+
+    if (ascii.includes('%PDF-')) {
+      const effectiveName = fileName.toLowerCase().endsWith('.pdf') ? fileName : `${fileName}.pdf`;
+      return { resolvedMime: 'application/pdf', effectiveName };
+    }
+    if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+      return { resolvedMime: 'image/png', effectiveName: fileName };
+    }
+    if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      return { resolvedMime: 'image/jpeg', effectiveName: fileName };
+    }
+    if (ascii.startsWith('GIF87a') || ascii.startsWith('GIF89a')) {
+      return { resolvedMime: 'image/gif', effectiveName: fileName };
+    }
+    if (ascii.startsWith('RIFF') && ascii.slice(8, 12) === 'WEBP') {
+      return { resolvedMime: 'image/webp', effectiveName: fileName };
+    }
+    if (ascii.trimStart().startsWith('<svg') || ascii.includes('<svg ')) {
+      const effectiveName = fileName.toLowerCase().endsWith('.svg') ? fileName : `${fileName}.svg`;
+      return { resolvedMime: 'image/svg+xml', effectiveName };
+    }
+    if (
+      (baseMime.includes('colaboratory') || baseMime.includes('ipynb') || fileName.toLowerCase().endsWith('.ipynb')) ||
+      (!fileName.includes('.') && ascii.trimStart().startsWith('{') && (ascii.includes('"nbformat"') || ascii.includes('"cells"')))
+    ) {
+      const effectiveName = fileName.toLowerCase().endsWith('.ipynb') ? fileName : `${fileName}.ipynb`;
+      return { resolvedMime: 'application/x-ipynb+json', effectiveName };
+    }
+  } catch {
+    // Ignore sniff read failure
+  }
+
+  return { resolvedMime: baseMime, effectiveName: fileName };
+}
+
 export async function fetchGoogleDriveFileText(
   fileId: string,
   mimeType: string,
   fileName: string,
-  token?: string
+  token?: string,
+  modifiedTime?: string
 ): Promise<string> {
+  const cacheKey = `${fileId}:${modifiedTime || ''}`;
+  const cachedText = memoryCachedDriveFileTexts.get(cacheKey);
+  if (cachedText) return cachedText;
+
   const activeToken = token || memoryCachedDriveToken;
   if (!activeToken) return '';
-  const isDoc = mimeType === 'application/vnd.google-apps.document';
-  const isSheet = mimeType === 'application/vnd.google-apps.spreadsheet';
-  const isSlide = mimeType === 'application/vnd.google-apps.presentation';
+
+  let targetId = fileId;
+  let targetMime = mimeType;
+  let targetName = fileName;
+
+  if (targetMime === 'application/vnd.google-apps.shortcut') {
+    const resolved = await fetchDriveFileMetadataById(activeToken, targetId).catch((err) => {
+      if (err?.message === 'DRIVE_TOKEN_EXPIRED') throw err;
+      return null;
+    });
+    if (resolved) {
+      targetId = resolved.id;
+      targetMime = resolved.mimeType;
+      targetName = resolved.name;
+    }
+  }
+
+  const isDoc = targetMime === 'application/vnd.google-apps.document';
+  const isSheet = targetMime === 'application/vnd.google-apps.spreadsheet';
+  const isSlide = targetMime === 'application/vnd.google-apps.presentation';
+  const isDrawing = targetMime === 'application/vnd.google-apps.drawing';
+  const isAppsScript = targetMime === 'application/vnd.google-apps.script';
+  const isJam = targetMime === 'application/vnd.google-apps.jam';
 
   try {
+    let extracted = '';
     if (isDoc || isSheet || isSlide) {
       const exportMime = isSheet ? 'text/csv' : 'text/plain';
-      const exportUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/export?mimeType=${encodeURIComponent(exportMime)}`;
+      const exportUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(targetId)}/export?mimeType=${encodeURIComponent(exportMime)}`;
       const res = await fetch(exportUrl, { headers: { Authorization: `Bearer ${activeToken}` } });
+      if (res.status === 401) throw new Error('DRIVE_TOKEN_EXPIRED');
+      if (res.ok) {
+        extracted = (await res.text()).trim().slice(0, MAX_TEXT_CONTENT_CHARS);
+      }
+      // If Google Slides or Doc has embedded diagrams/images (sparse text), export as PDF and run OCR/unpdf extraction
+      if ((isSlide || isDoc) && extracted.length < 40) {
+        const pdfExportUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(targetId)}/export?mimeType=${encodeURIComponent('application/pdf')}`;
+        const pdfRes = await fetch(pdfExportUrl, { headers: { Authorization: `Bearer ${activeToken}` } });
+        if (pdfRes.status === 401) throw new Error('DRIVE_TOKEN_EXPIRED');
+        if (pdfRes.ok) {
+          const pdfBlob = await pdfRes.blob();
+          if (pdfBlob.size > 0 && pdfBlob.size <= 24 * 1024 * 1024) {
+            const pdfDataUrl = await blobToDataUrl(pdfBlob);
+            const ocrText = await extractLibraryFileContentViaApi({
+              base64: pdfDataUrl,
+              mimeType: 'application/pdf',
+              fileName: `${targetName}.pdf`,
+              timeoutMs: 25000,
+            }).catch(() => '');
+            if (ocrText && ocrText.length > extracted.length) {
+              extracted = ocrText;
+            }
+          }
+        }
+      }
+    } else if (isDrawing || isJam) {
+      const exportMime = isDrawing ? 'image/png' : 'application/pdf';
+      const exportUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(targetId)}/export?mimeType=${encodeURIComponent(exportMime)}`;
+      const res = await fetch(exportUrl, { headers: { Authorization: `Bearer ${activeToken}` } });
+      if (res.status === 401) throw new Error('DRIVE_TOKEN_EXPIRED');
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob.size > 0 && blob.size <= 24 * 1024 * 1024) {
+          const dataUrl = isDrawing
+            ? (await compressImageDataUrlForLibrary(blob, MAX_IMAGE_DATA_URL_CHARS)) || (await blobToDataUrl(blob))
+            : await blobToDataUrl(blob);
+          extracted = await extractLibraryFileContentViaApi({
+            base64: dataUrl,
+            mimeType: isDrawing ? 'image/jpeg' : 'application/pdf',
+            fileName: targetName,
+            timeoutMs: 25000,
+          }).catch(() => '');
+        }
+      }
+    } else if (isAppsScript) {
+      const exportUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(targetId)}/export?mimeType=${encodeURIComponent('application/vnd.google-apps.script+json')}`;
+      const res = await fetch(exportUrl, { headers: { Authorization: `Bearer ${activeToken}` } });
+      if (res.status === 401) throw new Error('DRIVE_TOKEN_EXPIRED');
+      if (res.ok) {
+        extracted = (await res.text()).trim().slice(0, MAX_TEXT_CONTENT_CHARS);
+      }
+    } else if (targetMime.startsWith('application/vnd.google-apps.') && !targetMime.includes('colaboratory')) {
+      // Other Google Workspace native files (Forms, Maps, Sites, etc.)
+      const textTry = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(targetId)}/export?mimeType=text/plain`,
+        { headers: { Authorization: `Bearer ${activeToken}` } }
+      ).catch(() => null);
+      if (textTry?.ok) {
+        extracted = (await textTry.text()).trim().slice(0, MAX_TEXT_CONTENT_CHARS);
+      }
+    } else {
+      const downloadUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(targetId)}?alt=media&supportsAllDrives=true`;
+      const res = await fetch(downloadUrl, { headers: { Authorization: `Bearer ${activeToken}` } });
+      if (res.status === 401) throw new Error('DRIVE_TOKEN_EXPIRED');
       if (!res.ok) return '';
-      return (await res.text()).slice(0, MAX_TEXT_CONTENT_CHARS);
+      const blob = await res.blob();
+      const { resolvedMime, effectiveName } = await sniffDriveBlobType(blob, targetName, targetMime);
+      if (resolvedMime === 'application/pdf') {
+        if (blob.size > 24 * 1024 * 1024) return '';
+        const rawDataUrl = await blobToDataUrl(blob);
+        extracted = await extractLibraryFileContentViaApi({
+          base64: rawDataUrl,
+          mimeType: 'application/pdf',
+          fileName: effectiveName,
+        });
+      } else if (resolvedMime.startsWith('image/') && resolvedMime !== 'image/svg+xml') {
+        const compressedUrl = await compressImageDataUrlForLibrary(blob, MAX_IMAGE_DATA_URL_CHARS);
+        if (compressedUrl) {
+          extracted = await extractLibraryFileContentViaApi({
+            base64: compressedUrl,
+            mimeType: 'image/jpeg',
+            fileName: effectiveName,
+          });
+        }
+      } else {
+        const fileObj = new File([blob], effectiveName, { type: resolvedMime });
+        const structured = await extractStructuredDocumentFromFile(fileObj).catch(() => null);
+        extracted = structured ? structured.structuredText.slice(0, MAX_TEXT_CONTENT_CHARS) : '';
+        if (!extracted) {
+          extracted = await tryDecodePlainUtf8Blob(blob);
+        }
+      }
     }
-
-    const downloadUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
-    const res = await fetch(downloadUrl, { headers: { Authorization: `Bearer ${activeToken}` } });
-    if (!res.ok) return '';
-    const blob = await res.blob();
-    const resolvedMime = inferMimeTypeFromFileName(fileName, mimeType);
-    if (mimeType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf')) {
-      if (blob.size > 24 * 1024 * 1024) return '';
-      const rawDataUrl = await blobToDataUrl(blob);
-      return await extractLibraryFileContentViaApi({
-        base64: rawDataUrl,
-        mimeType: 'application/pdf',
-        fileName,
-      });
+    if (extracted && memoryCachedDriveFileTexts.size < 40) {
+      memoryCachedDriveFileTexts.set(cacheKey, extracted);
     }
-    const fileObj = new File([blob], fileName, { type: resolvedMime });
-    const structured = await extractStructuredDocumentFromFile(fileObj).catch(() => null);
-    return structured ? structured.structuredText.slice(0, MAX_TEXT_CONTENT_CHARS) : '';
-  } catch {
+    return extracted;
+  } catch (err: any) {
+    if (err?.message === 'DRIVE_TOKEN_EXPIRED') throw err;
     return '';
   }
+}
+
+export async function prepareGoogleDriveFileAttachment(
+  accessToken: string,
+  rawDriveFile: GoogleDriveRemoteFile
+): Promise<AttachmentItem> {
+  if (!accessToken) {
+    throw new Error('DRIVE_TOKEN_EXPIRED');
+  }
+
+  const driveFile = await resolveGoogleDriveTargetFile(accessToken, rawDriveFile);
+
+  if (driveFile.isFolder) {
+    const folderItems = await listGoogleDriveFiles(accessToken, {
+      parentFolderId: driveFile.id,
+      pageSize: 30,
+    });
+    const fileItems = folderItems.filter((item) => !item.isFolder);
+    const listing = folderItems
+      .map((f, i) => `${i + 1}. ${f.name} (${f.isFolder ? 'Folder' : f.sizeLabel})`)
+      .join('\n');
+    const extractedChunks: string[] = [];
+    for (const child of fileItems.slice(0, 6)) {
+      const txt = await fetchGoogleDriveFileText(child.id, child.mimeType, child.name, accessToken, child.modifiedTime).catch((e) => {
+        if (e?.message === 'DRIVE_TOKEN_EXPIRED') throw e;
+        return '';
+      });
+      if (txt) {
+        extractedChunks.push(`=== File: ${child.name} ===\n${txt.slice(0, 14000)}`);
+      }
+    }
+    return {
+      mimeType: 'text/plain',
+      name: `Folder_${driveFile.name}.txt`,
+      size: `${folderItems.length} items`,
+      textContent: [
+        `Google Drive Folder "${driveFile.name}" (${folderItems.length} items):`,
+        listing || '(Empty folder)',
+        extractedChunks.length > 0 ? `\nExtracted File Contents:\n${extractedChunks.join('\n\n')}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    };
+  }
+
+  const isDoc = driveFile.mimeType === 'application/vnd.google-apps.document';
+  const isSheet = driveFile.mimeType === 'application/vnd.google-apps.spreadsheet';
+  const isSlide = driveFile.mimeType === 'application/vnd.google-apps.presentation';
+  const isDrawing = driveFile.mimeType === 'application/vnd.google-apps.drawing';
+  const isAppsScript = driveFile.mimeType === 'application/vnd.google-apps.script';
+  const isJam = driveFile.mimeType === 'application/vnd.google-apps.jam';
+
+  if (isDoc || isSheet || isSlide) {
+    const exportMime = isSheet ? 'text/csv' : 'text/plain';
+    const ext = isSheet ? 'csv' : 'txt';
+    const exportUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFile.id)}/export?mimeType=${encodeURIComponent(exportMime)}`;
+    const res = await fetch(exportUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+    if (res.status === 401) throw new Error('DRIVE_TOKEN_EXPIRED');
+
+    let text = res.ok ? (await res.text()).trim().slice(0, MAX_TEXT_CONTENT_CHARS) : '';
+
+    // For Google Slides / Docs with images, diagrams, or failed plain-text export, export full PDF so Gemini sees everything
+    if ((isSlide || isDoc) && (!res.ok || text.length < 60)) {
+      const pdfExportUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFile.id)}/export?mimeType=${encodeURIComponent('application/pdf')}`;
+      const pdfRes = await fetch(pdfExportUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+      if (pdfRes.status === 401) throw new Error('DRIVE_TOKEN_EXPIRED');
+      if (pdfRes.ok) {
+        const pdfBlob = await pdfRes.blob();
+        if (pdfBlob.size > 0 && pdfBlob.size <= 24 * 1024 * 1024) {
+          const pdfDataUrl = await blobToDataUrl(pdfBlob);
+          if (text && memoryCachedDriveFileTexts.size < 40) {
+            memoryCachedDriveFileTexts.set(`${driveFile.id}:${driveFile.modifiedTime || ''}`, text);
+          }
+          const pdfOutName = driveFile.name.toLowerCase().endsWith('.pdf') ? driveFile.name : `${driveFile.name}.pdf`;
+          return {
+            base64: pdfDataUrl,
+            mimeType: 'application/pdf',
+            name: pdfOutName,
+            size: formatBytesLabel(pdfBlob.size),
+            ...(text ? { textContent: text } : {}),
+          };
+        }
+      }
+    }
+
+    if (!res.ok) {
+      throw new Error(`Unable to export "${driveFile.name}" from Google Drive (${res.status}).`);
+    }
+    if (text && memoryCachedDriveFileTexts.size < 40) {
+      memoryCachedDriveFileTexts.set(`${driveFile.id}:${driveFile.modifiedTime || ''}`, text);
+    }
+    const outName = driveFile.name.toLowerCase().endsWith(`.${ext}`) ? driveFile.name : `${driveFile.name}.${ext}`;
+    return {
+      mimeType: exportMime,
+      name: outName,
+      size: formatBytesLabel(text.length),
+      textContent: text || `Google Workspace file "${driveFile.name}" appears to have no readable text.`,
+    };
+  }
+
+  if (isDrawing) {
+    const pngUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFile.id)}/export?mimeType=image%2Fpng`;
+    const pngRes = await fetch(pngUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+    if (pngRes.status === 401) throw new Error('DRIVE_TOKEN_EXPIRED');
+    if (pngRes.ok) {
+      const pngBlob = await pngRes.blob();
+      const compressedUrl = await compressImageDataUrlForLibrary(pngBlob, MAX_IMAGE_DATA_URL_CHARS);
+      return {
+        base64: compressedUrl || (await blobToDataUrl(pngBlob)),
+        mimeType: compressedUrl ? 'image/jpeg' : 'image/png',
+        name: driveFile.name,
+        size: formatBytesLabel(pngBlob.size),
+      };
+    }
+  }
+
+  if (isAppsScript) {
+    const scriptUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFile.id)}/export?mimeType=${encodeURIComponent('application/vnd.google-apps.script+json')}`;
+    const scriptRes = await fetch(scriptUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+    if (scriptRes.status === 401) throw new Error('DRIVE_TOKEN_EXPIRED');
+    if (scriptRes.ok) {
+      const scriptText = (await scriptRes.text()).trim().slice(0, MAX_TEXT_CONTENT_CHARS);
+      return {
+        mimeType: 'application/json',
+        name: `${driveFile.name}.json`,
+        size: formatBytesLabel(scriptText.length),
+        textContent: `[Google Apps Script: ${driveFile.name}]\n\n${scriptText}`,
+      };
+    }
+  }
+
+  if (isJam) {
+    const jamUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFile.id)}/export?mimeType=application%2Fpdf`;
+    const jamRes = await fetch(jamUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+    if (jamRes.status === 401) throw new Error('DRIVE_TOKEN_EXPIRED');
+    if (jamRes.ok) {
+      const jamBlob = await jamRes.blob();
+      if (jamBlob.size > 0 && jamBlob.size <= 24 * 1024 * 1024) {
+        return {
+          base64: await blobToDataUrl(jamBlob),
+          mimeType: 'application/pdf',
+          name: `${driveFile.name}.pdf`,
+          size: formatBytesLabel(jamBlob.size),
+        };
+      }
+    }
+  }
+
+  const downloadUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFile.id)}?alt=media&supportsAllDrives=true`;
+  const res = await fetch(downloadUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+  if (res.status === 401) throw new Error('DRIVE_TOKEN_EXPIRED');
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const needsExportFallback =
+      driveFile.mimeType.startsWith('application/vnd.google-apps.') ||
+      /Use Export|fileNotDownloadable|Only files with binary content/i.test(errText);
+
+    if (needsExportFallback) {
+      const pdfTry = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFile.id)}/export?mimeType=application%2Fpdf`,
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      ).catch(() => null);
+      if (pdfTry?.ok) {
+        const pdfBlob = await pdfTry.blob();
+        if (pdfBlob.size > 0 && pdfBlob.size <= 24 * 1024 * 1024) {
+          return {
+            base64: await blobToDataUrl(pdfBlob),
+            mimeType: 'application/pdf',
+            name: driveFile.name.toLowerCase().endsWith('.pdf') ? driveFile.name : `${driveFile.name}.pdf`,
+            size: formatBytesLabel(pdfBlob.size),
+          };
+        }
+      }
+      const txtTry = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFile.id)}/export?mimeType=text%2Fplain`,
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      ).catch(() => null);
+      if (txtTry?.ok) {
+        const txtBody = (await txtTry.text()).trim().slice(0, MAX_TEXT_CONTENT_CHARS);
+        if (txtBody) {
+          return {
+            mimeType: 'text/plain',
+            name: `${driveFile.name}.txt`,
+            size: formatBytesLabel(txtBody.length),
+            textContent: txtBody,
+          };
+        }
+      }
+      return {
+        mimeType: 'text/plain',
+        name: `${driveFile.name}.txt`,
+        size: driveFile.sizeLabel || 'Google Workspace File',
+        textContent: [
+          `[Google Workspace File: ${driveFile.name}]`,
+          `[Type: ${driveFile.mimeType}]`,
+          driveFile.webViewLink ? `[Link: ${driveFile.webViewLink}]` : '',
+          `Note: Google Drive does not permit direct binary download or text export for this Workspace item type (${driveFile.mimeType}).`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      };
+    }
+
+    throw new Error(`Unable to download "${driveFile.name}" from Google Drive (${res.status}).`);
+  }
+
+  const blob = await res.blob();
+  const { resolvedMime, effectiveName } = await sniffDriveBlobType(
+    blob,
+    driveFile.name,
+    driveFile.mimeType
+  );
+  const sizeStr = formatBytesLabel(blob.size || driveFile.sizeBytes);
+
+  if (resolvedMime.startsWith('image/') && resolvedMime !== 'image/svg+xml') {
+    const compressedUrl = await compressImageDataUrlForLibrary(blob, MAX_IMAGE_DATA_URL_CHARS);
+    if (compressedUrl) {
+      return {
+        base64: compressedUrl,
+        mimeType: 'image/jpeg',
+        name: driveFile.name,
+        size: sizeStr,
+      };
+    }
+    if (GEMINI_SUPPORTED_IMAGE_MIMES.has(resolvedMime) && blob.size <= 16 * 1024 * 1024) {
+      return {
+        base64: await blobToDataUrl(blob),
+        mimeType: resolvedMime,
+        name: driveFile.name,
+        size: sizeStr,
+      };
+    }
+    return {
+      mimeType: 'text/plain',
+      name: `${driveFile.name}.txt`,
+      size: sizeStr,
+      textContent: `[Image File: ${driveFile.name}]\n[Format: ${resolvedMime}]\n[Size: ${sizeStr}]${driveFile.webViewLink ? `\n[Link: ${driveFile.webViewLink}]` : ''}\nNote: This specialized image format could not be converted to JPEG in the browser.`,
+    };
+  }
+
+  if (resolvedMime === 'application/pdf') {
+    if (blob.size > 24 * 1024 * 1024) {
+      throw new Error(`"${driveFile.name}" is larger than 24 MB. Please pick a smaller PDF.`);
+    }
+    const pdfDataUrl = await blobToDataUrl(blob);
+    return {
+      base64: pdfDataUrl,
+      mimeType: 'application/pdf',
+      name: driveFile.name,
+      size: sizeStr,
+    };
+  }
+
+  if (resolvedMime.startsWith('audio/')) {
+    if (blob.size <= 20 * 1024 * 1024) {
+      const audioDataUrl = await blobToDataUrl(blob);
+      return {
+        base64: audioDataUrl,
+        mimeType: resolvedMime,
+        name: driveFile.name,
+        size: sizeStr,
+        blob,
+      };
+    }
+    return {
+      mimeType: 'text/plain',
+      name: `${driveFile.name}.txt`,
+      size: sizeStr,
+      textContent: `[Audio File: ${driveFile.name}]\n[Format: ${resolvedMime}]\n[Size: ${sizeStr}]${driveFile.webViewLink ? `\n[Link: ${driveFile.webViewLink}]` : ''}\nNote: Audio file is larger than 20 MB inline limit.`,
+    };
+  }
+
+  if (resolvedMime.startsWith('video/')) {
+    if (blob.size <= 18 * 1024 * 1024 && GEMINI_SUPPORTED_VIDEO_MIMES.has(resolvedMime)) {
+      const videoDataUrl = await blobToDataUrl(blob);
+      return {
+        base64: videoDataUrl,
+        mimeType: resolvedMime,
+        name: driveFile.name,
+        size: sizeStr,
+        textContent: `[Attached Video: ${driveFile.name} (${sizeStr}, ${resolvedMime})]`,
+      };
+    }
+    return {
+      mimeType: 'text/plain',
+      name: `${driveFile.name}.txt`,
+      size: sizeStr,
+      textContent: `[Video File: ${driveFile.name}]\n[Format: ${resolvedMime}]\n[Size: ${sizeStr}]${driveFile.webViewLink ? `\n[Link: ${driveFile.webViewLink}]` : ''}\nNote: Video is larger than 18 MB or uses container "${resolvedMime}" which cannot be streamed inline.`,
+    };
+  }
+
+  const fileObj = new File([blob], effectiveName, { type: resolvedMime });
+  let extractionErr: string | null = null;
+  const structured = await extractStructuredDocumentFromFile(fileObj).catch((err) => {
+    extractionErr = err instanceof Error ? err.message : null;
+    return null;
+  });
+  let extractedText = structured?.structuredText ? structured.structuredText.slice(0, MAX_TEXT_CONTENT_CHARS) : '';
+
+  if (!extractedText) {
+    extractedText = await tryDecodePlainUtf8Blob(blob);
+  }
+
+  if (!extractedText) {
+    // Reject only actual system executables / disk images or empty/oversized errors
+    if (extractionErr && /empty|too large|executable or disk-image/i.test(extractionErr)) {
+      throw new Error(extractionErr);
+    }
+    // Extract readable UTF-16LE / ASCII text runs from any other binary document/container
+    try {
+      const sampleBuf = await blob.slice(0, Math.min(blob.size, 6 * 1024 * 1024)).arrayBuffer();
+      const readableRuns = extractReadableTextFromOle2Bytes(new Uint8Array(sampleBuf));
+      if (readableRuns.length > 0) {
+        extractedText = `[Document: ${driveFile.name}]\n[Format: ${resolvedMime} (${sizeStr})]\n\n${readableRuns.join('\n').slice(0, MAX_TEXT_CONTENT_CHARS)}`;
+      }
+    } catch {
+      // Ignore fallback scan failure
+    }
+  }
+
+  if (!extractedText) {
+    extractedText = [
+      `[Attached File: ${driveFile.name}]`,
+      `[Format: ${resolvedMime || 'application/octet-stream'}]`,
+      `[Size: ${sizeStr}]`,
+      driveFile.webViewLink ? `[Google Drive Link: ${driveFile.webViewLink}]` : '',
+      `Note: This binary file did not contain plain extractable text in the browser.`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  if (memoryCachedDriveFileTexts.size < 40) {
+    memoryCachedDriveFileTexts.set(`${driveFile.id}:${driveFile.modifiedTime || ''}`, extractedText);
+  }
+  const docDataUrl = blob.size <= 16 * 1024 * 1024 ? await blobToDataUrl(blob) : undefined;
+  return {
+    base64: docDataUrl,
+    mimeType: resolvedMime === 'image/svg+xml' ? 'text/plain' : (resolvedMime || 'text/plain'),
+    name: driveFile.name,
+    size: sizeStr,
+    textContent: extractedText,
+  };
+}
+
+export interface ExtractedDriveUrlRef {
+  url: string;
+  fileId: string;
+  isFolderLink: boolean;
+}
+
+export function extractGoogleDriveUrlsFromText(text: string): ExtractedDriveUrlRef[] {
+  const input = String(text || '');
+  if (!input.includes('drive.google.com') && !input.includes('docs.google.com')) {
+    return [];
+  }
+  const results: ExtractedDriveUrlRef[] = [];
+  const seenIds = new Set<string>();
+  const urlRx = /https?:\/\/(?:drive|docs)\.google\.com\/[^\s<>"')]+/gi;
+  let match: RegExpExecArray | null;
+  while ((match = urlRx.exec(input)) !== null) {
+    const rawUrl = match[0].replace(/[.,;!?]+$/, '');
+    const folderMatch = rawUrl.match(/\/folders\/([a-zA-Z0-9_-]{10,})/);
+    const dMatch = rawUrl.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
+    const idParamMatch = rawUrl.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+    const fileId = folderMatch?.[1] || dMatch?.[1] || idParamMatch?.[1] || '';
+    if (fileId && !seenIds.has(fileId)) {
+      seenIds.add(fileId);
+      results.push({
+        url: rawUrl,
+        fileId,
+        isFolderLink: Boolean(folderMatch),
+      });
+    }
+  }
+  return results;
+}
+
+export async function fetchGoogleDriveLinksContext(
+  accessToken: string | null,
+  userQuery: string
+): Promise<{
+  attachments: AttachmentItem[];
+  matchedRefs: ExtractedDriveUrlRef[];
+  tokenExpired: boolean;
+  refreshedToken?: string | null;
+}> {
+  const matchedRefs = extractGoogleDriveUrlsFromText(userQuery);
+  if (matchedRefs.length === 0) {
+    return { attachments: [], matchedRefs: [], tokenExpired: false };
+  }
+
+  let activeToken = accessToken;
+  let refreshedToken: string | null = null;
+  let tokenExpired = false;
+
+  if (!activeToken) {
+    const silent = await trySilentGoogleDriveToken().catch(() => null);
+    if (silent) {
+      activeToken = silent;
+      refreshedToken = silent;
+    }
+  }
+
+  if (!activeToken) {
+    return { attachments: [], matchedRefs, tokenExpired: true };
+  }
+
+  const attachments: AttachmentItem[] = [];
+  for (const ref of matchedRefs.slice(0, 4)) {
+    try {
+      const meta = await fetchDriveFileMetadataById(activeToken, ref.fileId);
+      if (!meta) continue;
+      const att = await prepareGoogleDriveFileAttachment(activeToken, meta);
+      attachments.push(att);
+    } catch (err: any) {
+      if (err?.message === 'DRIVE_TOKEN_EXPIRED') {
+        memoryCachedDriveToken = null;
+        const uid = auth.currentUser?.uid;
+        if (uid) writeSessionOAuthToken(uid, 'drive', null);
+        const silent = await trySilentGoogleDriveToken().catch(() => null);
+        if (silent) {
+          activeToken = silent;
+          refreshedToken = silent;
+          try {
+            const meta = await fetchDriveFileMetadataById(silent, ref.fileId);
+            if (meta) {
+              const att = await prepareGoogleDriveFileAttachment(silent, meta);
+              attachments.push(att);
+              continue;
+            }
+          } catch (retryErr: any) {
+            if (retryErr?.message === 'DRIVE_TOKEN_EXPIRED') tokenExpired = true;
+          }
+        } else {
+          tokenExpired = true;
+        }
+      }
+    }
+  }
+
+  return { attachments, matchedRefs, tokenExpired, refreshedToken };
 }
 
 export async function searchAllGoogleDriveForAi(
@@ -2382,19 +3310,45 @@ export async function searchAllGoogleDriveForAi(
   directorySummary: string;
   extractedDocs: Array<{ file: GoogleDriveRemoteFile; textContent: string }>;
   tokenExpired: boolean;
+  refreshedToken?: string | null;
 }> {
+  let activeToken = accessToken;
   let allFiles = cachedFilesFallback;
   let tokenExpired = false;
+  let refreshedToken: string | null = null;
 
-  if (accessToken) {
+  if (!activeToken) {
+    const silent = await trySilentGoogleDriveToken().catch(() => null);
+    if (silent) {
+      activeToken = silent;
+      refreshedToken = silent;
+    }
+  }
+
+  if (activeToken) {
     try {
-      allFiles = await listGoogleDriveFiles(accessToken, { parentFolderId: 'all', pageSize: 100 });
+      allFiles = await listGoogleDriveFiles(activeToken, { parentFolderId: 'all', pageSize: 100 });
       if (allFiles.length > 0) {
         memoryCachedDriveFiles = allFiles;
       }
     } catch (err: any) {
       if (err?.message === 'DRIVE_TOKEN_EXPIRED') {
-        tokenExpired = true;
+        memoryCachedDriveToken = null;
+        const uid = auth.currentUser?.uid;
+        if (uid) writeSessionOAuthToken(uid, 'drive', null);
+        const silent = await trySilentGoogleDriveToken().catch(() => null);
+        if (silent) {
+          activeToken = silent;
+          refreshedToken = silent;
+          try {
+            allFiles = await listGoogleDriveFiles(silent, { parentFolderId: 'all', pageSize: 100 });
+            if (allFiles.length > 0) memoryCachedDriveFiles = allFiles;
+          } catch {
+            tokenExpired = true;
+          }
+        } else {
+          tokenExpired = true;
+        }
       }
     }
   }
@@ -2404,65 +3358,132 @@ export async function searchAllGoogleDriveForAi(
   const directorySummary = allFiles.length > 0
     ? [
         `Google Drive Index (${folders.length} folders, ${docs.length} files):`,
-        folders.length > 0 ? `Folders: ${folders.slice(0, 30).map((f) => f.name).join(', ')}` : 'Folders: none',
+        folders.length > 0 ? `Folders: ${folders.slice(0, 35).map((f) => f.name).join(', ')}` : 'Folders: none',
         docs.length > 0
-          ? `Files:\n${docs.slice(0, 45).map((f, i) => `${i + 1}. ${f.name} (${f.sizeLabel})`).join('\n')}`
+          ? `Files:\n${docs.slice(0, 70).map((f, i) => `${i + 1}. ${f.name} (${f.sizeLabel})`).join('\n')}`
           : 'Files: none',
       ].join('\n')
     : '';
 
-  const extractedDocs: Array<{ file: GoogleDriveRemoteFile; textContent: string }> = [];
-  if (accessToken && !tokenExpired && docs.length > 0) {
-    const lowerQ = userQuery.toLowerCase();
-    const stopWords = new Set([
-      'drive', 'google', 'muri', 'kureba', 'reba', 'isome', 'soma', 'please', 'yamu', 'yanjye',
-      'dosiye', 'files', 'folder', 'folders', 'amafolder', 'amadocument', 'pdf', 'docs', 'doc',
-      'ibiri', 'biri', 'mfasha', 'mbwira', 'uko', 'iki', 'iyi', 'izo', 'hose', 'yose', 'library',
-    ]);
-    const queryTokens = lowerQ
-      .replace(/[^a-z0-9\s._-]/g, ' ')
-      .split(/\s+/)
-      .filter((t) => t.length >= 2 && !stopWords.has(t));
+  const lowerQ = userQuery.toLowerCase();
+  const stopWords = new Set([
+    'drive', 'google', 'muri', 'kureba', 'reba', 'isome', 'soma', 'please', 'yamu', 'yanjye',
+    'dosiye', 'files', 'file', 'folder', 'folders', 'amafolder', 'amadocument', 'pdf', 'docs', 'doc',
+    'ibiri', 'biri', 'mfasha', 'mbwira', 'uko', 'iki', 'iyi', 'izo', 'hose', 'yose', 'library',
+    'notes', 'zirimo', 'nkubaze', 'ikibazo', 'wabasha', 'cya', 'rya', 'za', 'bya', 'kuri',
+    'powerpoint', 'slides', 'slide', 'presentation', 'document', 'documents', 'spreadsheet', 'excel',
+    'word', 'project', 'umushinga', 'ushaka', 'niba', 'ari', 'link', 'links', 'kubona', 'vuye',
+    'zivuye', 'neza', 'cyane', 'byose',
+  ]);
+  const queryTokens = lowerQ
+    .replace(/[^a-z0-9\s._-]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2 && !stopWords.has(t));
 
-    const readableDocs = docs.filter((f) => {
-      const nameL = f.name.toLowerCase();
-      return (
-        f.mimeType === 'application/vnd.google-apps.document' ||
-        f.mimeType === 'application/vnd.google-apps.spreadsheet' ||
-        f.mimeType === 'application/vnd.google-apps.presentation' ||
-        f.mimeType === 'application/pdf' ||
-        f.mimeType.startsWith('text/') ||
-        /\.(pdf|docx?|xlsx?|pptx|sql|cs|py|jsx?|tsx?|java|cpp|c|html|css|json|xml|ya?ml|md|txt|csv|geojson|kml|kmz|gpx|gml|prj|dbf|shp|zip)$/i.test(nameL)
-      );
+  const readableDocs = docs.filter((f) => {
+    const nameL = f.name.toLowerCase();
+    return (
+      f.mimeType === 'application/vnd.google-apps.document' ||
+      f.mimeType === 'application/vnd.google-apps.spreadsheet' ||
+      f.mimeType === 'application/vnd.google-apps.presentation' ||
+      f.mimeType === 'application/vnd.google-apps.script' ||
+      f.mimeType === 'application/pdf' ||
+      f.mimeType.includes('colaboratory') ||
+      f.mimeType.startsWith('text/') ||
+      /\.(pdf|docx?|docm|dotx|xlsx?|xlsm|xlsb|pptx?|pptm|ppsx|odt|ods|odp|rtf|epub|ipynb|sql|cs|py|jsx?|tsx?|java|cpp|c|h|php|rb|go|rs|kt|swift|dart|sh|bat|ps1|html?|css|scss|vue|svg|json|xml|ya?ml|toml|ini|conf|env|log|md|txt|csv|tsv|geojson|kml|kmz|gpx|gml|prj|dbf|shp|zip)$/i.test(nameL)
+    );
+  });
+
+  // Search Drive remotely with up to 3 content tokens (and inspect matching folders)
+  if (activeToken && !tokenExpired && queryTokens.length > 0) {
+    const searchCandidates = [...new Set(queryTokens)]
+      .filter((t) => t.length >= 3)
+      .sort((a, b) => b.length - a.length)
+      .slice(0, 3);
+    for (const tok of searchCandidates) {
+      try {
+        const searched = await listGoogleDriveFiles(activeToken, { searchTerm: tok, pageSize: 20 });
+        for (const sf of searched) {
+          if (sf.isFolder) {
+            if (!folders.some((fl) => fl.id === sf.id)) folders.push(sf);
+          } else if (!readableDocs.some((r) => r.id === sf.id)) {
+            readableDocs.unshift(sf);
+          }
+        }
+      } catch {
+        // ignore secondary search failure
+      }
+    }
+
+    // If query matches any Folder name (e.g. "Drill 9"), also pull child files inside that folder
+    const matchingFolder = folders.find((fl) => {
+      const fn = fl.name.toLowerCase();
+      return queryTokens.some((tok) => fn.includes(tok));
     });
-
-    const scored = readableDocs
-      .map((file) => {
-        const fname = file.name.toLowerCase();
-        const score = queryTokens.reduce((acc, tok) => (fname.includes(tok) ? acc + 10 : acc), 0);
-        return { file, score };
-      })
-      .sort((a, b) => b.score - a.score);
-
-    const targets = (scored[0]?.score > 0
-      ? scored.filter((s) => s.score > 0).slice(0, 3)
-      : scored.slice(0, 2)
-    ).map((s) => s.file);
-
-    for (const target of targets) {
-      const textContent = await fetchGoogleDriveFileText(
-        target.id,
-        target.mimeType,
-        target.name,
-        accessToken
-      );
-      if (textContent) {
-        extractedDocs.push({ file: target, textContent: textContent.slice(0, 28_000) });
+    if (matchingFolder) {
+      try {
+        const childFiles = await listGoogleDriveFiles(activeToken, {
+          parentFolderId: matchingFolder.id,
+          pageSize: 20,
+        });
+        for (const cf of childFiles) {
+          if (!cf.isFolder && !readableDocs.some((r) => r.id === cf.id)) {
+            readableDocs.unshift(cf);
+          }
+        }
+      } catch {
+        // ignore folder child read failure
       }
     }
   }
 
-  return { allFiles, directorySummary, extractedDocs, tokenExpired };
+  const scored = readableDocs
+    .map((file) => {
+      const fname = file.name.toLowerCase();
+      const score = queryTokens.reduce((acc, tok) => (fname.includes(tok) ? acc + 10 : acc), 0);
+      return { file, score };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  const targets = (scored[0]?.score > 0
+    ? scored.filter((s) => s.score > 0).slice(0, 6)
+    : scored.slice(0, 4)
+  ).map((s) => s.file);
+
+  const extractedDocs: Array<{ file: GoogleDriveRemoteFile; textContent: string }> = [];
+  if (activeToken && !tokenExpired && targets.length > 0) {
+    const results = await Promise.all(
+      targets.map(async (target) => {
+        try {
+          const textContent = await fetchGoogleDriveFileText(
+            target.id,
+            target.mimeType,
+            target.name,
+            activeToken!,
+            target.modifiedTime
+          );
+          return textContent ? { file: target, textContent: textContent.slice(0, 24_000) } : null;
+        } catch (err: any) {
+          if (err?.message === 'DRIVE_TOKEN_EXPIRED') {
+            tokenExpired = true;
+          }
+          return null;
+        }
+      })
+    );
+    for (const item of results) {
+      if (item) extractedDocs.push(item);
+    }
+  } else if (targets.length > 0) {
+    for (const target of targets) {
+      const cached = memoryCachedDriveFileTexts.get(`${target.id}:${target.modifiedTime || ''}`);
+      if (cached) {
+        extractedDocs.push({ file: target, textContent: cached.slice(0, 24_000) });
+      }
+    }
+  }
+
+  return { allFiles, directorySummary, extractedDocs, tokenExpired, refreshedToken };
 }
 
 export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
@@ -2513,6 +3534,7 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
     memoryCachedDriveToken = null;
     memoryCachedDriveFiles = [];
     memoryCachedDriveAccountEmail = null;
+    memoryCachedDriveFileTexts.clear();
     if (typeof window !== 'undefined') {
       localStorage.removeItem('izi_ai_drive_token');
       if (uid) {
@@ -2636,7 +3658,11 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
         setDriveFolderStack([{ id: 'root', name: 'My Drive' }]);
       }
 
-      const liveSessionToken = readSessionOAuthToken(uid, 'drive')?.token || memoryCachedDriveToken;
+      let liveSessionToken = readSessionOAuthToken(uid, 'drive')?.token || memoryCachedDriveToken;
+      if (!liveSessionToken && cloudState.connected) {
+        liveSessionToken = await trySilentGoogleDriveToken(cloudState.accountEmail);
+        if (cancelled || reqSession !== activeSessionRef.current) return;
+      }
       if (liveSessionToken) {
         memoryCachedDriveToken = liveSessionToken;
         setDriveToken(liveSessionToken);
@@ -2694,7 +3720,7 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
   }, [authUid, loadFilesWithAutoFallback, persistDriveState, resetCloudSession]);
 
   const connectGoogleDrive = useCallback(
-    async (targetFolderId?: string, opts?: { forceAccountSelect?: boolean; forcePopup?: boolean }) => {
+    async (targetFolderId?: string, opts?: { forceAccountSelect?: boolean; forcePopup?: boolean }): Promise<string | null> => {
       const reqSession = activeSessionRef.current;
       const uid = currentUidRef.current;
       setIsConnectingDrive(true);
@@ -2708,7 +3734,7 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
               loginHintEmail: driveAccountEmail || undefined,
               forceAccountSelect: opts?.forceAccountSelect,
             });
-        if (reqSession !== activeSessionRef.current) return;
+        if (reqSession !== activeSessionRef.current) return null;
 
         const expiresAt = Date.now() + 55 * 60 * 1000;
         memoryCachedDriveToken = token;
@@ -2718,7 +3744,7 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
         setDriveNeedsReauth(false);
 
         const profile = await fetchGoogleDriveAccountProfile(token);
-        if (reqSession !== activeSessionRef.current) return;
+        if (reqSession !== activeSessionRef.current) return null;
         const resolvedEmail = profile?.emailAddress || driveAccountEmail || auth.currentUser?.email || undefined;
         const resolvedName = profile?.displayName || driveAccountName || undefined;
         if (resolvedEmail) {
@@ -2731,7 +3757,7 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
         const { files, resolvedFolderId, resolvedFolderName } = await loadFilesWithAutoFallback(token, {
           parentFolderId: requestedFolderId,
         });
-        if (reqSession !== activeSessionRef.current) return;
+        if (reqSession !== activeSessionRef.current) return null;
 
         memoryCachedDriveFiles = files;
         setDriveFiles(files);
@@ -2755,8 +3781,9 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
         if (files.length === 0) {
           setCloudStatusMessage('Google Drive ihujwe, ariko nta dosiye cyangwa folder bibonetse muri iyi konti.');
         }
+        return token;
       } catch (err: any) {
-        if (reqSession !== activeSessionRef.current) return;
+        if (reqSession !== activeSessionRef.current) return null;
         const msg = err?.message || String(err || '');
         if (msg === 'DRIVE_TOKEN_EXPIRED' || msg === 'DRIVE_SCOPE_INSUFFICIENT') {
           memoryCachedDriveToken = null;
@@ -2778,6 +3805,7 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
             err instanceof Error ? err.message : 'Ntibishobotse guhuza Google Drive muri aka kanya.'
           );
         }
+        return null;
       } finally {
         setIsConnectingDrive(false);
       }
@@ -2790,6 +3818,7 @@ export function useGoogleCloudLibraryIntegration(authUid?: string | null) {
     memoryCachedDriveToken = null;
     memoryCachedDriveFiles = [];
     memoryCachedDriveAccountEmail = null;
+    memoryCachedDriveFileTexts.clear();
     if (typeof window !== 'undefined' && uid) {
       localStorage.removeItem(getDriveLocalCacheKey(uid));
       writeSessionOAuthToken(uid, 'drive', null);

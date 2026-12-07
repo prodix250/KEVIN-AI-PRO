@@ -1,4 +1,4 @@
-import { useState, Children } from 'react';
+import { memo, useState, Children } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -99,10 +99,10 @@ const MarkdownImage = ({ src, alt }: { src?: string; alt?: string }) => {
   };
 
   return (
-    <div className="my-2.5 rounded-2xl overflow-hidden border border-gray-200 dark:border-[#2f3b43] bg-black/5 dark:bg-black/40 shadow-xs max-w-full group">
+    <div className="my-2 rounded-xl overflow-hidden border border-gray-200 dark:border-[#2f3b43] bg-black/5 dark:bg-black/40 shadow-xs max-w-[260px] sm:max-w-[300px] group">
       <div className="relative overflow-hidden cursor-pointer" onClick={handleOpenPreview}>
         {error ? (
-          <div className="w-full h-48 bg-gray-100 dark:bg-[#182229] flex flex-col items-center justify-center gap-2 p-4 text-center">
+          <div className="w-full h-36 bg-gray-100 dark:bg-[#182229] flex flex-col items-center justify-center gap-2 p-4 text-center">
             <span className="text-2xl">🖼️</span>
             <p className="text-xs text-gray-500 dark:text-gray-400">Ntibyashobotse gufungura ifoto</p>
             <a 
@@ -119,13 +119,13 @@ const MarkdownImage = ({ src, alt }: { src?: string; alt?: string }) => {
           <>
             {isLoading && (
               <div className="absolute inset-0 z-10 flex items-center justify-center bg-gray-100/80 dark:bg-[#182229]/80">
-                <Loader2 size={26} className="animate-spin text-[#FF7A00]" />
+                <Loader2 size={24} className="animate-spin text-[#FF7A00]" />
               </div>
             )}
             <img
               src={resolvedSrc}
               alt={alt || "Generated Image"}
-              className="w-full max-h-[420px] object-cover transition-transform duration-200 group-hover:scale-[1.01] block bg-gray-100 dark:bg-[#182229]"
+              className="w-full max-h-56 sm:max-h-64 object-cover transition-transform duration-200 group-hover:scale-[1.01] block bg-gray-100 dark:bg-[#182229]"
               onLoad={() => setIsLoading(false)}
               onError={() => {
                 setIsLoading(false);
@@ -353,4 +353,4 @@ const MarkdownRenderer = ({ content }: { content: string }) => {
   );
 };
 
-export default MarkdownRenderer;
+export default memo(MarkdownRenderer);

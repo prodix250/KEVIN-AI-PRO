@@ -1052,10 +1052,12 @@ function stripHeavyMediaFromSessions(history: unknown, stripAllImages: boolean):
     const msgs = Array.isArray((session as any).messages) ? (session as any).messages : [];
     const prunedMsgs = msgs.map((msg: any, mIdx: number) => {
       if (!msg || typeof msg !== 'object') return msg;
-      const hasLargeDataImage = typeof msg.image === 'string' && msg.image.startsWith('data:') && msg.image.length > 4096;
+      const hasLargeDataImage =
+        (typeof msg.image === 'string' && msg.image.startsWith('data:') && msg.image.length > 4096) ||
+        (Array.isArray(msg.images) && msg.images.some((im: any) => typeof im === 'string' && im.startsWith('data:') && im.length > 4096));
       const isRecent = sIdx === 0 && mIdx >= Math.max(0, msgs.length - 4);
       if (hasLargeDataImage && (stripAllImages || !isRecent)) {
-        const { image: _dropped, ...rest } = msg;
+        const { image: _dropped, images: _droppedList, ...rest } = msg;
         return rest;
       }
       return msg;
@@ -2657,7 +2659,8 @@ Detect the EXACT language of the user's LATEST ${hasAudioAttachment ? 'voice aud
 
 export async function transcribeAudioWithSTT(
   audioBase64: string,
-  audioMimeType = 'audio/webm'
+  audioMimeType = 'audio/webm',
+  recentContext?: string
 ): Promise<string> {
   const cleanAudio = cleanBase64(audioBase64);
   if (!isValidAudioBase64(cleanAudio)) {
@@ -2678,6 +2681,7 @@ export async function transcribeAudioWithSTT(
         audioMimeType: normalizedMime,
         customApiKey,
         customApiKeys,
+        recentContext: typeof recentContext === 'string' ? recentContext.slice(0, 260) : undefined,
       }),
       signal: controller.signal,
     });
@@ -2868,9 +2872,9 @@ export async function sendMessageToGemini(
     || trimmedLatest.startsWith('🎤 ')
     || trimmedLatest.startsWith('Listen to the attached voice message');
   const prompt = isGenericAudioPlaceholder && hasAudioAttachment
-    ? "The user sent a recorded voice message (Voice Note). Listen carefully to the spoken audio and reply 100% in the EXACT language the speaker used in this audio (authentic Kinyarwanda if spoken in Kinyarwanda; English if spoken in English; French/Swahili if spoken in those languages). NEVER execute any device action (call, SMS, WhatsApp, YouTube) unless unmistakably commanded in the audio — if unclear or silent, politely ask them to repeat in their language."
+    ? "The user sent a recorded voice message (Voice Note). Listen carefully to the raw audio and reply 100% in the EXACT language spoken in this audio (authentic Rwandan Kinyarwanda if spoken in Kinyarwanda; English if spoken in English; French/Swahili if spoken in those languages). NEVER mistake Kinyarwanda for Spanish or English, and NEVER execute any device action (call, SMS, WhatsApp, YouTube) unless unmistakably commanded in the audio."
     : hasAudioAttachment && trimmedLatest
-      ? `[PRELIMINARY STT DRAFT (always listen directly to the attached raw audio as your primary source and reply in the exact language spoken by the user)]: "${trimmedLatest}"`
+      ? `[PRELIMINARY STT DRAFT — ALWAYS VERIFY AGAINST RAW AUDIO]: "${trimmedLatest}". Listen directly to the attached raw audio recording as your primary source of truth. If the draft misheard Kinyarwanda words as English or Spanish, ignore the draft completely and reply 100% in the exact language spoken in the audio (especially fluent native Kinyarwanda if spoken in Kinyarwanda).`
       : trimmedLatest || (
           hasImageAttachment
             ? 'Please read all questions, problems, or text shown in these images carefully and provide complete, accurate answers with clear explanations for each.'
@@ -2909,12 +2913,48 @@ export async function sendMessageToGemini(
       mimeType = attachment.type || 'image/jpeg';
     } else {
       const att = attachment as AttachmentItem;
+      const rawPayload = att.data || att.base64 || "";
+      const isRemoteHttpUrl = /^https?:\/\//i.test(rawPayload.trim());
+      const rawAttMime = (att.mimeType || "").split(";")[0].trim().toLowerCase();
+      const normalizedAttMime = rawAttMime.startsWith("audio/")
+        ? normalizeAudioMimeType(rawAttMime)
+        : rawAttMime;
+      const isGeminiInlineImage = [
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/heic",
+        "image/heif",
+      ].includes(normalizedAttMime);
+      const isGeminiInlineVideo = [
+        "video/mp4",
+        "video/webm",
+        "video/quicktime",
+        "video/mpeg",
+        "video/mpg",
+        "video/3gpp",
+        "video/x-flv",
+      ].includes(normalizedAttMime);
+      const isGeminiInlinePdf = normalizedAttMime === "application/pdf";
+      const isGeminiInlineAudio = normalizedAttMime.startsWith("audio/");
+      const isSupportedGeminiInline =
+        isGeminiInlineImage || isGeminiInlinePdf || isGeminiInlineAudio || isGeminiInlineVideo;
+
       if (att.textContent) {
         parts.push({ text: `[Attached file: ${att.name || 'Document'}]\n${att.textContent}` });
+        if (isRemoteHttpUrl || !rawPayload || !isSupportedGeminiInline) {
+          continue;
+        }
+      } else if (!isSupportedGeminiInline) {
+        // Never send unsupported MIME types (e.g. .docx/.pptx/.svg/octet-stream) as binary inlineData to Gemini
+        parts.push({
+          text: `[Attached file: ${att.name || 'Document'} (${rawAttMime || 'file'}, ${att.size || 'unknown size'})]`,
+        });
         continue;
       }
-      data = cleanBase64(att.data || att.base64 || "");
-      mimeType = att.mimeType || mimeType;
+
+      data = isRemoteHttpUrl ? "" : cleanBase64(rawPayload);
+      mimeType = normalizedAttMime || mimeType;
     }
     if (data) {
       parts.push({
@@ -2941,14 +2981,21 @@ export async function sendMessageToGemini(
 
   const activeUid = auth.currentUser?.uid || '';
   const memoryEnabled = isAiMemoryEnabled();
-  let userMemoriesList: UserMemoryItem[] = [];
+  let userMemoriesList: UserMemoryItem[] = activeUid ? getCachedUserMemories(activeUid) : [];
   let userMemoriesContext = '';
   if (activeUid && memoryEnabled && advancedSettings.referenceRecordHistory) {
-    try {
-      userMemoriesList = await fetchUserMemoriesFromCloud(activeUid);
-    } catch (memErr) {
-      console.warn('Firestore AI memory fetch fallback to cache:', memErr);
-      userMemoriesList = getCachedUserMemories(activeUid);
+    if (userMemoriesList.length > 0) {
+      void fetchUserMemoriesFromCloud(activeUid).catch(() => {});
+    } else {
+      try {
+        userMemoriesList = await Promise.race([
+          fetchUserMemoriesFromCloud(activeUid),
+          new Promise<UserMemoryItem[]>((resolve) => setTimeout(() => resolve(getCachedUserMemories(activeUid)), 450)),
+        ]);
+      } catch (memErr) {
+        console.warn('Firestore AI memory fetch fallback to cache:', memErr);
+        userMemoriesList = getCachedUserMemories(activeUid);
+      }
     }
     userMemoriesContext = formatMemoriesForSystemPrompt(
       userMemoriesList,
@@ -3354,29 +3401,6 @@ function createEnglishImagePrompt(text: string): string {
   return `${translatedPrompt}, cinematic composition, photorealistic, ultra-detailed, 8k photography`;
 }
 
-export interface DecisionQuestionSpec {
-  type: 'noul' | 'choice' | 'score';
-  instructions: string;
-  criteria?: Record<string, string> | string[];
-}
-
-export interface DecisionAnswer {
-  type?: 'noul' | 'choice' | 'score';
-  noul?: number;
-  choice?: string;
-  score?: number;
-  confidence?: number;
-  reasoning?: string;
-  probabilities?: Record<string, number>;
-  legend?: Record<string, string>;
-}
-
-export interface DecisionRunResponse {
-  model: string;
-  answers: Record<string, DecisionAnswer>;
-  usage?: any;
-}
-
 export async function searchGoogleGrounded(query: string): Promise<{
   contextText: string;
   summary: string;
@@ -3406,33 +3430,6 @@ export async function searchGoogleGrounded(query: string): Promise<{
   } catch (err: any) {
     throw new Error(err?.message || 'Google Search failed');
   }
-}
-
-export async function evaluateWithGeminiDecision1(params: {
-  input: string | any[];
-  questions: Record<string, DecisionQuestionSpec>;
-}): Promise<DecisionRunResponse> {
-  const customApiKey = getUserCustomApiKey();
-  const customApiKeys = getGeminiApiKeysArray();
-  const res = await fetch(resolveApiEndpoint('/api/decision'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      input: params.input,
-      questions: params.questions,
-      customApiKey,
-      customApiKeys,
-    }),
-  });
-  if (!res.ok) {
-    let errMessage = `Decision Studio error: HTTP ${res.status}`;
-    try {
-      const errJson = await res.json();
-      if (errJson.error) errMessage = errJson.error;
-    } catch {}
-    throw new Error(errMessage);
-  }
-  return await res.json();
 }
 
 export function compressImage(_file: any): Promise<any> { return Promise.resolve({ base64: "", mimeType: "" }); }

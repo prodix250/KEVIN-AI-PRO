@@ -525,6 +525,132 @@ service cloud.firestore {
              data.updatedAt is timestamp;
     }
 
+    function isValidChatTrashSession(data, userId, trashId) {
+      return data.keys().hasAll([
+               'trashId',
+               'originalChatId',
+               'userId',
+               'title',
+               'originalTimestamp',
+               'isPinned',
+               'pinnedAt',
+               'messageCount',
+               'previewText',
+               'deletedAtMs',
+               'expiresAtMs',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'trashId',
+               'originalChatId',
+               'userId',
+               'title',
+               'originalTimestamp',
+               'isPinned',
+               'pinnedAt',
+               'messageCount',
+               'previewText',
+               'deletedAtMs',
+               'expiresAtMs',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.trashId is string &&
+             isValidId(data.trashId) &&
+             data.trashId == trashId &&
+             data.originalChatId is string &&
+             isValidId(data.originalChatId) &&
+             data.userId is string &&
+             isValidId(data.userId) &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.title is string &&
+             data.title.size() <= 200 &&
+             data.originalTimestamp is number &&
+             data.originalTimestamp >= 0 &&
+             data.isPinned is bool &&
+             data.pinnedAt is number &&
+             data.pinnedAt >= 0 &&
+             data.messageCount is number &&
+             data.messageCount >= 0 &&
+             data.previewText is string &&
+             data.previewText.size() <= 300 &&
+             data.deletedAtMs is number &&
+             data.deletedAtMs >= 0 &&
+             data.expiresAtMs is number &&
+             data.expiresAtMs >= data.deletedAtMs &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidChatTrashMessage(data, userId, trashId, messageId) {
+      return data.keys().hasAll([
+               'messageId',
+               'trashId',
+               'userId',
+               'sender',
+               'text',
+               'timestamp',
+               'orderIndex',
+               'status',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'messageId',
+               'trashId',
+               'userId',
+               'sender',
+               'text',
+               'timestamp',
+               'orderIndex',
+               'status',
+               'imageUrl',
+               'docName',
+               'docType',
+               'docSize',
+               'docTitle',
+               'docFormat',
+               'sourceUrls',
+               'sourceTitles',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.messageId is string &&
+             isValidId(data.messageId) &&
+             data.messageId == messageId &&
+             data.trashId is string &&
+             isValidId(data.trashId) &&
+             data.trashId == trashId &&
+             data.userId is string &&
+             isValidId(data.userId) &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.sender is string &&
+             data.sender.size() <= 16 &&
+             data.sender in ['user', 'kevin'] &&
+             data.text is string &&
+             data.text.size() <= 50000 &&
+             data.timestamp is string &&
+             data.timestamp.size() <= 64 &&
+             data.orderIndex is number &&
+             data.orderIndex >= 0 &&
+             data.status is string &&
+             data.status.size() <= 16 &&
+             data.status in ['sent', 'delivered', 'read'] &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2000)) &&
+             (!('docName' in data) || (data.docName is string && data.docName.size() <= 200)) &&
+             (!('docType' in data) || (data.docType is string && data.docType.size() <= 32)) &&
+             (!('docSize' in data) || (data.docSize is string && data.docSize.size() <= 32)) &&
+             (!('docTitle' in data) || (data.docTitle is string && data.docTitle.size() <= 200)) &&
+             (!('docFormat' in data) || (data.docFormat is string && data.docFormat.size() <= 16)) &&
+             (!('sourceUrls' in data) || (data.sourceUrls is list && data.sourceUrls.size() <= 25 && (data.sourceUrls.size() == 0 || (data.sourceUrls[0] is string && data.sourceUrls[0].size() <= 1000)))) &&
+             (!('sourceTitles' in data) || (data.sourceTitles is list && data.sourceTitles.size() <= 25 && (data.sourceTitles.size() == 0 || (data.sourceTitles[0] is string && data.sourceTitles[0].size() <= 300)))) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
     // --- Collection: /users/{userId} (Public-safe account profile) ---
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
@@ -762,6 +888,64 @@ service cloud.firestore {
           isValidId(integrationId) &&
           isOwner(userId) &&
           existing().userId == request.auth.uid;
+      }
+
+      // --- Subcollection: /users/{userId}/chatTrash/{trashId} (15-Day Deleted Chat Trash) ---
+      match /chatTrash/{trashId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(trashId) && isOwner(userId) && (resource == null || existing().userId == request.auth.uid);
+        allow list: if isSignedIn() && isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(trashId) &&
+          isOwner(userId) &&
+          isValidChatTrashSession(incoming(), userId, trashId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(trashId) &&
+          isOwner(userId) &&
+          existing().userId == request.auth.uid;
+
+        // --- Subcollection: /users/{userId}/chatTrash/{trashId}/messages/{messageId} ---
+        match /messages/{messageId} {
+          allow get: if isSignedIn() &&
+            isValidId(userId) &&
+            isValidId(trashId) &&
+            isValidId(messageId) &&
+            isOwner(userId) &&
+            existing().userId == request.auth.uid &&
+            get(/databases/$(database)/documents/users/$(userId)/chatTrash/$(trashId)).data.userId == request.auth.uid;
+
+          allow list: if isSignedIn() &&
+            isOwner(userId) &&
+            existing().userId == request.auth.uid;
+
+          allow create: if isSignedIn() &&
+            isValidId(userId) &&
+            isValidId(trashId) &&
+            isValidId(messageId) &&
+            isOwner(userId) &&
+            isValidChatTrashMessage(incoming(), userId, trashId, messageId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time &&
+            existsAfter(/databases/$(database)/documents/users/$(userId)/chatTrash/$(trashId)) &&
+            getAfter(/databases/$(database)/documents/users/$(userId)/chatTrash/$(trashId)).data.userId == request.auth.uid;
+
+          allow update: if false;
+
+          allow delete: if isSignedIn() &&
+            isValidId(userId) &&
+            isValidId(trashId) &&
+            isValidId(messageId) &&
+            isOwner(userId) &&
+            existing().userId == request.auth.uid &&
+            get(/databases/$(database)/documents/users/$(userId)/chatTrash/$(trashId)).data.userId == request.auth.uid;
+        }
       }
     }
 

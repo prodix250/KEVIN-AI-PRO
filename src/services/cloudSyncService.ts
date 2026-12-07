@@ -3,6 +3,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -72,6 +73,23 @@ export interface CloudChatSession {
   isNewsChannel?: boolean;
   isPinned?: boolean;
   pinnedAt?: number;
+}
+
+export const CHAT_TRASH_RETENTION_DAYS = 15;
+export const CHAT_TRASH_RETENTION_MS = CHAT_TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+export interface CloudChatTrashSession {
+  trashId: string;
+  originalChatId: string;
+  title: string;
+  originalTimestamp: number;
+  isPinned: boolean;
+  pinnedAt: number;
+  messageCount: number;
+  previewText: string;
+  deletedAtMs: number;
+  expiresAtMs: number;
+  messages?: CloudChatMessage[];
 }
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
@@ -687,39 +705,482 @@ export async function syncChatSessionsToCloud(
   }
 }
 
-export async function deleteChatSessionFromCloud(uid: string, chatId: string | number): Promise<void> {
+function mapCloudMessageDoc(
+  mDocId: string,
+  m: Record<string, any>
+): CloudChatMessage {
+  const msgId = String(m.messageId || mDocId);
+  const sender: 'user' | 'kevin' = m.sender === 'user' ? 'user' : 'kevin';
+  const status: 'sent' | 'delivered' | 'read' =
+    m.status === 'sent' || m.status === 'delivered' ? m.status : 'read';
+
+  const restoredMsg: CloudChatMessage = {
+    id: msgId,
+    text: String(m.text || ''),
+    sender,
+    timestamp: String(m.timestamp || ''),
+    status,
+  };
+
+  if (typeof m.imageUrl === 'string' && m.imageUrl) {
+    restoredMsg.image = m.imageUrl;
+  }
+  if (typeof m.docName === 'string' && m.docName) {
+    restoredMsg.document = {
+      type: (m.docType as any) || 'pdf',
+      name: m.docName,
+      size: String(m.docSize || ''),
+      title: typeof m.docTitle === 'string' ? m.docTitle : undefined,
+      format: (m.docFormat as any) || undefined,
+    };
+  }
+  if (Array.isArray(m.sourceUrls) && m.sourceUrls.length > 0) {
+    const titles = Array.isArray(m.sourceTitles) ? m.sourceTitles : [];
+    restoredMsg.sources = m.sourceUrls.map((url: string, sIdx: number) => ({
+      url: String(url),
+      title: String(titles[sIdx] || url),
+    }));
+  }
+
+  return restoredMsg;
+}
+
+export async function archiveChatSessionsToTrashInCloud(
+  uid: string,
+  sessionsToArchive: CloudChatSession[]
+): Promise<CloudChatTrashSession[]> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return [];
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return [];
+  ensureCacheForUid(uid);
+
+  const nonEmptySessions = sessionsToArchive.filter(
+    (s) => !s.isNewsChannel && Array.isArray(s.messages) && s.messages.length > 0
+  );
+  if (nonEmptySessions.length === 0) return [];
+
+  const baseNow = Date.now();
+  const parentOps: PendingBatchOp[] = [];
+  const messageOps: PendingBatchOp[] = [];
+  const createdTrashSummaries: CloudChatTrashSession[] = [];
+
+  nonEmptySessions.forEach((session, sIdx) => {
+    const deletedAtMs = baseNow + sIdx;
+    const expiresAtMs = deletedAtMs + CHAT_TRASH_RETENTION_MS;
+    const originalChatId = toSafeFirestoreId(session.id);
+    const trashId = toSafeFirestoreId(`trash_${originalChatId}_${deletedAtMs}_${sIdx}`);
+    const safeTitle = String(session.title || 'Chat').trim().slice(0, 200) || 'Chat';
+    const originalTimestamp = Math.max(0, Number(session.timestamp || session.id) || deletedAtMs);
+    const isPinned = Boolean(session.isPinned);
+    const pinnedAt = isPinned ? Math.max(0, Number(session.pinnedAt) || originalTimestamp) : 0;
+
+    const lastMsgWithText = [...session.messages]
+      .reverse()
+      .find((m) => typeof m.text === 'string' && m.text.trim().length > 0);
+    const previewText = String(lastMsgWithText?.text || session.messages[0]?.text || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 290);
+
+    const trashRef = doc(db, 'users', uid, 'chatTrash', trashId);
+    parentOps.push({
+      type: 'set',
+      ref: trashRef,
+      data: {
+        trashId,
+        originalChatId,
+        userId: uid,
+        title: safeTitle,
+        originalTimestamp,
+        isPinned,
+        pinnedAt,
+        messageCount: session.messages.length,
+        previewText,
+        deletedAtMs,
+        expiresAtMs,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+    });
+
+    const usedMsgIds = new Set<string>();
+    session.messages.forEach((msg, mIdx) => {
+      let msgIdStr = toSafeFirestoreId(msg.id || `msg_${mIdx}`);
+      if (usedMsgIds.has(msgIdStr)) {
+        msgIdStr = toSafeFirestoreId(`${msgIdStr}_${mIdx}`);
+      }
+      usedMsgIds.add(msgIdStr);
+
+      const built = buildMessageCloudFields(msg, mIdx);
+      const msgRef = doc(db, 'users', uid, 'chatTrash', trashId, 'messages', msgIdStr);
+      messageOps.push({
+        type: 'set',
+        ref: msgRef,
+        data: {
+          messageId: msgIdStr,
+          trashId,
+          userId: uid,
+          sender: built.sender,
+          text: built.text,
+          timestamp: built.timestamp,
+          orderIndex: built.orderIndex,
+          status: built.status,
+          ...built.optionalFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+    });
+
+    createdTrashSummaries.push({
+      trashId,
+      originalChatId,
+      title: safeTitle,
+      originalTimestamp,
+      isPinned,
+      pinnedAt,
+      messageCount: session.messages.length,
+      previewText,
+      deletedAtMs,
+      expiresAtMs,
+    });
+  });
+
+  if (parentOps.length > 0) {
+    await commitBatchedOps(parentOps, OperationType.CREATE, `users/${uid}/chatTrash`);
+  }
+  if (messageOps.length > 0) {
+    await commitBatchedOps(messageOps, OperationType.CREATE, `users/${uid}/chatTrash/messages`);
+  }
+
+  return createdTrashSummaries;
+}
+
+export async function permanentlyDeleteTrashItemsFromCloud(
+  uid: string,
+  trashIds: string[]
+): Promise<void> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return;
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  const cleanIds = Array.from(
+    new Set(trashIds.map((id) => toSafeFirestoreId(id)).filter((id) => Boolean(id)))
+  );
+  if (cleanIds.length === 0) return;
+
+  const msgDeleteOps: PendingBatchOp[] = [];
+  const parentDeleteOps: PendingBatchOp[] = [];
+
+  const msgSnaps = await Promise.all(
+    cleanIds.map(async (trashId) => {
+      const msgsPath = `users/${uid}/chatTrash/${trashId}/messages`;
+      const msgsQ = query(collection(db, 'users', uid, 'chatTrash', trashId, 'messages'), where('userId', '==', uid));
+      try {
+        const snap = await getDocs(msgsQ);
+        return { trashId, docs: snap.docs };
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, msgsPath);
+      }
+    })
+  );
+
+  for (const { trashId, docs } of msgSnaps) {
+    for (const mDoc of docs) {
+      msgDeleteOps.push({
+        type: 'delete',
+        ref: mDoc.ref,
+      });
+    }
+    parentDeleteOps.push({
+      type: 'delete',
+      ref: doc(db, 'users', uid, 'chatTrash', trashId),
+    });
+  }
+
+  // Delete child message docs BEFORE parent trash docs (rules call get() on parent trash doc)
+  if (msgDeleteOps.length > 0) {
+    await commitBatchedOps(msgDeleteOps, OperationType.DELETE, `users/${uid}/chatTrash/messages`);
+  }
+  if (parentDeleteOps.length > 0) {
+    await commitBatchedOps(parentDeleteOps, OperationType.DELETE, `users/${uid}/chatTrash`);
+  }
+}
+
+export async function fetchUserChatTrashFromCloud(uid: string): Promise<CloudChatTrashSession[]> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return [];
+  ensureCacheForUid(uid);
+
+  const trashQ = query(
+    collection(db, 'users', uid, 'chatTrash'),
+    where('userId', '==', uid),
+    limit(150)
+  );
+  let trashSnap;
+  try {
+    trashSnap = await getDocs(trashQ);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `users/${uid}/chatTrash`);
+  }
+
+  const now = Date.now();
+  const expiredIds: string[] = [];
+  const activeItems: CloudChatTrashSession[] = [];
+
+  for (const tDoc of trashSnap.docs) {
+    const d = tDoc.data() as Record<string, any>;
+    const deletedAtMs = Math.max(0, Number(d.deletedAtMs || 0));
+    const expiresAtMs = Math.max(deletedAtMs, Number(d.expiresAtMs || deletedAtMs + CHAT_TRASH_RETENTION_MS));
+    if (expiresAtMs <= now) {
+      expiredIds.push(tDoc.id);
+      continue;
+    }
+    activeItems.push({
+      trashId: String(d.trashId || tDoc.id),
+      originalChatId: String(d.originalChatId || ''),
+      title: String(d.title || 'Chat'),
+      originalTimestamp: Math.max(0, Number(d.originalTimestamp || 0)),
+      isPinned: Boolean(d.isPinned),
+      pinnedAt: Math.max(0, Number(d.pinnedAt || 0)),
+      messageCount: Math.max(0, Number(d.messageCount || 0)),
+      previewText: String(d.previewText || ''),
+      deletedAtMs,
+      expiresAtMs,
+    });
+  }
+
+  if (expiredIds.length > 0) {
+    void permanentlyDeleteTrashItemsFromCloud(uid, expiredIds).catch((err) => {
+      console.warn('Auto-purge expired chat trash warning:', err);
+    });
+  }
+
+  return activeItems.sort((a, b) => b.deletedAtMs - a.deletedAtMs);
+}
+
+export function subscribeToUserChatTrashInCloud(
+  uid: string,
+  onUpdate: (items: CloudChatTrashSession[]) => void
+): () => void {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return () => {};
+  ensureCacheForUid(uid);
+
+  const path = `users/${uid}/chatTrash`;
+  const trashQ = query(collection(db, 'users', uid, 'chatTrash'), where('userId', '==', uid), limit(150));
+
+  return onSnapshot(
+    trashQ,
+    (snap) => {
+      const now = Date.now();
+      const items: CloudChatTrashSession[] = [];
+      for (const tDoc of snap.docs) {
+        const d = tDoc.data() as Record<string, any>;
+        const deletedAtMs = Math.max(0, Number(d.deletedAtMs || 0));
+        const expiresAtMs = Math.max(deletedAtMs, Number(d.expiresAtMs || deletedAtMs + CHAT_TRASH_RETENTION_MS));
+        if (expiresAtMs <= now) continue;
+        items.push({
+          trashId: String(d.trashId || tDoc.id),
+          originalChatId: String(d.originalChatId || ''),
+          title: String(d.title || 'Chat'),
+          originalTimestamp: Math.max(0, Number(d.originalTimestamp || 0)),
+          isPinned: Boolean(d.isPinned),
+          pinnedAt: Math.max(0, Number(d.pinnedAt || 0)),
+          messageCount: Math.max(0, Number(d.messageCount || 0)),
+          previewText: String(d.previewText || ''),
+          deletedAtMs,
+          expiresAtMs,
+        });
+      }
+      onUpdate(items.sort((a, b) => b.deletedAtMs - a.deletedAtMs));
+    },
+    (error) => {
+      if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrappedErr) {
+        console.warn('Chat trash listener error:', wrappedErr);
+      }
+    }
+  );
+}
+
+export async function emptyUserChatTrashInCloud(uid: string): Promise<void> {
   if (!uid || !VALID_ID_REGEX.test(uid)) return;
   if (!auth.currentUser || auth.currentUser.uid !== uid) return;
 
-  const chatIdStr = toSafeFirestoreId(chatId);
-  const msgsQ = query(collection(db, 'chats', chatIdStr, 'messages'), where('userId', '==', uid));
+  const trashQ = query(collection(db, 'users', uid, 'chatTrash'), where('userId', '==', uid));
+  let trashSnap;
+  try {
+    trashSnap = await getDocs(trashQ);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `users/${uid}/chatTrash`);
+  }
+
+  const trashIds = trashSnap.docs.map((d) => d.id);
+  if (trashIds.length > 0) {
+    await permanentlyDeleteTrashItemsFromCloud(uid, trashIds);
+  }
+}
+
+export async function restoreChatFromTrashInCloud(
+  uid: string,
+  trashId: string
+): Promise<CloudChatSession | null> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return null;
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
+  ensureCacheForUid(uid);
+
+  const safeTrashId = toSafeFirestoreId(trashId);
+  const trashRef = doc(db, 'users', uid, 'chatTrash', safeTrashId);
+  let trashSnap;
+  try {
+    trashSnap = await getDoc(trashRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `users/${uid}/chatTrash/${safeTrashId}`);
+  }
+  if (!trashSnap.exists()) return null;
+
+  const tData = trashSnap.data() as Record<string, any>;
+  const msgsQ = query(
+    collection(db, 'users', uid, 'chatTrash', safeTrashId, 'messages'),
+    where('userId', '==', uid)
+  );
   let msgsSnap;
   try {
     msgsSnap = await getDocs(msgsQ);
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, `chats/${chatIdStr}/messages`);
+    handleFirestoreError(error, OperationType.LIST, `users/${uid}/chatTrash/${safeTrashId}/messages`);
   }
 
-  const ops: PendingBatchOp[] = [];
-  for (const mDoc of msgsSnap.docs) {
-    ops.push({
+  const sortedMsgDocs = [...msgsSnap.docs].sort((a, b) => {
+    const orderA = Number((a.data() as any)?.orderIndex ?? 0);
+    const orderB = Number((b.data() as any)?.orderIndex ?? 0);
+    return orderA - orderB;
+  });
+
+  const restoredMessages: CloudChatMessage[] = sortedMsgDocs.map((mDoc) =>
+    mapCloudMessageDoc(mDoc.id, mDoc.data() as Record<string, any>)
+  );
+
+  // Use original numeric chat ID if still free in /chats, otherwise assign a fresh numeric ID
+  const rawNumericOriginal = Number(tData.originalChatId);
+  let restoredNumericId =
+    Number.isFinite(rawNumericOriginal) && rawNumericOriginal > 0
+      ? rawNumericOriginal
+      : Date.now();
+  let restoredChatIdStr = toSafeFirestoreId(restoredNumericId);
+
+  try {
+    const existingChatSnap = await getDoc(doc(db, 'chats', restoredChatIdStr));
+    if (existingChatSnap.exists()) {
+      restoredNumericId = Date.now();
+      restoredChatIdStr = toSafeFirestoreId(restoredNumericId);
+    }
+  } catch {
+    restoredNumericId = Date.now();
+    restoredChatIdStr = toSafeFirestoreId(restoredNumericId);
+  }
+
+  const restoredSession: CloudChatSession = {
+    id: restoredNumericId,
+    title: String(tData.title || 'Chat').slice(0, 200),
+    messages: restoredMessages,
+    timestamp: Math.max(0, Number(tData.originalTimestamp || restoredNumericId) || Date.now()),
+    ...(tData.isPinned ? { isPinned: true, pinnedAt: Math.max(0, Number(tData.pinnedAt || 0)) } : {}),
+  };
+
+  await syncChatSessionsToCloud(uid, [restoredSession]);
+  await permanentlyDeleteTrashItemsFromCloud(uid, [safeTrashId]);
+
+  return restoredSession;
+}
+
+export async function deleteChatSessionFromCloud(
+  uid: string,
+  chatId: string | number,
+  options?: { sessionSnapshot?: CloudChatSession; moveToTrash?: boolean }
+): Promise<CloudChatTrashSession[]> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return [];
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return [];
+
+  const chatIdStr = toSafeFirestoreId(chatId);
+  const chatRef = doc(db, 'chats', chatIdStr);
+
+  let chatSnap;
+  try {
+    chatSnap = await getDoc(chatRef);
+  } catch {
+    chatSnap = null;
+  }
+
+  let msgsDocs: Array<{ id: string; ref: DocumentReference; data: () => Record<string, any> }> = [];
+  if (chatSnap?.exists()) {
+    const msgsQ = query(collection(db, 'chats', chatIdStr, 'messages'), where('userId', '==', uid));
+    try {
+      const msgsSnap = await getDocs(msgsQ);
+      msgsDocs = msgsSnap.docs as any;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, `chats/${chatIdStr}/messages`);
+    }
+  }
+
+  let archivedTrash: CloudChatTrashSession[] = [];
+  if (options?.moveToTrash !== false) {
+    const cloudMsgs: CloudChatMessage[] = [...msgsDocs]
+      .sort((a, b) => Number(a.data()?.orderIndex ?? 0) - Number(b.data()?.orderIndex ?? 0))
+      .map((mDoc) => mapCloudMessageDoc(mDoc.id, mDoc.data()));
+
+    const snapSession = options?.sessionSnapshot;
+    const candidateMessages =
+      snapSession && snapSession.messages.length >= cloudMsgs.length ? snapSession.messages : cloudMsgs;
+
+    if (candidateMessages.length > 0 && !snapSession?.isNewsChannel) {
+      const cData = (chatSnap?.exists() ? chatSnap.data() : {}) as Record<string, any>;
+      if (!cData.isNewsChannel) {
+        const archiveSession: CloudChatSession = {
+          id: snapSession?.id ?? (Number(chatId) || Date.now()),
+          title: snapSession?.title || String(cData.title || 'Chat'),
+          messages: candidateMessages,
+          timestamp: snapSession?.timestamp || Number(cData.timestamp || Date.now()),
+          isPinned: snapSession?.isPinned ?? Boolean(cData.isPinned),
+          pinnedAt: snapSession?.pinnedAt ?? Number(cData.pinnedAt || 0),
+        };
+        archivedTrash = await archiveChatSessionsToTrashInCloud(uid, [archiveSession]);
+      }
+    }
+  }
+
+  if (msgsDocs.length > 0) {
+    const msgOps: PendingBatchOp[] = msgsDocs.map((mDoc) => ({
       type: 'delete',
       ref: mDoc.ref,
       onSuccess: () => syncedMessageSignatures.delete(`${chatIdStr}/${mDoc.id}`),
-    });
+    }));
+    await commitBatchedOps(msgOps, OperationType.DELETE, `chats/${chatIdStr}/messages`);
   }
-  ops.push({
-    type: 'delete',
-    ref: doc(db, 'chats', chatIdStr),
-    onSuccess: () => syncedChatSignatures.delete(chatIdStr),
-  });
 
-  await commitBatchedOps(ops, OperationType.DELETE, `chats/${chatIdStr}`);
+  if (chatSnap?.exists()) {
+    await commitBatchedOps(
+      [
+        {
+          type: 'delete',
+          ref: chatRef,
+          onSuccess: () => syncedChatSignatures.delete(chatIdStr),
+        },
+      ],
+      OperationType.DELETE,
+      `chats/${chatIdStr}`
+    );
+  } else {
+    syncedChatSignatures.delete(chatIdStr);
+  }
+
+  return archivedTrash;
 }
 
-export async function clearAllUserChatsInCloud(uid: string): Promise<void> {
-  if (!uid || !VALID_ID_REGEX.test(uid)) return;
-  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+export async function clearAllUserChatsInCloud(
+  uid: string,
+  options?: { localSessions?: CloudChatSession[]; moveToTrash?: boolean }
+): Promise<CloudChatTrashSession[]> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return [];
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return [];
 
   const chatsQ = query(collection(db, 'chats'), where('userId', '==', uid));
   let chatsSnap;
@@ -729,36 +1190,103 @@ export async function clearAllUserChatsInCloud(uid: string): Promise<void> {
     handleFirestoreError(error, OperationType.LIST, 'chats');
   }
 
-  const ops: PendingBatchOp[] = [];
-  for (const cDoc of chatsSnap.docs) {
+  const nonNewsChatDocs = chatsSnap.docs.filter((cDoc) => {
     const cData = cDoc.data() as { isNewsChannel?: boolean };
-    if (cData.isNewsChannel) continue;
+    return !cData.isNewsChannel;
+  });
 
-    const chatIdStr = cDoc.id;
-    const msgsQ = query(collection(db, 'chats', chatIdStr, 'messages'), where('userId', '==', uid));
-    let msgsSnap;
-    try {
-      msgsSnap = await getDocs(msgsQ);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, `chats/${chatIdStr}/messages`);
+  // Fetch all message subcollections in parallel for fast clear & trash archival
+  const fetchedChatsWithMsgs = await Promise.all(
+    nonNewsChatDocs.map(async (cDoc) => {
+      const chatIdStr = cDoc.id;
+      const msgsQ = query(collection(db, 'chats', chatIdStr, 'messages'), where('userId', '==', uid));
+      let msgsSnap;
+      try {
+        msgsSnap = await getDocs(msgsQ);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, `chats/${chatIdStr}/messages`);
+      }
+      return {
+        cDoc,
+        chatIdStr,
+        msgDocs: msgsSnap.docs,
+      };
+    })
+  );
+
+  let archivedTrash: CloudChatTrashSession[] = [];
+  if (options?.moveToTrash !== false) {
+    const sessionsById = new Map<string, CloudChatSession>();
+
+    for (const local of options?.localSessions || []) {
+      if (local.isNewsChannel || local.messages.length === 0) continue;
+      sessionsById.set(toSafeFirestoreId(local.id), local);
     }
-    for (const mDoc of msgsSnap.docs) {
-      ops.push({
+
+    for (const { cDoc, chatIdStr, msgDocs } of fetchedChatsWithMsgs) {
+      if (msgDocs.length === 0) continue;
+      const cData = cDoc.data() as Record<string, any>;
+      const sortedMsgs = [...msgDocs]
+        .sort((a, b) => Number((a.data() as any)?.orderIndex ?? 0) - Number((b.data() as any)?.orderIndex ?? 0))
+        .map((mDoc) => mapCloudMessageDoc(mDoc.id, mDoc.data() as Record<string, any>));
+
+      const existingLocal = sessionsById.get(chatIdStr);
+      if (!existingLocal || sortedMsgs.length > existingLocal.messages.length) {
+        const numericId = Number(cData.chatId || chatIdStr);
+        sessionsById.set(chatIdStr, {
+          id: Number.isFinite(numericId) && numericId > 0 ? numericId : Date.now(),
+          title: String(cData.title || existingLocal?.title || 'Chat'),
+          messages: sortedMsgs,
+          timestamp: Number(cData.timestamp || existingLocal?.timestamp || Date.now()),
+          isPinned: Boolean(cData.isPinned),
+          pinnedAt: Boolean(cData.isPinned) ? Math.max(0, Number(cData.pinnedAt || 0)) : 0,
+        });
+      }
+    }
+
+    const toArchive = Array.from(sessionsById.values());
+    if (toArchive.length > 0) {
+      archivedTrash = await archiveChatSessionsToTrashInCloud(uid, toArchive);
+    }
+  }
+
+  const msgDeleteOps: PendingBatchOp[] = [];
+  const chatDeleteOps: PendingBatchOp[] = [];
+
+  for (const { cDoc, chatIdStr, msgDocs } of fetchedChatsWithMsgs) {
+    for (const mDoc of msgDocs) {
+      msgDeleteOps.push({
         type: 'delete',
         ref: mDoc.ref,
         onSuccess: () => syncedMessageSignatures.delete(`${chatIdStr}/${mDoc.id}`),
       });
     }
-    ops.push({
+    chatDeleteOps.push({
       type: 'delete',
       ref: cDoc.ref,
       onSuccess: () => syncedChatSignatures.delete(chatIdStr),
     });
   }
 
-  if (ops.length > 0) {
-    await commitBatchedOps(ops, OperationType.DELETE, 'chats');
+  // Delete all child messages FIRST, then delete parent /chats/{chatId} documents
+  if (msgDeleteOps.length > 0) {
+    await commitBatchedOps(msgDeleteOps, OperationType.DELETE, 'chats/messages');
   }
+  if (chatDeleteOps.length > 0) {
+    await commitBatchedOps(chatDeleteOps, OperationType.DELETE, 'chats');
+  }
+
+  // Also purge local signatures for any non-news sessions that were cleared
+  for (const local of options?.localSessions || []) {
+    if (local.isNewsChannel) continue;
+    const chatIdStr = toSafeFirestoreId(local.id);
+    syncedChatSignatures.delete(chatIdStr);
+    for (const msg of local.messages || []) {
+      syncedMessageSignatures.delete(`${chatIdStr}/${toSafeFirestoreId(msg.id)}`);
+    }
+  }
+
+  return archivedTrash;
 }
 
 export function subscribeToUserSettingsInCloud(

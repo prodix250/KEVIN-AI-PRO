@@ -864,6 +864,207 @@
         }
       },
       "required": ["integrationId", "userId", "provider", "connected", "createdAt", "updatedAt"]
+    },
+    "ChatTrashSession": {
+      "title": "ChatTrashSession",
+      "description": "Soft-deleted chat session metadata retained in per-user Trash for 15 days before automatic permanent purge.",
+      "type": "object",
+      "properties": {
+        "trashId": {
+          "type": "string",
+          "description": "Unique trash item ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "originalChatId": {
+          "type": "string",
+          "description": "Original chat session ID prior to deletion.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the trashed conversation owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Conversation title displayed inside the 15-day Trash view.",
+          "maxLength": 200
+        },
+        "originalTimestamp": {
+          "type": "number",
+          "description": "Original epoch millisecond timestamp of the conversation."
+        },
+        "isPinned": {
+          "type": "boolean",
+          "description": "Whether the conversation was pinned before deletion."
+        },
+        "pinnedAt": {
+          "type": "number",
+          "description": "Original pinnedAt epoch millisecond timestamp (0 if unpinned)."
+        },
+        "messageCount": {
+          "type": "number",
+          "description": "Total number of messages saved in the trashed conversation."
+        },
+        "previewText": {
+          "type": "string",
+          "description": "Short preview snippet shown inside the Trash list.",
+          "maxLength": 300
+        },
+        "deletedAtMs": {
+          "type": "number",
+          "description": "Epoch millisecond timestamp when the chat was moved to Trash."
+        },
+        "expiresAtMs": {
+          "type": "number",
+          "description": "Epoch millisecond timestamp (deletedAtMs + 15 days) after which the trashed chat expires."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the trash entry was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the trash entry was last updated."
+        }
+      },
+      "required": [
+        "trashId",
+        "originalChatId",
+        "userId",
+        "title",
+        "originalTimestamp",
+        "isPinned",
+        "pinnedAt",
+        "messageCount",
+        "previewText",
+        "deletedAtMs",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatTrashMessage": {
+      "title": "ChatTrashMessage",
+      "description": "Individual archived message belonging to a 15-day trashed chat session under /users/{userId}/chatTrash/{trashId}/messages.",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "description": "Unique message ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trashId": {
+          "type": "string",
+          "description": "Parent trash item ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the message owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sender": {
+          "type": "string",
+          "description": "Message author role.",
+          "enum": ["user", "kevin"],
+          "maxLength": 16
+        },
+        "text": {
+          "type": "string",
+          "description": "Message markdown or plain text content.",
+          "maxLength": 50000
+        },
+        "timestamp": {
+          "type": "string",
+          "description": "Formatted display timestamp shown on the message bubble.",
+          "maxLength": 64
+        },
+        "orderIndex": {
+          "type": "number",
+          "description": "Zero-based sequence index preserving message order."
+        },
+        "status": {
+          "type": "string",
+          "description": "Delivery status of the message.",
+          "enum": ["sent", "delivered", "read"],
+          "maxLength": 16
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Optional non-binary image URL reference.",
+          "maxLength": 2000
+        },
+        "docName": {
+          "type": "string",
+          "description": "Optional attached/generated document filename.",
+          "maxLength": 200
+        },
+        "docType": {
+          "type": "string",
+          "description": "Optional document type identifier.",
+          "maxLength": 32
+        },
+        "docSize": {
+          "type": "string",
+          "description": "Optional formatted document size label.",
+          "maxLength": 32
+        },
+        "docTitle": {
+          "type": "string",
+          "description": "Optional document title.",
+          "maxLength": 200
+        },
+        "docFormat": {
+          "type": "string",
+          "description": "Optional document format.",
+          "maxLength": 16
+        },
+        "sourceUrls": {
+          "type": "array",
+          "description": "Optional grounding source URLs (max 25)."
+        },
+        "sourceTitles": {
+          "type": "array",
+          "description": "Optional grounding source titles (max 25)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the archived message was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the archived message was last updated."
+        }
+      },
+      "required": [
+        "messageId",
+        "trashId",
+        "userId",
+        "sender",
+        "text",
+        "timestamp",
+        "orderIndex",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -894,6 +1095,14 @@
     "/users/{userId}/integrations/{integrationId}": {
       "schema": { "$ref": "#/entities/UserCloudIntegration" },
       "description": "Per-user persisted Google Drive / Google Photos integration connection state and cached folder/file index."
+    },
+    "/users/{userId}/chatTrash/{trashId}": {
+      "schema": { "$ref": "#/entities/ChatTrashSession" },
+      "description": "Per-user 15-day Trash archive storing soft-deleted conversation metadata accessible strictly by the owning user."
+    },
+    "/users/{userId}/chatTrash/{trashId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatTrashMessage" },
+      "description": "Archived chat messages stored inside a 15-day Trash entry accessible strictly by the owning user."
     },
     "/userSettings/{userId}": {
       "schema": { "$ref": "#/entities/UserSettings" },

@@ -3,22 +3,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect, useRef } from 'react';
-import { Send, Mic, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain, Zap, FolderOpen, AudioLines, ListChecks } from 'lucide-react';
+import { useCallback, useState, useEffect, useRef } from 'react';
+import { Send, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain, Zap, FolderOpen, AudioLines } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { App as CapApp } from '@capacitor/app';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { sendMessageToGemini, generateImagePrompt, generateAIImage, isImageGenerationRequest, cleanImagePrompt, cleanBase64, compressImageToAttachment, readNativeCompressedImage, playWhatsAppSound, AttachmentItem, DeviceAction, getUserCustomApiKey, setUserCustomApiKey, getGeminiKeysPool, setGeminiKeysPool, clearAllGeminiApiKeys, consumeLegacyLocalStorageApiKeys, purgeLegacyLocalStorageApiKeys, GeminiKeysPool, getGeminiApiKeysArray, isCapacitorApkRuntime, isKevinPhotoRequest, getKevinPhotoUrl, runDeviceAction, executeDeviceAction, loadChatHistory, saveChatHistory, getAgentPermissions, saveAgentPermissions, getWhatsAppAutoReplyState, formatRemainingPauseDuration, getNativeAgentStatus, getAgentOutbox, appendAgentOutbox, clearAgentOutbox, transcribeAudioWithSTT, generateWhatsAppAutoReply, getSavedContacts, saveContact, deleteSavedContact, importContactsFromVcfText, importContactsFromDevice, sanitizePhoneNumber, formatWhatsAppPhoneNumber, isLikelyPhoneNumber, AgentPermissions, NativeAgentStatus, AgentOutboxItem, SavedContact, GroundingSource, playSongInLarkPlayer, executeLarkPlayerCommand, executeAudiomackCommand, getDeviceSongs, DeviceSong, resolveApiEndpoint, AdvancedAiSettings, ADVANCED_AI_SETTINGS_STORAGE_KEY, DEFAULT_ADVANCED_AI_SETTINGS, getAdvancedAiSettings, saveAdvancedAiSettings } from './services/geminiService';
 import { generatePdfBlobUrl, generateDocxBlobUrl, extractTextFromFile, generateDocument } from './services/documentService';
 import MarkdownRenderer from './components/MarkdownRenderer';
+import ChatComposerInput, { type ChatComposerHandle } from './components/ChatComposerInput';
 import AssistantOverlay from './components/AssistantOverlay';
 import EmailReplyModal from './components/EmailReplyModal';
 import WhatsAppReplyModal from './components/WhatsAppReplyModal';
 import LiveScoreModal from './components/LiveScoreModal';
 import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import LibraryModal from './components/LibraryModal';
+import GoogleDriveModal from './components/GoogleDriveModal';
 import LiveVoiceModal, { type LiveTranscriptTurn } from './components/LiveVoiceModal';
-import DecisionStudioModal from './components/DecisionStudioModal';
 import { signInWithGoogleForGmail } from './services/gmailService';
 import {
   backfillLibraryFromChatSessions,
@@ -33,8 +34,11 @@ import {
   updateLibraryItemFolderInCloud,
   upsertLibraryItemInCloud,
   useGoogleCloudLibraryIntegration,
+  getCachedGoogleDriveFiles,
   getCachedGoogleDriveToken,
   fetchGoogleDriveFileText,
+  fetchGoogleDriveLinksContext,
+  extractGoogleDriveUrlsFromText,
   searchAllGoogleDriveForAi,
   type GoogleDriveRemoteFile,
   type LibraryItem,
@@ -143,21 +147,29 @@ import {
   upsertSavedDeviceAccount,
 } from './services/firebaseClient';
 import {
+  CHAT_TRASH_RETENTION_DAYS,
+  CHAT_TRASH_RETENTION_MS,
   clearAllUserChatsInCloud,
   deleteChatSessionFromCloud,
+  emptyUserChatTrashInCloud,
   fetchUserApiKeysFromCloud,
+  fetchUserChatTrashFromCloud,
   fetchUserChatsFromCloud,
   fetchUserSettingsFromCloud,
   hasAnyApiKeys,
+  permanentlyDeleteTrashItemsFromCloud,
   resetCloudSyncCache,
+  restoreChatFromTrashInCloud,
   saveUserApiKeysToCloud,
   saveUserSettingsToCloud,
   SelectedModelId,
   subscribeToUserApiKeysInCloud,
+  subscribeToUserChatTrashInCloud,
   subscribeToUserChatsInCloud,
   subscribeToUserSettingsInCloud,
   syncChatSessionsToCloud,
   updateCloudUserDisplayName,
+  type CloudChatTrashSession,
   type UserCloudSettings,
 } from './services/cloudSyncService';
 import {
@@ -368,6 +380,7 @@ type Message = {
   sender: 'user' | 'kevin';
   timestamp: string;
   image?: string;
+  images?: string[];
   audioUrl?: string;
   document?: {
     type: 'pdf' | 'docx' | 'pptx' | 'txt' | 'image' | 'doc';
@@ -709,11 +722,54 @@ export default function App() {
       // ignore storage errors
     }
   }, [currentSessionId]);
-  const [input, setInput] = useState('');
+  const composerRef = useRef<ChatComposerHandle | null>(null);
+  const composerSendRef = useRef<((text: string) => void) | null>(null);
+  const composerToggleRecordingRef = useRef<((currentText: string) => void) | null>(null);
+  const composerOpenLiveVoiceRef = useRef<(() => void) | null>(null);
+  const handleComposerSend = useCallback((text: string) => {
+    composerSendRef.current?.(text);
+  }, []);
+  const handleComposerToggleRecording = useCallback((currentText: string) => {
+    composerToggleRecordingRef.current?.(currentText);
+  }, []);
+  const handleComposerOpenLiveVoice = useCallback(() => {
+    composerOpenLiveVoiceRef.current?.();
+  }, []);
   const [screenSharingActive, setScreenSharingActive] = useState(false);
   const [latestScreenFrame, setLatestScreenFrame] = useState<AttachmentItem | null>(null);
   const [isTyping, setIsTyping] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isTranscribingSTT, setIsTranscribingSTT] = useState(false);
+  const [aiThinkingSteps, setAiThinkingSteps] = useState<string[]>([
+    "Gusesengura ubutumwa n'ikibazo...",
+    "Gushakisha muri Saved Library & Google Drive...",
+    "Gusoma amadosiye cyangwa ifoto yoherejwe...",
+    "Gusesengura no gutegura igisubizo...",
+  ]);
+  const [activeThinkingStepIdx, setActiveThinkingStepIdx] = useState<number>(0);
+  const [thinkingSeconds, setThinkingSeconds] = useState<number>(0);
+
+  useEffect(() => {
+    if (!isGenerating && !isTyping && !isTranscribingSTT) {
+      setThinkingSeconds(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setThinkingSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isGenerating, isTyping, isTranscribingSTT]);
+
+  useEffect(() => {
+    if (!isGenerating && !isTyping) {
+      setActiveThinkingStepIdx(0);
+      return;
+    }
+    const interval = window.setInterval(() => {
+      setActiveThinkingStepIdx((prev) => (prev + 1) % aiThinkingSteps.length);
+    }, 1100);
+    return () => window.clearInterval(interval);
+  }, [isGenerating, isTyping, aiThinkingSteps.length]);
 
   const latestSessionsRef = useRef(sessions);
   latestSessionsRef.current = sessions;
@@ -1495,18 +1551,29 @@ export default function App() {
   }, [editingSessionId]);
   const [chatSearchQuery, setChatSearchQuery] = useState('');
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [isClearingChats, setIsClearingChats] = useState(false);
+  const isClearingChatsRef = useRef(false);
+  const chatSyncTimerRef = useRef<number | null>(null);
+  const [chatTrashItems, setChatTrashItems] = useState<CloudChatTrashSession[]>([]);
+  const [showChatTrashModal, setShowChatTrashModal] = useState(false);
+  const [isLoadingChatTrash, setIsLoadingChatTrash] = useState(false);
+  const [restoringTrashId, setRestoringTrashId] = useState<string | null>(null);
+  const [deletingTrashId, setDeletingTrashId] = useState<string | null>(null);
+  const [showEmptyTrashConfirm, setShowEmptyTrashConfirm] = useState(false);
+  const [isEmptyingTrash, setIsEmptyingTrash] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [sessionToDelete, setSessionToDelete] = useState<number | null>(null);
   const [showAbout, setShowAbout] = useState(false);
   const [showHelpModal, setShowHelpModal] = useState(false);
   const [showAccountPopover, setShowAccountPopover] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showAdvancedSettingsModal, setShowAdvancedSettingsModal] = useState(false);
   const [showEmailModal, setShowEmailModal] = useState(false);
   const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
   const [showLiveScoreModal, setShowLiveScoreModal] = useState(false);
   const [showLibraryModal, setShowLibraryModal] = useState(false);
+  const [showGoogleDriveModal, setShowGoogleDriveModal] = useState(false);
   const [showLiveVoiceModal, setShowLiveVoiceModal] = useState(false);
-  const [showDecisionModal, setShowDecisionModal] = useState(false);
   const [forceWebSearch, setForceWebSearch] = useState(false);
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
   const [isLoadingLibrary, setIsLoadingLibrary] = useState(false);
@@ -1665,23 +1732,37 @@ export default function App() {
         // ignore Storage fetch CORS fallback below
       }
     } else if (resolvedItem.cloudFileId && (googleCloudLibrary.driveToken || getCachedGoogleDriveToken())) {
-      const liveText = await fetchGoogleDriveFileText(
-        resolvedItem.cloudFileId,
-        resolvedItem.mimeType,
-        resolvedItem.fileName,
-        googleCloudLibrary.driveToken || getCachedGoogleDriveToken() || undefined
-      );
-      if (liveText) {
-        att = {
-          mimeType: 'text/plain',
-          name: resolvedItem.fileName,
-          size: resolvedItem.sizeLabel,
-          textContent: liveText,
-        };
+      const liveToken = googleCloudLibrary.driveToken || getCachedGoogleDriveToken() || '';
+      try {
+        const liveText = await fetchGoogleDriveFileText(
+          resolvedItem.cloudFileId,
+          resolvedItem.mimeType,
+          resolvedItem.fileName,
+          liveToken
+        );
+        if (liveText) {
+          att = {
+            mimeType: 'text/plain',
+            name: resolvedItem.fileName,
+            size: resolvedItem.sizeLabel,
+            textContent: liveText,
+          };
+        }
+      } catch (err: any) {
+        if (err?.message === 'DRIVE_TOKEN_EXPIRED') {
+          showToastMessage('Google Drive session expired. Please reconnect your Google account.');
+          void googleCloudLibrary.connectGoogleDrive(undefined, { forcePopup: true });
+          return;
+        }
       }
     }
 
     if (!att) {
+      if (resolvedItem.source === 'google_drive' && !resolvedItem.summary && !resolvedItem.previewText) {
+        showToastMessage('⚠️ Reconnect Google Drive to read this file content.');
+        void googleCloudLibrary.connectGoogleDrive(undefined, { forcePopup: true });
+        return;
+      }
       att = {
         mimeType: 'text/plain',
         name: resolvedItem.fileName,
@@ -1689,7 +1770,7 @@ export default function App() {
         textContent:
           resolvedItem.summary ||
           resolvedItem.previewText ||
-          `Library document "${resolvedItem.title}" (${resolvedItem.fileName}, size: ${resolvedItem.sizeLabel}, folder: ${resolvedItem.folderName}${resolvedItem.externalUrl ? `, link: ${resolvedItem.externalUrl}` : ''}).`,
+          `Library document "${resolvedItem.title}" (${resolvedItem.fileName}, size: ${resolvedItem.sizeLabel}, folder: ${resolvedItem.folderName}).`,
       };
     }
 
@@ -1716,6 +1797,7 @@ export default function App() {
   const handleAnalyzeDriveFolder = async (folderName: string, driveFiles: GoogleDriveRemoteFile[]) => {
     modalReturnStackRef.current = [];
     setShowLibraryModal(false);
+    setShowGoogleDriveModal(false);
     const activeToken = googleCloudLibrary.driveToken || getCachedGoogleDriveToken();
     const filesDesc = driveFiles.slice(0, 40).map((f, i) => {
       const typeStr = f.isFolder ? 'Folder' : f.sizeLabel;
@@ -1727,15 +1809,14 @@ export default function App() {
       showToastMessage(`⏳ Izi AI irimo gusoma amadosiye yo muri "${folderName}"...`);
       const readableDocs = driveFiles
         .filter((f) => !f.isFolder)
-        .slice(0, 3);
-      const chunks: string[] = [];
-      for (const docItem of readableDocs) {
-        const text = await fetchGoogleDriveFileText(docItem.id, docItem.mimeType, docItem.name, activeToken).catch(() => '');
-        if (text) {
-          chunks.push(`=== File: ${docItem.name} ===\n${text.slice(0, 12000)}`);
-        }
-      }
-      extractedSummary = chunks.join('\n\n');
+        .slice(0, 8);
+      const chunks = await Promise.all(
+        readableDocs.map(async (docItem) => {
+          const text = await fetchGoogleDriveFileText(docItem.id, docItem.mimeType, docItem.name, activeToken).catch(() => '');
+          return text ? `=== File: ${docItem.name} ===\n${text.slice(0, 14000)}` : '';
+        })
+      );
+      extractedSummary = chunks.filter(Boolean).join('\n\n');
     }
 
     const folderAtt: AttachmentItem = {
@@ -1952,6 +2033,7 @@ export default function App() {
   type ModalStepId =
     | 'drawer'
     | 'settings'
+    | 'advancedSettings'
     | 'customInstructions'
     | 'newsInstructions'
     | 'aiMemory'
@@ -1961,8 +2043,9 @@ export default function App() {
     | 'whatsapp'
     | 'liveScore'
     | 'library'
+    | 'googleDrive'
+    | 'chatTrash'
     | 'liveVoice'
-    | 'decision'
     | 'assistantOverlay'
     | 'about'
     | 'help'
@@ -1974,6 +2057,7 @@ export default function App() {
     switch (step) {
       case 'drawer': setDrawerOpen(open); break;
       case 'settings': setShowSettingsModal(open); break;
+      case 'advancedSettings': setShowAdvancedSettingsModal(open); break;
       case 'customInstructions': setShowCustomInstructionsModal(open); break;
       case 'newsInstructions': setShowNewsInstructionsModal(open); break;
       case 'aiMemory': setShowAiMemoryModal(open); break;
@@ -1987,8 +2071,9 @@ export default function App() {
       case 'whatsapp': setShowWhatsAppModal(open); break;
       case 'liveScore': setShowLiveScoreModal(open); break;
       case 'library': setShowLibraryModal(open); break;
+      case 'googleDrive': setShowGoogleDriveModal(open); break;
+      case 'chatTrash': setShowChatTrashModal(open); break;
       case 'liveVoice': setShowLiveVoiceModal(open); break;
-      case 'decision': setShowDecisionModal(open); break;
       case 'assistantOverlay': setShowAssistantOverlay(open); break;
       case 'about': setShowAbout(open); break;
       case 'help': setShowHelpModal(open); break;
@@ -2032,7 +2117,6 @@ export default function App() {
   const [isTestingWaReply, setIsTestingWaReply] = useState(false);
   const [customPauseMinutes, setCustomPauseMinutes] = useState('');
   const [pauseNowTick, setPauseNowTick] = useState(() => Date.now());
-  const [isTranscribingSTT, setIsTranscribingSTT] = useState(false);
   const vcfInputRef = useRef<HTMLInputElement | null>(null);
   const autoSyncedContactsRef = useRef(false);
 
@@ -2433,9 +2517,14 @@ export default function App() {
         throw new Error('No audio was captured.');
       }
       const audioBase64 = await blobToBase64(audioBlob);
-      const transcript = await transcribeAudioWithSTT(audioBase64, recording.mimeType);
+      const recentContext = messages
+        .slice(-4)
+        .map((m) => `${m.sender === 'user' ? 'User' : 'AI'}: ${String(m.text || '').slice(0, 120)}`)
+        .join(' | ');
+      const transcript = await transcribeAudioWithSTT(audioBase64, recording.mimeType, recentContext);
       if (transcript) {
-        setInput(prev => (prev ? `${prev.trim()} ${transcript}` : transcript));
+        const prevText = composerRef.current?.getText() || '';
+        composerRef.current?.setText(prevText ? `${prevText.trim()} ${transcript}` : transcript);
         showToastMessage('🎙️ Byanditswe!');
       } else {
         showToastMessage('Ntacyo ijwi ryabashije kumvikana. Ongera ugerageze.');
@@ -2479,7 +2568,11 @@ export default function App() {
       if (!assistantRequest) {
         setIsTranscribingSTT(true);
         try {
-          transcript = await transcribeAudioWithSTT(audioBase64, recording.mimeType);
+          const recentContext = messages
+            .slice(-4)
+            .map((m) => `${m.sender === 'user' ? 'User' : 'AI'}: ${String(m.text || '').slice(0, 120)}`)
+            .join(' | ');
+          transcript = await transcribeAudioWithSTT(audioBase64, recording.mimeType, recentContext);
         } catch (sttErr) {
           console.warn('STT fallback to multimodal audio:', sttErr);
         } finally {
@@ -2547,7 +2640,7 @@ export default function App() {
     }
   };
 
-  const toggleRecording = async (startingText = input) => {
+  const toggleRecording = async (startingText = composerRef.current?.getText() || '') => {
     if (isRecording) {
       stopRecording();
     } else {
@@ -2560,6 +2653,12 @@ export default function App() {
           : "Microphone permission denied or unavailable.");
       }
     }
+  };
+  composerToggleRecordingRef.current = (currentText: string) => {
+    void toggleRecording(currentText);
+  };
+  composerOpenLiveVoiceRef.current = () => {
+    navigateModalStep(null, 'liveVoice');
   };
 
   const startAssistantVoice = async () => {
@@ -2796,9 +2895,11 @@ export default function App() {
     if (showProfileModal && Boolean(authUid || userName)) { closeModalStep('profileModal'); return; }
     if (showEmailModal) { closeModalStep('email'); return; }
     if (showWhatsAppModal) { closeModalStep('whatsapp'); return; }
+    if (showGoogleDriveModal) { closeModalStep('googleDrive'); return; }
     if (showLibraryModal) { closeModalStep('library'); return; }
+    if (showEmptyTrashConfirm) { setShowEmptyTrashConfirm(false); return; }
+    if (showChatTrashModal) { closeModalStep('chatTrash'); return; }
     if (showLiveVoiceModal) { closeModalStep('liveVoice'); return; }
-    if (showDecisionModal) { closeModalStep('decision'); return; }
     if (showLiveScoreModal) { closeModalStep('liveScore'); return; }
     if (showAssistantOverlay) { closeModalStep('assistantOverlay'); return; }
     if (showAgentModal) { closeModalStep('agent'); return; }
@@ -2806,6 +2907,7 @@ export default function App() {
     if (showCustomInstructionsModal) { closeModalStep('customInstructions'); return; }
     if (showNewsInstructionsModal) { closeModalStep('newsInstructions'); return; }
     if (showAiMemoryModal) { closeModalStep('aiMemory'); return; }
+    if (showAdvancedSettingsModal) { closeModalStep('advancedSettings'); return; }
     if (showSettingsModal) { closeModalStep('settings'); return; }
     if (showAbout) { closeModalStep('about'); return; }
     if (showHelpModal) { closeModalStep('help'); return; }
@@ -2947,6 +3049,38 @@ export default function App() {
   // --- Cloud Firestore Chat History & User Settings Sync (tied to user.uid) ---
   const [authUid, setAuthUid] = useState<string | null>(() => auth.currentUser?.uid || null);
   const googleCloudLibrary = useGoogleCloudLibraryIntegration(authUid);
+
+  const openGoogleDriveModal = () => {
+    setAttachmentPopupOpen(false);
+    setMenuOpen(false);
+    navigateModalStep(null, 'googleDrive');
+    if (
+      googleCloudLibrary.driveToken &&
+      !googleCloudLibrary.driveNeedsReauth &&
+      googleCloudLibrary.driveFiles.length === 0 &&
+      !googleCloudLibrary.isConnectingDrive
+    ) {
+      void googleCloudLibrary.refreshGoogleDrive();
+    }
+  };
+
+  const handleAttachDriveItem = (attachment: AttachmentItem, file: GoogleDriveRemoteFile) => {
+    if (attachment.mimeType?.startsWith('image/') && attachment.base64?.startsWith('data:')) {
+      setAttachedImages((prev) => [...prev, attachment]);
+    } else if (!attachedImage) {
+      setAttachedImage(attachment);
+    } else {
+      setAttachedImages((prev) => [...prev, attachment]);
+    }
+    showToastMessage(`📎 "${file.name}" yashyizwe mu butumwa!`);
+  };
+
+  const handleAnalyzeDriveFile = (attachment: AttachmentItem, file: GoogleDriveRemoteFile) => {
+    const prompt = attachment.mimeType?.startsWith('image/')
+      ? `Sesengura neza iyi foto ya Google Drive "${file.name}" unsobanurire ibiyigaragaramo n'ibyanditseho byose.`
+      : `Sesengura neza iyi dosiye ya Google Drive "${file.name}" utange incamake y'ingenzi kandi witegure gusubiza ikibazo cyose nabazaho.`;
+    void handleSendMessage(prompt, attachment);
+  };
   const cloudHydratedUidRef = useRef<string | null>(null);
   const settingsHydratedUidRef = useRef<string | null>(null);
   const activeApiKeysUidRef = useRef<string | null>(auth.currentUser?.uid || null);
@@ -3234,6 +3368,16 @@ export default function App() {
     setKeysPool({ ...EMPTY_KEYS_POOL });
     resetCloudSyncCache();
     resetLibraryServiceCache();
+    if (chatSyncTimerRef.current !== null) {
+      window.clearTimeout(chatSyncTimerRef.current);
+      chatSyncTimerRef.current = null;
+    }
+    isClearingChatsRef.current = false;
+    setIsClearingChats(false);
+    setChatTrashItems([]);
+    setShowChatTrashModal(false);
+    setShowEmptyTrashConfirm(false);
+    setShowGoogleDriveModal(false);
     setLibraryItems([]);
     setHasMoreLibraryItems(false);
     setIsLoadingMoreLibrary(false);
@@ -3311,10 +3455,21 @@ export default function App() {
           localStorage.getItem('kevin_user_name') || localStorage.getItem('kevin_ai_user_name')
         );
 
+        const settingsPromise = fetchUserSettingsFromCloud(uid);
+        const chatsPromise = fetchUserChatsFromCloud(uid);
+        const apiKeysPromise = fetchUserApiKeysFromCloud(uid).then((cloudApiKeys) => {
+          if (active && auth.currentUser?.uid === uid && cloudApiKeys && hasAnyApiKeys(cloudApiKeys)) {
+            setGeminiKeysPool(cloudApiKeys);
+            setKeysPool(cloudApiKeys);
+            apiKeysHydratedUidRef.current = uid;
+          }
+          return cloudApiKeys;
+        });
+
         const [settingsResult, chatsResult, apiKeysResult] = await Promise.allSettled([
-          fetchUserSettingsFromCloud(uid),
-          fetchUserChatsFromCloud(uid),
-          fetchUserApiKeysFromCloud(uid),
+          settingsPromise,
+          chatsPromise,
+          apiKeysPromise,
         ]);
 
         if (!active || auth.currentUser?.uid !== uid) return;
@@ -3437,6 +3592,8 @@ export default function App() {
           }
           pendingApiKeyDraftRef.current = null;
           apiKeysHydratedUidRef.current = uid;
+        } else {
+          apiKeysHydratedUidRef.current = uid;
         }
 
         // 2. Restore Cloud Chat History for this exact userId
@@ -3503,6 +3660,16 @@ export default function App() {
             })
             .finally(() => {
               if (active) setIsLoadingLibrary(false);
+            });
+
+          // 4. Hydrate 15-day Chat Trash & auto-purge expired entries (>15 days)
+          void fetchUserChatTrashFromCloud(uid)
+            .then((trashList) => {
+              if (!active || auth.currentUser?.uid !== uid) return;
+              setChatTrashItems(trashList);
+            })
+            .catch((err) => {
+              console.warn('Chat trash hydration warning:', err);
             });
         }
 
@@ -3578,21 +3745,24 @@ export default function App() {
     let lastResumeSyncAt = 0;
 
     const refreshChatsFromCloudQuietly = async () => {
-      if (!active || auth.currentUser?.uid !== authUid || isGeneratingRef.current) return;
+      if (!active || auth.currentUser?.uid !== authUid || isGeneratingRef.current || isClearingChatsRef.current) return;
       if (cloudHydratedUidRef.current !== authUid) return;
       try {
         const cloudChats = (await fetchUserChatsFromCloud(authUid)) as ChatSession[];
-        if (!active || auth.currentUser?.uid !== authUid || isGeneratingRef.current) return;
+        if (!active || auth.currentUser?.uid !== authUid || isGeneratingRef.current || isClearingChatsRef.current) return;
 
         const prevLocal = latestSessionsRef.current;
         const cloudMap = new Map(cloudChats.map((c) => [c.id, c]));
         const localUnsavedEmptyDrafts = prevLocal.filter(
           (s) => !cloudMap.has(s.id) && s.messages.length === 0 && !s.isPinned
         );
-        const merged = [...cloudChats, ...localUnsavedEmptyDrafts].sort(
+        let merged = [...cloudChats, ...localUnsavedEmptyDrafts].sort(
           (a, b) => (b.timestamp || b.id) - (a.timestamp || a.id)
         );
-        if (merged.length === 0) return;
+        if (merged.length === 0) {
+          const freshId = Date.now();
+          merged = [{ id: freshId, title: 'New Chat', messages: [], timestamp: freshId }];
+        }
 
         const buildSig = (list: ChatSession[]) =>
           list.map((s) => `${s.id}:${s.title}:${s.isPinned ? 1 : 0}:${s.messages.length}:${s.messages[s.messages.length - 1]?.text.slice(0, 60) || ''}`).join('|');
@@ -3661,6 +3831,11 @@ export default function App() {
       void refreshChatsFromCloudQuietly();
     });
 
+    const unsubChatTrash = subscribeToUserChatTrashInCloud(authUid, (trashItems) => {
+      if (!active || auth.currentUser?.uid !== authUid) return;
+      setChatTrashItems(trashItems);
+    });
+
     const unsubLibrary = subscribeToUserLibraryInCloud(authUid, (cloudLibraryItems) => {
       if (!active || auth.currentUser?.uid !== authUid) return;
       if (!hasLoadedExtraLibraryPagesRef.current) {
@@ -3715,6 +3890,7 @@ export default function App() {
       unsubApiKeys();
       unsubMemories();
       unsubChats();
+      unsubChatTrash();
       unsubLibrary();
       window.removeEventListener('focus', syncOnResumeOrFocus);
       document.removeEventListener('visibilitychange', onVisibility);
@@ -3723,19 +3899,34 @@ export default function App() {
 
   // Auto-sync finalized chat sessions & messages to Firestore when logged in
   useEffect(() => {
-    if (!authUid || cloudHydratedUidRef.current !== authUid || isGenerating) return;
-    const timer = window.setTimeout(() => {
+    if (!authUid || cloudHydratedUidRef.current !== authUid || isGenerating || isClearingChatsRef.current) return;
+    if (chatSyncTimerRef.current !== null) {
+      window.clearTimeout(chatSyncTimerRef.current);
+    }
+    chatSyncTimerRef.current = window.setTimeout(() => {
+      chatSyncTimerRef.current = null;
+      if (isClearingChatsRef.current) return;
       void syncChatSessionsToCloud(authUid, latestSessionsRef.current).catch((err) => {
         console.warn('Cloud chat sync warning:', err);
       });
     }, 500);
-    return () => window.clearTimeout(timer);
+    return () => {
+      if (chatSyncTimerRef.current !== null) {
+        window.clearTimeout(chatSyncTimerRef.current);
+        chatSyncTimerRef.current = null;
+      }
+    };
   }, [sessions, isGenerating, authUid]);
 
   // Flush pending cloud chat & settings sync on pagehide / background
   useEffect(() => {
     const flushCloudState = () => {
-      if (authUid && cloudHydratedUidRef.current === authUid && auth.currentUser?.uid === authUid) {
+      if (
+        authUid &&
+        cloudHydratedUidRef.current === authUid &&
+        auth.currentUser?.uid === authUid &&
+        !isClearingChatsRef.current
+      ) {
         void syncChatSessionsToCloud(authUid, latestSessionsRef.current).catch(() => undefined);
       }
       if (
@@ -3924,53 +4115,326 @@ export default function App() {
     }, 140);
   };
 
-  const deleteSession = (id: number, e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-    if (authUid) {
-      void deleteChatSessionFromCloud(authUid, id).catch((err) => {
-        console.warn('Cloud delete chat warning:', err);
-      });
+  const GUEST_CHAT_TRASH_STORAGE_KEY = 'izi_ai_guest_chat_trash_v1';
+
+  const readGuestChatTrash = (): CloudChatTrashSession[] => {
+    try {
+      const raw = localStorage.getItem(GUEST_CHAT_TRASH_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as CloudChatTrashSession[];
+      if (!Array.isArray(parsed)) return [];
+      const now = Date.now();
+      const active = parsed.filter((t) => Number(t.expiresAtMs || 0) > now);
+      if (active.length !== parsed.length) {
+        localStorage.setItem(GUEST_CHAT_TRASH_STORAGE_KEY, JSON.stringify(active));
+      }
+      return active.sort((a, b) => b.deletedAtMs - a.deletedAtMs);
+    } catch {
+      return [];
     }
-    const regularRemaining = sessions.filter(s => s.id !== id && !isNewsChannelSession(s));
-    if (regularRemaining.length === 0) {
-      const newId = Date.now();
-      const fresh: ChatSession = { id: newId, title: "New Chat", messages: [], timestamp: Date.now() };
-      const newsChan = sessions.find(isNewsChannelSession);
-      setSessions(newsChan && id !== newsChan.id ? [fresh, newsChan] : [fresh]);
-      setCurrentSessionId(newId);
-      setMessages([]);
-      setSessionToDelete(null);
-      return;
-    }
-    const newSessions = sessions.filter(s => s.id !== id);
-    setSessions(newSessions);
-    if (currentSessionId === id) {
-      setCurrentSessionId(regularRemaining[0].id);
-      setMessages(regularRemaining[0].messages);
-    }
-    setSessionToDelete(null);
-    showToastMessage("Chat deleted.");
   };
 
-  const clearAllSessions = () => {
-    if (authUid) {
-      void clearAllUserChatsInCloud(authUid).catch((err) => {
-        console.warn('Cloud clear all chats warning:', err);
-      });
+  const writeGuestChatTrash = (items: CloudChatTrashSession[]) => {
+    try {
+      localStorage.setItem(GUEST_CHAT_TRASH_STORAGE_KEY, JSON.stringify(items.slice(0, 60)));
+    } catch {
+      // ignore storage quota error
     }
-    const timestamp = Date.now();
-    const freshSession: ChatSession = {
-      id: timestamp,
-      title: "New Chat",
-      messages: [],
-      timestamp: timestamp,
-    };
-    const newsChan = sessions.find(isNewsChannelSession);
-    setSessions(newsChan ? [freshSession, newsChan] : [freshSession]);
-    setCurrentSessionId(timestamp);
-    setMessages([]);
-    setShowClearConfirm(false);
-    showToastMessage("All chat history cleared.");
+  };
+
+  const archiveSessionsLocallyToGuestTrash = (sessionsToArchive: ChatSession[]): CloudChatTrashSession[] => {
+    const now = Date.now();
+    const existing = readGuestChatTrash();
+    const created: CloudChatTrashSession[] = sessionsToArchive
+      .filter((s) => !isNewsChannelSession(s) && s.messages.length > 0)
+      .map((s, idx) => {
+        const deletedAtMs = now + idx;
+        const lastWithText = [...s.messages].reverse().find((m) => typeof m.text === 'string' && m.text.trim());
+        return {
+          trashId: `trash_${s.id}_${deletedAtMs}_${idx}`,
+          originalChatId: String(s.id),
+          title: s.title || 'Chat',
+          originalTimestamp: s.timestamp || s.id,
+          isPinned: Boolean(s.isPinned),
+          pinnedAt: s.pinnedAt || 0,
+          messageCount: s.messages.length,
+          previewText: String(lastWithText?.text || '').replace(/\s+/g, ' ').trim().slice(0, 290),
+          deletedAtMs,
+          expiresAtMs: deletedAtMs + CHAT_TRASH_RETENTION_MS,
+          messages: s.messages,
+        };
+      });
+    const merged = [...created, ...existing].sort((a, b) => b.deletedAtMs - a.deletedAtMs);
+    writeGuestChatTrash(merged);
+    setChatTrashItems(merged);
+    return created;
+  };
+
+  const refreshChatTrashList = async () => {
+    const targetUid = auth.currentUser?.uid || authUid;
+    if (targetUid && auth.currentUser?.uid === targetUid) {
+      setIsLoadingChatTrash(true);
+      try {
+        const items = await fetchUserChatTrashFromCloud(targetUid);
+        setChatTrashItems(items);
+      } catch (err) {
+        console.warn('Fetch chat trash warning:', err);
+      } finally {
+        setIsLoadingChatTrash(false);
+      }
+      return;
+    }
+    setChatTrashItems(readGuestChatTrash());
+  };
+
+  const openChatTrashModal = () => {
+    navigateModalStep('drawer', 'chatTrash');
+    void refreshChatTrashList();
+  };
+
+  const handleRestoreTrashedChat = async (trashItem: CloudChatTrashSession) => {
+    if (restoringTrashId) return;
+    setRestoringTrashId(trashItem.trashId);
+    try {
+      const targetUid = auth.currentUser?.uid || authUid;
+      let restored: ChatSession | null = null;
+
+      if (targetUid && auth.currentUser?.uid === targetUid) {
+        restored = (await restoreChatFromTrashInCloud(targetUid, trashItem.trashId)) as ChatSession | null;
+      } else {
+        const guestItems = readGuestChatTrash();
+        const found = guestItems.find((g) => g.trashId === trashItem.trashId);
+        if (found) {
+          restored = {
+            id: Number(found.originalChatId) || Date.now(),
+            title: found.title || 'Chat',
+            messages: (found.messages as Message[]) || [],
+            timestamp: found.originalTimestamp || Date.now(),
+            ...(found.isPinned ? { isPinned: true, pinnedAt: found.pinnedAt || 0 } : {}),
+          };
+          const remaining = guestItems.filter((g) => g.trashId !== trashItem.trashId);
+          writeGuestChatTrash(remaining);
+          setChatTrashItems(remaining);
+        }
+      }
+
+      if (!restored) {
+        showToastMessage('⚠️ Conversation not found in Trash.');
+        return;
+      }
+
+      setChatTrashItems((prev) => prev.filter((item) => item.trashId !== trashItem.trashId));
+      setSessions((prev) => {
+        const withoutDup = prev.filter((s) => s.id !== restored!.id);
+        const nonEmptyExisting = withoutDup.filter((s) => isNewsChannelSession(s) || s.messages.length > 0 || s.isPinned);
+        const next = [restored!, ...nonEmptyExisting].sort((a, b) => {
+          if (isNewsChannelSession(a)) return 1;
+          if (isNewsChannelSession(b)) return -1;
+          return (b.timestamp || b.id) - (a.timestamp || a.id);
+        });
+        saveChatHistory(next);
+        return next;
+      });
+      setCurrentSessionId(restored.id);
+      setMessages(restored.messages);
+      localStorage.setItem('kevin_current_session_id', String(restored.id));
+      modalReturnStackRef.current = [];
+      setShowChatTrashModal(false);
+      setDrawerOpen(false);
+      showToastMessage(`♻️ "${restored.title || 'Chat'}" restored to your chats.`);
+    } catch (err) {
+      console.error('Restore trashed chat error:', err);
+      showToastMessage("⚠️ Couldn't restore conversation. Please try again.");
+    } finally {
+      setRestoringTrashId(null);
+    }
+  };
+
+  const handleDeleteTrashForever = async (trashId: string) => {
+    if (deletingTrashId) return;
+    setDeletingTrashId(trashId);
+    try {
+      const targetUid = auth.currentUser?.uid || authUid;
+      if (targetUid && auth.currentUser?.uid === targetUid) {
+        await permanentlyDeleteTrashItemsFromCloud(targetUid, [trashId]);
+      } else {
+        const remaining = readGuestChatTrash().filter((item) => item.trashId !== trashId);
+        writeGuestChatTrash(remaining);
+      }
+      setChatTrashItems((prev) => prev.filter((item) => item.trashId !== trashId));
+      showToastMessage('🗑️ Conversation permanently deleted.');
+    } catch (err) {
+      console.error('Delete trash item forever error:', err);
+      showToastMessage("⚠️ Couldn't permanently delete conversation. Please try again.");
+    } finally {
+      setDeletingTrashId(null);
+    }
+  };
+
+  const handleEmptyTrashForever = async () => {
+    if (isEmptyingTrash) return;
+    setIsEmptyingTrash(true);
+    try {
+      const targetUid = auth.currentUser?.uid || authUid;
+      if (targetUid && auth.currentUser?.uid === targetUid) {
+        await emptyUserChatTrashInCloud(targetUid);
+      } else {
+        writeGuestChatTrash([]);
+      }
+      setChatTrashItems([]);
+      setShowEmptyTrashConfirm(false);
+      showToastMessage('🗑️ Trash emptied.');
+    } catch (err) {
+      console.error('Empty chat trash error:', err);
+      showToastMessage("⚠️ Couldn't empty Trash. Please try again.");
+    } finally {
+      setIsEmptyingTrash(false);
+    }
+  };
+
+  const deleteSession = async (id: number, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (isClearingChatsRef.current) return;
+
+    const currentList = latestSessionsRef.current;
+    const targetSession = currentList.find((s) => s.id === id);
+    const hasMessagesToTrash = Boolean(
+      targetSession && !isNewsChannelSession(targetSession) && targetSession.messages.length > 0
+    );
+
+    if (chatSyncTimerRef.current !== null) {
+      window.clearTimeout(chatSyncTimerRef.current);
+      chatSyncTimerRef.current = null;
+    }
+
+    const regularRemaining = currentList.filter((s) => s.id !== id && !isNewsChannelSession(s));
+    const newsChan = currentList.find(isNewsChannelSession);
+    let nextSessions: ChatSession[];
+    let nextActiveId = currentSessionId;
+    let nextActiveMessages: Message[] = messages;
+
+    if (regularRemaining.length === 0) {
+      const newId = Date.now();
+      const fresh: ChatSession = { id: newId, title: "New Chat", messages: [], timestamp: newId };
+      nextSessions = newsChan && id !== newsChan.id ? [fresh, newsChan] : [fresh];
+      nextActiveId = newId;
+      nextActiveMessages = [];
+    } else {
+      nextSessions = currentList.filter((s) => s.id !== id);
+      if (currentSessionId === id) {
+        nextActiveId = regularRemaining[0].id;
+        nextActiveMessages = regularRemaining[0].messages;
+      }
+    }
+
+    isClearingChatsRef.current = true;
+    try {
+      setSessions(nextSessions);
+      setCurrentSessionId(nextActiveId);
+      setMessages(nextActiveMessages);
+      saveChatHistory(nextSessions);
+      localStorage.setItem('kevin_current_session_id', String(nextActiveId));
+      setSessionToDelete(null);
+
+      const targetUid = auth.currentUser?.uid || authUid;
+      if (targetUid && auth.currentUser?.uid === targetUid) {
+        const archived = await deleteChatSessionFromCloud(targetUid, id, {
+          sessionSnapshot: targetSession,
+          moveToTrash: true,
+        });
+        if (archived.length > 0) {
+          setChatTrashItems((prev) => {
+            const ids = new Set(archived.map((a) => a.trashId));
+            return [...archived, ...prev.filter((p) => !ids.has(p.trashId))].sort(
+              (a, b) => b.deletedAtMs - a.deletedAtMs
+            );
+          });
+        }
+      } else if (targetSession && hasMessagesToTrash) {
+        archiveSessionsLocallyToGuestTrash([targetSession]);
+      }
+
+      showToastMessage(
+        hasMessagesToTrash
+          ? `Chat moved to Trash for ${CHAT_TRASH_RETENTION_DAYS} days.`
+          : "Chat deleted."
+      );
+    } catch (err) {
+      console.error('Delete chat error:', err);
+      showToastMessage("⚠️ Couldn't delete conversation. Please try again.");
+    } finally {
+      isClearingChatsRef.current = false;
+    }
+  };
+
+  const clearAllSessions = async () => {
+    if (isClearingChatsRef.current) return;
+    isClearingChatsRef.current = true;
+    setIsClearingChats(true);
+
+    if (chatSyncTimerRef.current !== null) {
+      window.clearTimeout(chatSyncTimerRef.current);
+      chatSyncTimerRef.current = null;
+    }
+
+    const sessionsSnapshot = latestSessionsRef.current.filter((s) => !isNewsChannelSession(s));
+    const hadNonEmptyLocal = sessionsSnapshot.some((s) => s.messages.length > 0);
+    const newsChan = latestSessionsRef.current.find(isNewsChannelSession);
+
+    try {
+      const targetUid = auth.currentUser?.uid || authUid;
+      let archivedCount = 0;
+
+      if (targetUid && auth.currentUser?.uid === targetUid) {
+        const archived = await clearAllUserChatsInCloud(targetUid, {
+          localSessions: sessionsSnapshot,
+          moveToTrash: true,
+        });
+        archivedCount = archived.length;
+        if (archived.length > 0) {
+          setChatTrashItems((prev) => {
+            const ids = new Set(archived.map((a) => a.trashId));
+            return [...archived, ...prev.filter((p) => !ids.has(p.trashId))].sort(
+              (a, b) => b.deletedAtMs - a.deletedAtMs
+            );
+          });
+        }
+      } else if (hadNonEmptyLocal) {
+        const archived = archiveSessionsLocallyToGuestTrash(sessionsSnapshot);
+        archivedCount = archived.length;
+      }
+
+      const timestamp = Date.now();
+      const freshSession: ChatSession = {
+        id: timestamp,
+        title: "New Chat",
+        messages: [],
+        timestamp,
+      };
+      const nextSessions = newsChan ? [freshSession, newsChan] : [freshSession];
+
+      setSessions(nextSessions);
+      setCurrentSessionId(timestamp);
+      setMessages([]);
+      saveChatHistory(nextSessions);
+      localStorage.setItem('kevin_current_session_id', String(timestamp));
+      setChatSearchQuery('');
+      setShowClearConfirm(false);
+      modalReturnStackRef.current = [];
+      setDrawerOpen(false);
+
+      showToastMessage(
+        archivedCount > 0 || hadNonEmptyLocal
+          ? `All chats moved to Trash for ${CHAT_TRASH_RETENTION_DAYS} days.`
+          : "All chat history cleared."
+      );
+    } catch (err) {
+      console.error('Clear all chats error:', err);
+      showToastMessage("⚠️ Couldn't clear conversations. Please try again.");
+    } finally {
+      isClearingChatsRef.current = false;
+      setIsClearingChats(false);
+    }
   };
 
   const getGroupedSessions = () => {
@@ -4073,6 +4537,300 @@ export default function App() {
     playWhatsAppSound('receive');
   };
 
+  const prepareContextAttachmentsForPrompt = async (
+    queryText: string,
+    baseAttachments: AttachmentItem | Blob | (AttachmentItem | Blob)[] | null | undefined,
+    currentSignedInUid: string | null | undefined
+  ): Promise<{
+    effectiveAttachments: AttachmentItem | Blob | (AttachmentItem | Blob)[] | null | undefined;
+    driveNeedsReconnect: boolean;
+  }> => {
+    let effectiveAttachments = baseAttachments;
+    let driveNeedsReconnect = false;
+
+    const trimmedQuery = (queryText || '').trim();
+    const lowerQuery = trimmedQuery.toLowerCase();
+    const rawInitialAtts = Array.isArray(baseAttachments)
+      ? baseAttachments
+      : baseAttachments
+        ? [baseAttachments]
+        : [];
+    const hasAttachments = rawInitialAtts.length > 0;
+
+    const isCasualOrShortGreeting =
+      !hasAttachments &&
+      (trimmedQuery.length <= 25 || /^(?:hi|hello|hey|yo|amakuru|muraho|salut|bonjour|hola|ciao|bite|yewe|uraho|good\s+(?:morning|afternoon|evening)|thanks|urakoze|ok|yes|yego|oya|bye)\b/i.test(lowerQuery)) &&
+      !/\b(?:library|drive|dosiye|amadosiye|folder|pdf|file|files|doc|docx|pptx|ppt|slides|powerpoint|sheet|sheets|notes|note|inyandiko|soma|isome|reba|kureba|ibiri|django|dbms|python|code|error|bug|search|shakisha)\b/i.test(lowerQuery);
+
+    if (isCasualOrShortGreeting) {
+      return { effectiveAttachments: baseAttachments, driveNeedsReconnect: false };
+    }
+
+    const driveUrlsInQuery = extractGoogleDriveUrlsFromText(queryText);
+    const userExplicitlyAsksForLibraryOrDrive =
+      driveUrlsInQuery.length > 0 ||
+      /\b(?:drive|google\s+drive|library|nabitse|byabitswe|muri\s+library|kuri\s+library|muri\s+drive|kuri\s+drive)\b/i.test(lowerQuery);
+
+    // If user attached a file or photo directly in chat without asking to search library/drive,
+    // return attachments immediately with ZERO delay and zero background scans!
+    if (hasAttachments && !userExplicitlyAsksForLibraryOrDrive) {
+      return { effectiveAttachments: baseAttachments, driveNeedsReconnect: false };
+    }
+
+    const appendContextAttachment = (att: AttachmentItem) => {
+      const currentArr = Array.isArray(effectiveAttachments)
+        ? effectiveAttachments
+        : effectiveAttachments
+          ? [effectiveAttachments]
+          : [];
+      effectiveAttachments = [...currentArr, att];
+    };
+
+    const hasSavedLibraryDocs = libraryItems.some((item) => item.kind !== 'folder');
+    const hasImageToAnalyze = rawInitialAtts.some(
+      (att) => !(att instanceof Blob) && att.mimeType?.startsWith('image/') && att.base64
+    );
+
+    if (hasSavedLibraryDocs && userExplicitlyAsksForLibraryOrDrive && (hasImageToAnalyze || queryText.trim().length > 4)) {
+      try {
+        const analysis = await Promise.race([
+          analyzeQueryAndAttachments({
+            text: queryText,
+            attachments: rawInitialAtts.filter((a): a is AttachmentItem => !(a instanceof Blob)),
+          }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), hasImageToAnalyze ? 1500 : 300)),
+        ]);
+        if (analysis && (analysis.isAcademicOrTechnical || analysis.hasImageQuestions)) {
+          const contextText = formatQuestionAnalysisContext(analysis);
+          if (contextText) {
+            appendContextAttachment({
+              mimeType: 'text/plain',
+              name: 'Question_Recognition_Analysis.txt',
+              size: `${analysis.questions.length || 1} items`,
+              textContent: contextText,
+            });
+          }
+
+          if (currentSignedInUid) {
+            try {
+              const libraryEvidence = await Promise.race([
+                retrieveLibraryEvidenceForAnalysis({
+                  uid: currentSignedInUid,
+                  analysis,
+                  rawText: queryText,
+                }),
+                new Promise<null>((resolve) => setTimeout(() => resolve(null), 1200)),
+              ]);
+              if (libraryEvidence && libraryEvidence.formattedContext) {
+                appendContextAttachment({
+                  mimeType: 'text/plain',
+                  name: libraryEvidence.hasSufficientEvidence
+                    ? 'Library_Grounded_Evidence.txt'
+                    : 'Library_Retrieval_Status.txt',
+                  size: `${libraryEvidence.retrievedChunks.length} chunks`,
+                  textContent: libraryEvidence.formattedContext,
+                });
+              }
+            } catch (libRetrievalErr) {
+              console.warn('Automatic library retrieval warning:', libRetrievalErr);
+            }
+          }
+        }
+      } catch (analysisErr) {
+        console.warn('Automatic question analysis warning:', analysisErr);
+      }
+    }
+
+    const recentChatLower = messages
+      .slice(-4)
+      .map((m) => String(m.text || ''))
+      .join(' ')
+      .toLowerCase();
+    const queryTokens = lowerQuery
+      .replace(/[^a-z0-9\s._-]/g, ' ')
+      .split(/\s+/)
+      .filter(
+        (t) =>
+          t.length >= 2 &&
+          ![
+            'neza', 'reba', 'soma', 'isome', 'ibiri', 'yitwa', 'gute', 'kuki', 'ryari', 'hehe',
+            'city', 'urambeshye', 'numvise', 'niwe', 'zirimo', 'nkubaze', 'ikibazo', 'wabasha',
+            'notes', 'files', 'kureba', 'muri', 'kuri', 'ya', 'za', 'bya', 'cya', 'rya', 'na',
+            'ari', 'niba', 'iyo', 'iyi', 'izo', 'hose', 'yose', 'ngo', 'ubu', 'ko', 'mu', 'ku',
+            'powerpoint', 'slides', 'pdf', 'doc', 'docs', 'link', 'links', 'drive', 'google',
+          ].includes(t)
+      );
+
+    const cachedDriveFilesList = getCachedGoogleDriveFiles();
+    const currentDriveFiles = cachedDriveFilesList.length > 0 ? cachedDriveFilesList : googleCloudLibrary.driveFiles;
+    const driveToken = getCachedGoogleDriveToken() || googleCloudLibrary.driveToken;
+    const isDriveConnectedOrCached = Boolean(
+      driveToken || googleCloudLibrary.isDriveConnected || currentDriveFiles.length > 0
+    );
+
+    if (driveUrlsInQuery.length > 0) {
+      try {
+        const linkRes = await fetchGoogleDriveLinksContext(driveToken, queryText);
+        for (const att of linkRes.attachments) {
+          appendContextAttachment(att);
+        }
+        if (linkRes.tokenExpired && linkRes.attachments.length === 0) {
+          driveNeedsReconnect = true;
+          appendContextAttachment({
+            mimeType: 'text/plain',
+            name: 'Google_Drive_Directory.txt',
+            size: `${driveUrlsInQuery.length} link(s)`,
+            textContent:
+              'User shared Google Drive link(s), but the Google Drive OAuth session is expired or disconnected.\n\n' +
+              '[SYSTEM STATUS - ACTION BUTTON SHOWN TO USER: Live Google Drive OAuth token is temporarily unavailable in this browser session, so the linked Google Drive file contents could not be downloaded yet. The UI automatically displays a clickable "Reconnect Drive & Answer" button directly below your reply. Invite the user concisely to click "Reconnect Drive & Answer" so you can immediately read the real file contents.]',
+          });
+        }
+      } catch (linkErr) {
+        console.warn('Google Drive pasted link resolution warning:', linkErr);
+      }
+    }
+
+    const hasExplicitFileOrLibraryVerb = /\b(?:soma|isome|reba|kureba|ibiri)\s+(?:muri|mu|kuri|iyo|iyi)?\s*(?:library|drive|dosiye|amadosiye|folder|pdf|file|files|doc|docx|sheet|slides|powerpoint|notes|note|inyandiko|byabitswe|nabitse)\b/i.test(lowerQuery);
+    const queryMatchesInitialDriveTest =
+      queryTokens.length > 0 &&
+      currentDriveFiles.some((f) => {
+        const fn = f.name.toLowerCase();
+        return queryTokens.some((tok) => fn.includes(tok));
+      });
+    const isFollowUpDriveContext =
+      /\b(?:drive|powerpoint|slides|django|dbms|number\s+systems|drill)\b/i.test(recentChatLower) &&
+      (/\b(?:yes|yego|oya|soma|isome|reba|iyo|iyi|iryo|bose|byose|number|systems|dbms|django|htmx|drill)\b/i.test(lowerQuery) || queryMatchesInitialDriveTest);
+
+    const hasExplicitDocumentIntent =
+      driveUrlsInQuery.length > 0 ||
+      lowerQuery.includes('drive') ||
+      lowerQuery.includes('library') ||
+      lowerQuery.includes('dosiye') ||
+      lowerQuery.includes('amadosiye') ||
+      lowerQuery.includes('nabitse') ||
+      lowerQuery.includes('byabitswe') ||
+      hasExplicitFileOrLibraryVerb ||
+      isFollowUpDriveContext;
+
+    const queryMatchesCachedDriveItem =
+      hasExplicitDocumentIntent &&
+      queryTokens.length > 0 &&
+      currentDriveFiles.some((f) => {
+        const fn = f.name.toLowerCase();
+        return queryTokens.some((tok) => tok.length >= 4 && fn.includes(tok));
+      });
+
+    const isDriveQuery = hasExplicitDocumentIntent || queryMatchesCachedDriveItem;
+
+    if (!hasExplicitDocumentIntent && !isDriveQuery) {
+      return { effectiveAttachments: baseAttachments, driveNeedsReconnect: false };
+    }
+
+    const libraryDocsOnly = libraryItems.filter((item) => item.kind !== 'folder');
+    const libraryFoldersOnly = Array.from(
+      new Set(libraryItems.map((i) => i.folderName).filter(Boolean))
+    );
+    const asksAboutLibrary =
+      hasExplicitDocumentIntent ||
+      (hasExplicitDocumentIntent &&
+        queryTokens.length > 0 &&
+        libraryDocsOnly.some((item) => {
+          const haystack = `${item.title} ${item.fileName} ${item.folderName}`.toLowerCase();
+          return queryTokens.some((tok) => tok.length >= 4 && haystack.includes(tok));
+        }));
+
+    if (libraryItems.length > 0 && (asksAboutLibrary || isDriveQuery)) {
+      const libraryDirText = [
+        `Izi AI Saved Library (${libraryDocsOnly.length} saved files, ${libraryFoldersOnly.length} folders):`,
+        libraryFoldersOnly.length > 0 ? `Folders: ${libraryFoldersOnly.join(', ')}` : 'Folders: none',
+        libraryDocsOnly.length > 0
+          ? `Saved Items:\n${libraryDocsOnly.slice(0, 40).map((item, idx) => `${idx + 1}. "${item.title}" [Folder: ${item.folderName}, Type: ${item.kind}, Source: ${item.source}]`).join('\n')}`
+          : 'Saved Items: none',
+      ].join('\n');
+
+      const scoredLibraryItems = libraryDocsOnly
+        .map((item) => {
+          const hay = `${item.title} ${item.fileName} ${item.folderName} ${item.subject || ''} ${item.summary || item.previewText || item.textContent?.slice(0, 600) || ''}`.toLowerCase();
+          let score = queryTokens.reduce((acc, tok) => (hay.includes(tok) ? acc + 5 : acc), 0);
+          if (isDriveQuery && item.source === 'google_drive') {
+            score += 2;
+          }
+          return { item, score };
+        })
+        .filter((entry) => Boolean(entry.item.hasFullText || entry.item.textContent || entry.item.summary || entry.item.previewText))
+        .sort((a, b) => b.score - a.score);
+
+      const topMatchedEntries =
+        scoredLibraryItems[0]?.score > 0
+          ? scoredLibraryItems.filter((e) => e.score > 0).slice(0, 3)
+          : scoredLibraryItems.slice(0, 2);
+
+      const loadedMatchedBlocks: string[] = [];
+      for (const { item } of topMatchedEntries) {
+        let resolvedText = item.textContent;
+        if (!resolvedText && item.hasFullText && currentSignedInUid) {
+          const fullDoc = await fetchLibraryItemFullContent(currentSignedInUid, item.itemId).catch(() => null);
+          resolvedText = fullDoc?.textContent;
+        }
+        const bodyText = resolvedText || item.summary || item.previewText || '';
+        if (bodyText) {
+          loadedMatchedBlocks.push(
+            `--- Library File: ${item.title} (${item.folderName}) ---\n${bodyText.slice(0, 10_000)}`
+          );
+        }
+      }
+      const matchedLibContents = loadedMatchedBlocks.join('\n\n');
+
+      appendContextAttachment({
+        mimeType: 'text/plain',
+        name: 'Saved_Library_Context.txt',
+        size: `${libraryDocsOnly.length} items`,
+        textContent: matchedLibContents
+          ? `${libraryDirText}\n\nMatching Saved Library Contents:\n${matchedLibContents}`
+          : libraryDirText,
+      });
+    }
+
+    if (isDriveConnectedOrCached && isDriveQuery) {
+      try {
+        const driveRes = await searchAllGoogleDriveForAi(
+          driveToken,
+          queryText,
+          currentDriveFiles
+        );
+        const hasLiveTokenNow = Boolean(driveToken || driveRes.refreshedToken);
+        driveNeedsReconnect = Boolean(
+          driveRes.tokenExpired ||
+            (!hasLiveTokenNow && isDriveConnectedOrCached && driveRes.extractedDocs.length === 0)
+        );
+        const reconnectPromptNote = driveNeedsReconnect
+          ? '\n\n[SYSTEM STATUS - ACTION BUTTON SHOWN TO USER: Live Google Drive OAuth token is temporarily unavailable in this browser session, so unread remote file contents could not be downloaded yet. The UI automatically displays a clickable "Reconnect Drive & Answer" button directly below your reply. Keep your reply concise, friendly, and helpful in the user\'s language: DO NOT lecture, scold, or blame the user about checking connections. Briefly mention any matching filenames from the index above if helpful, and invite the user to click the "Reconnect Drive & Answer" button right below so you can immediately read the file contents and answer their question.]'
+          : '';
+
+        if (driveRes.directorySummary || reconnectPromptNote) {
+          appendContextAttachment({
+            mimeType: 'text/plain',
+            name: 'Google_Drive_Directory.txt',
+            size: `${driveRes.allFiles.length} items`,
+            textContent: (driveRes.directorySummary || 'Google Drive connected.') + reconnectPromptNote,
+          });
+        }
+        for (const docItem of driveRes.extractedDocs) {
+          appendContextAttachment({
+            mimeType: 'text/plain',
+            name: docItem.file.name,
+            size: docItem.file.sizeLabel,
+            textContent: docItem.textContent,
+          });
+        }
+      } catch (driveErr) {
+        console.warn('Google Drive context auto-fetch warning:', driveErr);
+      }
+    }
+
+    return { effectiveAttachments, driveNeedsReconnect };
+  };
+
   const handleSendMessage = async (
     overrideInput?: string,
     overrideAttachment?: AttachmentItem | Blob,
@@ -4080,11 +4838,11 @@ export default function App() {
     audioMimeType?: string,
     audioUrl?: string
   ) => {
-    const textToSend = overrideInput !== undefined ? overrideInput : input;
+    const textToSend = overrideInput !== undefined ? overrideInput : (composerRef.current?.getText() || '');
     if (textToSend.trim() === '' && attachedImages.length === 0 && !attachedImage && !overrideAttachment) return;
     
     setIsGenerating(true);
-    setInput('');
+    composerRef.current?.clear();
     const selectedAttachments = overrideAttachment
       ? [overrideAttachment]
       : [...attachedImages, ...(attachedImage ? [attachedImage] : [])];
@@ -4099,15 +4857,26 @@ export default function App() {
     setAttachedImages([]);
     setAttachedImage(null);
 
+    const userImages: string[] = [];
+    for (const att of selectedAttachments) {
+      if (att && !(att instanceof Blob)) {
+        const mime = (att.mimeType || '').toLowerCase();
+        if (mime.startsWith('image/') && att.base64) {
+          userImages.push(att.base64);
+        }
+      }
+    }
+
     const userMessageId = Date.now().toString();
     const userMessage: Message = {
       id: userMessageId,
       text: textToSend,
       sender: 'user',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      image: currentAttachmentMimeType?.startsWith('image/') && !(currentAttachment instanceof Blob)
+      image: userImages[0] || (currentAttachmentMimeType?.startsWith('image/') && !(currentAttachment instanceof Blob)
         ? currentAttachment.base64
-        : undefined,
+        : undefined),
+      images: userImages.length > 0 ? userImages : undefined,
       audioUrl: audioUrl || (currentAttachmentMimeType?.startsWith('audio/') && currentAttachment instanceof Blob
         ? URL.createObjectURL(currentAttachment)
         : undefined),
@@ -4252,6 +5021,29 @@ export default function App() {
     }
 
     try {
+      const msgLowerText = textToSend.toLowerCase();
+      const hasAttsForSend = attachmentsForSend.length > 0;
+      const isDriveOrLibraryExplicit =
+        /\b(?:library|drive|google\s*drive|nabitse|byabitswe|muri\s*library|muri\s*drive)\b/i.test(msgLowerText);
+
+      setAiThinkingSteps(
+        hasAttsForSend
+          ? [
+              "Gusoma no gusesengura ifoto cyangwa dosiye yoherejwe...",
+              "Gutegura igisubizo byihuse...",
+            ]
+          : isDriveOrLibraryExplicit
+            ? [
+                "Gushakisha muri dosiye...",
+                "Gutegura igisubizo...",
+              ]
+            : [
+                "Gusesengura icyo usabye...",
+                "Gutegura igisubizo cyiza kandi cyihuse...",
+              ]
+      );
+      setActiveThinkingStepIdx(0);
+
       setIsTyping(true);
       // Immediately mark user messages as read when AI starts processing
       setMessages(prev => prev.map(msg => msg.sender === 'user' ? { ...msg, status: 'read' as MessageStatus } : msg));
@@ -4260,207 +5052,30 @@ export default function App() {
       const aiMessageId = (Date.now() + 1).toString();
 
       const currentSignedInUid = auth.currentUser?.uid || authUid;
-      if (currentSignedInUid && apiKeysHydratedUidRef.current !== currentSignedInUid && apiKeysHydrationPromiseRef.current) {
+      if (
+        currentSignedInUid &&
+        apiKeysHydratedUidRef.current !== currentSignedInUid &&
+        apiKeysHydrationPromiseRef.current &&
+        !hasAnyApiKeys(getGeminiKeysPool())
+      ) {
         try {
-          await apiKeysHydrationPromiseRef.current;
+          await Promise.race([
+            apiKeysHydrationPromiseRef.current,
+            new Promise<void>((resolve) => setTimeout(resolve, 450)),
+          ]);
         } catch {
           // Proceed cleanly if hydration fails transiently
         }
       }
 
       // Provide Saved Library & Full Google Drive context to Gemini whenever relevant
-      let effectiveAttachments = attachmentsForSend;
-      const appendContextAttachment = (att: AttachmentItem) => {
-        const currentArr = Array.isArray(effectiveAttachments)
-          ? effectiveAttachments
-          : effectiveAttachments ? [effectiveAttachments] : [];
-        effectiveAttachments = [...currentArr, att];
-      };
-
-      // 0. Automatic Image & Question Recognition (Phase 4)
-      const hasImageToAnalyze = (Array.isArray(effectiveAttachments) ? effectiveAttachments : effectiveAttachments ? [effectiveAttachments] : []).some(
-        (att) => !(att instanceof Blob) && att.mimeType?.startsWith('image/') && att.base64
+      const { effectiveAttachments, driveNeedsReconnect } = await prepareContextAttachmentsForPrompt(
+        textToSend,
+        attachmentsForSend,
+        currentSignedInUid
       );
-      if (hasImageToAnalyze || textToSend.trim().length > 4) {
-        try {
-          const rawAtts = Array.isArray(effectiveAttachments)
-            ? effectiveAttachments
-            : effectiveAttachments
-              ? [effectiveAttachments]
-              : [];
-          const analysis = await analyzeQueryAndAttachments({
-            text: textToSend,
-            attachments: rawAtts.filter((a): a is AttachmentItem => !(a instanceof Blob)),
-          });
-          if (analysis.isAcademicOrTechnical || analysis.hasImageQuestions) {
-            const contextText = formatQuestionAnalysisContext(analysis);
-            if (contextText) {
-              appendContextAttachment({
-                mimeType: 'text/plain',
-                name: 'Question_Recognition_Analysis.txt',
-                size: `${analysis.questions.length || 1} items`,
-                textContent: contextText,
-              });
-            }
+      let receivedModelAction = false;
 
-            // Phase 5: Automatic and invisible hybrid retrieval from user's indexed personal Library
-            if (currentSignedInUid) {
-              try {
-                const libraryEvidence = await retrieveLibraryEvidenceForAnalysis({
-                  uid: currentSignedInUid,
-                  analysis,
-                  rawText: textToSend,
-                });
-                if (libraryEvidence && libraryEvidence.formattedContext) {
-                  appendContextAttachment({
-                    mimeType: 'text/plain',
-                    name: libraryEvidence.hasSufficientEvidence
-                      ? 'Library_Grounded_Evidence.txt'
-                      : 'Library_Retrieval_Status.txt',
-                    size: `${libraryEvidence.retrievedChunks.length} chunks`,
-                    textContent: libraryEvidence.formattedContext,
-                  });
-                }
-              } catch (libRetrievalErr) {
-                console.warn('Automatic library retrieval warning:', libRetrievalErr);
-              }
-            }
-          }
-        } catch (analysisErr) {
-          console.warn('Automatic question analysis warning:', analysisErr);
-        }
-      }
-
-      const lowerQuery = textToSend.toLowerCase();
-      const queryTokens = lowerQuery
-        .replace(/[^a-z0-9\s._-]/g, ' ')
-        .split(/\s+/)
-        .filter((t) => t.length >= 3);
-
-      // 1. Saved Library context (always available when user asks about Library/files/saved docs or matches item titles)
-      const libraryDocsOnly = libraryItems.filter((item) => item.kind !== 'folder');
-      const libraryFoldersOnly = Array.from(
-        new Set(libraryItems.map((i) => i.folderName).filter(Boolean))
-      );
-      const asksAboutLibrary =
-        lowerQuery.includes('library') ||
-        lowerQuery.includes('nabitse') ||
-        lowerQuery.includes('byabitswe') ||
-        lowerQuery.includes('dosiye') ||
-        lowerQuery.includes('folder') ||
-        lowerQuery.includes('pdf') ||
-        lowerQuery.includes('doc') ||
-        lowerQuery.includes('file') ||
-        lowerQuery.includes('soma') ||
-        lowerQuery.includes('isome') ||
-        lowerQuery.includes('reba') ||
-        lowerQuery.includes('ibiri') ||
-        libraryDocsOnly.some((item) => {
-          const haystack = `${item.title} ${item.fileName} ${item.folderName}`.toLowerCase();
-          return queryTokens.some((tok) => haystack.includes(tok));
-        });
-
-      if (libraryItems.length > 0 && asksAboutLibrary) {
-        const libraryDirText = [
-          `Izi AI Saved Library (${libraryDocsOnly.length} saved files, ${libraryFoldersOnly.length} folders):`,
-          libraryFoldersOnly.length > 0 ? `Folders: ${libraryFoldersOnly.join(', ')}` : 'Folders: none',
-          libraryDocsOnly.length > 0
-            ? `Saved Items:\n${libraryDocsOnly.slice(0, 40).map((item, idx) => `${idx + 1}. "${item.title}" [Folder: ${item.folderName}, Type: ${item.kind}, Source: ${item.source}]`).join('\n')}`
-            : 'Saved Items: none',
-        ].join('\n');
-
-        const scoredLibraryItems = libraryDocsOnly
-          .map((item) => {
-            const hay = `${item.title} ${item.fileName} ${item.folderName} ${item.subject || ''} ${item.summary || item.previewText || item.textContent?.slice(0, 600) || ''}`.toLowerCase();
-            const score = queryTokens.reduce((acc, tok) => (hay.includes(tok) ? acc + 5 : acc), 0);
-            return { item, score };
-          })
-          .filter((entry) => Boolean(entry.item.hasFullText || entry.item.textContent || entry.item.summary || entry.item.previewText))
-          .sort((a, b) => b.score - a.score);
-
-        const topMatchedEntries = (scoredLibraryItems[0]?.score > 0
-          ? scoredLibraryItems.filter((e) => e.score > 0).slice(0, 3)
-          : scoredLibraryItems.slice(0, 2)
-        );
-
-        const loadedMatchedBlocks: string[] = [];
-        for (const { item } of topMatchedEntries) {
-          let resolvedText = item.textContent;
-          if (!resolvedText && item.hasFullText && currentSignedInUid) {
-            const fullDoc = await fetchLibraryItemFullContent(currentSignedInUid, item.itemId).catch(() => null);
-            resolvedText = fullDoc?.textContent;
-          }
-          const bodyText = resolvedText || item.summary || item.previewText || '';
-          if (bodyText) {
-            loadedMatchedBlocks.push(
-              `--- Library File: ${item.title} (${item.folderName}) ---\n${bodyText.slice(0, 10_000)}`
-            );
-          }
-        }
-        const matchedLibContents = loadedMatchedBlocks.join('\n\n');
-
-        appendContextAttachment({
-          mimeType: 'text/plain',
-          name: 'Saved_Library_Context.txt',
-          size: `${libraryDocsOnly.length} items`,
-          textContent: matchedLibContents
-            ? `${libraryDirText}\n\nMatching Saved Library Contents:\n${matchedLibContents}`
-            : libraryDirText,
-        });
-      }
-
-      // 2. Full Google Drive context (scans across entire Drive + reads matching PDFs, Docs, Sheets)
-      const driveToken = googleCloudLibrary.driveToken || getCachedGoogleDriveToken();
-      const isDriveConnectedOrCached = Boolean(
-        driveToken || googleCloudLibrary.isDriveConnected || googleCloudLibrary.driveFiles.length > 0
-      );
-      const isDriveQuery =
-        lowerQuery.includes('drive') ||
-        lowerQuery.includes('dosiye') ||
-        lowerQuery.includes('amadosiye') ||
-        lowerQuery.includes('folder') ||
-        lowerQuery.includes('file') ||
-        lowerQuery.includes('pdf') ||
-        lowerQuery.includes('doc') ||
-        lowerQuery.includes('sheet') ||
-        lowerQuery.includes('isome') ||
-        lowerQuery.includes('reba') ||
-        lowerQuery.includes('soma') ||
-        lowerQuery.includes('ibiri');
-
-      if (isDriveConnectedOrCached && isDriveQuery) {
-        try {
-          const driveRes = await searchAllGoogleDriveForAi(
-            driveToken,
-            textToSend,
-            googleCloudLibrary.driveFiles
-          );
-          if (driveRes.directorySummary) {
-            appendContextAttachment({
-              mimeType: 'text/plain',
-              name: 'Google_Drive_Directory.txt',
-              size: `${driveRes.allFiles.length} items`,
-              textContent:
-                driveRes.directorySummary +
-                (driveRes.tokenExpired || (!driveToken && googleCloudLibrary.isDriveConnected)
-                  ? '\n\n[Note: Google Drive live OAuth session needs refresh via Library -> Google Drive -> Reconnect Drive to read unread remote file contents.]'
-                  : ''),
-            });
-          }
-          for (const docItem of driveRes.extractedDocs) {
-            appendContextAttachment({
-              mimeType: docItem.file.mimeType.includes('pdf') ? 'application/pdf' : 'text/plain',
-              name: docItem.file.name,
-              size: docItem.file.sizeLabel,
-              textContent: docItem.textContent,
-              base64: docItem.file.webViewLink,
-            });
-          }
-        } catch (driveErr) {
-          console.warn('Google Drive context auto-fetch warning:', driveErr);
-        }
-      }
-      
       await sendMessageToGemini(messages, textToSend, (chunk) => {
         setIsTyping(false);
         aiReplyText += chunk;
@@ -4495,6 +5110,7 @@ export default function App() {
           return newMessages;
         });
       }, effectiveAttachments || undefined, selectedModel, (action) => {
+        receivedModelAction = true;
         setMessages(prevMessages => {
           const existingAiMessage = prevMessages.find(m => m.id === aiMessageId);
           const updatedMessages = existingAiMessage
@@ -4523,6 +5139,28 @@ export default function App() {
           return updatedMessages;
         });
       });
+
+      if (driveNeedsReconnect && !receivedModelAction) {
+        const reconnectAction: DeviceAction = {
+          name: 'reconnect_drive',
+          label: 'Google Drive Session Needs Refresh',
+          status: 'needs_permission',
+          args: {
+            originalQuery: textToSend,
+            accountEmail: googleCloudLibrary.driveAccountEmail || '',
+          },
+        };
+        setMessages((prevMessages) => {
+          const updatedMessages = prevMessages.map((m) =>
+            m.id === aiMessageId ? { ...m, action: reconnectAction } : m
+          );
+          setSessions((prev) =>
+            prev.map((s) => (s.id === currentSessionId ? { ...s, messages: updatedMessages } : s))
+          );
+          return updatedMessages;
+        });
+      }
+
       playWhatsAppSound('receive');
       // Automatically generate and attach professional document if requested or export-oriented
       const lowerText = textToSend.toLowerCase();
@@ -4541,7 +5179,7 @@ export default function App() {
       );
       
         let finalSpeakableText = aiReplyText;
-      if (isDocReq && aiReplyText.trim().length > 10) {
+      if (!driveNeedsReconnect && isDocReq && aiReplyText.trim().length > 10) {
         let format: 'pdf' | 'docx' | 'txt' = 'pdf';
         if (lowerText.includes('word') || lowerText.includes('docx') || lowerText.includes('doc')) format = 'docx';
         else if (lowerText.includes('txt')) format = 'txt';
@@ -4642,6 +5280,9 @@ export default function App() {
       setIsGenerating(false);
     }
   };
+  composerSendRef.current = (text: string) => {
+    void handleSendMessage(text);
+  };
 
   const handleSpeakMessage = (messageId: string, text: string, voiceType: KevinTtsVoiceType) => {
     setVoiceMenuMsgId(null);
@@ -4710,6 +5351,14 @@ export default function App() {
     try {
       let aiReplyText = '';
       const newAiMessageId = (Date.now() + 1).toString();
+      const currentSignedInUid = auth.currentUser?.uid || authUid;
+      const { effectiveAttachments: retryContextAttachments, driveNeedsReconnect } =
+        await prepareContextAttachmentsForPrompt(
+          promptForRetry,
+          retryAttachments.length > 0 ? retryAttachments : undefined,
+          currentSignedInUid
+        );
+      let receivedModelAction = false;
 
       await sendMessageToGemini(
         historyForRetry,
@@ -4738,9 +5387,10 @@ export default function App() {
             return newMessages;
           });
         },
-        retryAttachments.length > 0 ? retryAttachments : undefined,
+        retryContextAttachments || undefined,
         selectedModel,
         (action) => {
+          receivedModelAction = true;
           setMessages((prevMessages) => {
             const existingAiMessage = prevMessages.find((m) => m.id === newAiMessageId);
             const updatedMessages = existingAiMessage
@@ -4764,10 +5414,10 @@ export default function App() {
         },
         undefined,
         undefined,
-        (sources) => {
+        (sources, searchQueries) => {
           setMessages((prevMessages) => {
             const updatedMessages = prevMessages.map((m) =>
-              m.id === newAiMessageId ? { ...m, sources } : m
+              m.id === newAiMessageId ? { ...m, sources, searchQueries } : m
             );
             setSessions((prev) =>
               prev.map((s) => (s.id === currentSessionId ? { ...s, messages: updatedMessages } : s))
@@ -4776,6 +5426,28 @@ export default function App() {
           });
         }
       );
+
+      if (driveNeedsReconnect && !receivedModelAction) {
+        const reconnectAction: DeviceAction = {
+          name: 'reconnect_drive',
+          label: 'Google Drive Session Needs Refresh',
+          status: 'needs_permission',
+          args: {
+            originalQuery: promptForRetry,
+            accountEmail: googleCloudLibrary.driveAccountEmail || '',
+          },
+        };
+        setMessages((prevMessages) => {
+          const updatedMessages = prevMessages.map((m) =>
+            m.id === newAiMessageId ? { ...m, action: reconnectAction } : m
+          );
+          setSessions((prev) =>
+            prev.map((s) => (s.id === currentSessionId ? { ...s, messages: updatedMessages } : s))
+          );
+          return updatedMessages;
+        });
+      }
+
       playWhatsAppSound('receive');
     } catch (error: any) {
       console.error('Retry error:', error);
@@ -4914,30 +5586,6 @@ export default function App() {
           <div className="pointer-events-auto flex items-center gap-2 relative">
             <button
               type="button"
-              onClick={() => handleToggleAdvancedAiSetting('webSearchEnabled')}
-              aria-label="Toggle Google Search Grounding"
-              title={advancedAiSettings.webSearchEnabled ? 'Google Search Grounding (ON)' : 'Google Search Grounding (OFF)'}
-              className={`px-2.5 py-1.5 rounded-full border shadow-sm backdrop-blur-xs flex items-center gap-1.5 text-xs font-bold transition-all cursor-pointer ${
-                advancedAiSettings.webSearchEnabled
-                  ? 'bg-emerald-500/20 dark:bg-emerald-500/25 border-emerald-500 text-[#075E54] dark:text-[#00FF88]'
-                  : 'bg-white/85 dark:bg-[#202c33]/90 border-gray-300 dark:border-gray-700 text-gray-500 dark:text-gray-400'
-              }`}
-            >
-              <Globe size={15} className={advancedAiSettings.webSearchEnabled ? 'text-[#00a884] animate-pulse' : ''} />
-              <span>{advancedAiSettings.webSearchEnabled ? 'Search ON' : 'Search'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateModalStep(null, 'liveVoice')}
-              aria-label="Start Live Voice Conversation"
-              title="Vugana na Izi AI mu ijwi ako kanya (Live Voice)"
-              className="px-2.5 py-1.5 rounded-full bg-white/85 dark:bg-[#202c33]/90 hover:bg-emerald-50 dark:hover:bg-[#2a3942] border border-emerald-500/35 text-[#075E54] dark:text-[#00FF88] shadow-sm backdrop-blur-xs flex items-center gap-1.5 text-xs font-bold transition-all cursor-pointer"
-            >
-              <AudioLines size={15} />
-              <span>Live</span>
-            </button>
-            <button
-              type="button"
               onClick={() => setMenuOpen(!menuOpen)}
               aria-label="More options"
               className="p-1.5 rounded-full text-gray-800 dark:text-white hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer"
@@ -4953,6 +5601,22 @@ export default function App() {
                     <div className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200" onClick={() => { startNewChat(); setMenuOpen(false); }}>
                       <Plus size={16} className="text-[#00FF88]" />
                       <span>New Chat</span>
+                    </div>
+                    <div
+                      className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center justify-between gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200"
+                      onClick={() => { handleToggleAdvancedAiSetting('webSearchEnabled'); }}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <Globe size={16} className={advancedAiSettings.webSearchEnabled ? 'text-[#00a884]' : 'text-gray-400'} />
+                        <span>Web Search (Google)</span>
+                      </div>
+                      <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                        advancedAiSettings.webSearchEnabled
+                          ? 'bg-emerald-500/15 text-[#075E54] dark:text-[#00FF88]'
+                          : 'bg-gray-200 dark:bg-[#2a3942] text-gray-500 dark:text-gray-400'
+                      }`}>
+                        {advancedAiSettings.webSearchEnabled ? 'ON' : 'OFF'}
+                      </span>
                     </div>
                     <div className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center justify-between gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200" onClick={() => { setMenuOpen(false); navigateModalStep(null, 'liveVoice'); }}>
                       <div className="flex items-center gap-2.5">
@@ -4979,18 +5643,6 @@ export default function App() {
                       </div>
                       <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#25D366]/15 text-[#075E54] dark:text-[#00FF88]">
                         AGENT
-                      </span>
-                    </div>
-                    <div
-                      className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center justify-between gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200"
-                      onClick={() => { setMenuOpen(false); navigateModalStep(null, 'decision'); }}
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <ListChecks size={16} className="text-[#00a884]" />
-                        <span>Sort, Score & Decide</span>
-                      </div>
-                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-[#075E54] dark:text-[#00FF88]">
-                        DECISION 1
                       </span>
                     </div>
                     <div
@@ -5597,6 +6249,23 @@ export default function App() {
               {/* Bottom Quick Tools & Profile */}
               <div className="pt-3 mt-auto border-t border-gray-200 dark:border-[#282828] space-y-1.5">
                 <div 
+                  onClick={openChatTrashModal}
+                  className="flex items-center justify-between p-2 rounded-xl text-xs font-medium text-gray-700 dark:text-[#8696a0] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#222222] cursor-pointer transition-colors"
+                >
+                  <div className="flex items-center gap-2">
+                    <RotateCcw size={15} className="text-amber-500" />
+                    <span>Trash (15 days)</span>
+                  </div>
+                  <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${
+                    chatTrashItems.length > 0
+                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                      : 'text-gray-400 dark:text-gray-500'
+                  }`}>
+                    {chatTrashItems.length}
+                  </span>
+                </div>
+
+                <div 
                   onClick={() => setShowClearConfirm(true)}
                   className="flex items-center justify-between p-2 rounded-xl text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer transition-colors"
                 >
@@ -5868,7 +6537,7 @@ export default function App() {
       {/* Single Chat Delete Confirmation Modal */}
       <AnimatePresence>
         {sessionToDelete !== null && (
-          <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs">
+          <div className="fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs">
             <motion.div 
               initial={{ scale: 0.9, opacity: 0 }} 
               animate={{ scale: 1, opacity: 1 }} 
@@ -5876,12 +6545,14 @@ export default function App() {
               className="bg-white dark:bg-[#1e2428] rounded-2xl p-5 max-w-sm w-full shadow-2xl border border-gray-200 dark:border-[#2f3b43]"
             >
               <div className="flex items-center gap-3 mb-3">
-                <div className="w-10 h-10 rounded-full bg-red-100 dark:bg-red-950/50 flex items-center justify-center text-red-600 dark:text-red-400">
+                <div className="w-10 h-10 rounded-full bg-red-100 dark:bg-red-950/50 flex items-center justify-center text-red-600 dark:text-red-400 shrink-0">
                   <Trash2 size={20} />
                 </div>
                 <div>
                   <h3 className="font-bold text-sm text-gray-900 dark:text-white">Delete conversation?</h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">This will permanently remove this chat.</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    This chat will be moved to Trash and kept for {CHAT_TRASH_RETENTION_DAYS} days before being permanently deleted.
+                  </p>
                 </div>
               </div>
               <div className="flex items-center justify-end gap-2 mt-5">
@@ -5892,10 +6563,10 @@ export default function App() {
                   Cancel
                 </button>
                 <button 
-                  onClick={() => deleteSession(sessionToDelete)}
+                  onClick={() => void deleteSession(sessionToDelete)}
                   className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-700 text-white shadow-sm transition-colors cursor-pointer"
                 >
-                  Delete
+                  Move to Trash
                 </button>
               </div>
             </motion.div>
@@ -5906,7 +6577,7 @@ export default function App() {
       {/* Clear All Chats Confirmation Modal */}
       <AnimatePresence>
         {showClearConfirm && (
-          <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs">
+          <div className="fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs">
             <motion.div 
               initial={{ scale: 0.9, opacity: 0 }} 
               animate={{ scale: 1, opacity: 1 }} 
@@ -5914,26 +6585,225 @@ export default function App() {
               className="bg-white dark:bg-[#1e2428] rounded-2xl p-5 max-w-sm w-full shadow-2xl border border-gray-200 dark:border-[#2f3b43]"
             >
               <div className="flex items-center gap-3 mb-3">
-                <div className="w-10 h-10 rounded-full bg-red-100 dark:bg-red-950/50 flex items-center justify-center text-red-600 dark:text-red-400">
+                <div className="w-10 h-10 rounded-full bg-red-100 dark:bg-red-950/50 flex items-center justify-center text-red-600 dark:text-red-400 shrink-0">
                   <AlertTriangle size={20} />
                 </div>
                 <div>
                   <h3 className="font-bold text-sm text-gray-900 dark:text-white">Clear all conversations?</h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">All saved conversations and history will be cleared.</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    All your conversations will be removed from chat history and moved to Trash for {CHAT_TRASH_RETENTION_DAYS} days before being permanently deleted.
+                  </p>
                 </div>
               </div>
               <div className="flex items-center justify-end gap-2 mt-5">
                 <button 
+                  type="button"
+                  disabled={isClearingChats}
                   onClick={() => setShowClearConfirm(false)}
-                  className="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50 transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button 
-                  onClick={clearAllSessions}
-                  className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-700 text-white shadow-sm transition-colors cursor-pointer"
+                  type="button"
+                  disabled={isClearingChats}
+                  onClick={() => void clearAllSessions()}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer"
                 >
-                  Clear All
+                  {isClearingChats && <Loader2 size={13} className="animate-spin" />}
+                  <span>{isClearingChats ? 'Clearing...' : 'Clear All'}</span>
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* 15-Day Chat Trash Modal */}
+      <AnimatePresence>
+        {showChatTrashModal && (
+          <div
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => closeModalStep('chatTrash')}
+          >
+            <motion.div
+              initial={{ scale: 0.92, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.92, opacity: 0 }}
+              className="bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#313d45] shadow-2xl rounded-2xl p-5 sm:p-6 w-full max-w-lg max-h-[88vh] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2 pb-3 mb-3 border-b border-gray-200 dark:border-[#2f3b43] shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => closeModalStep('chatTrash')}
+                    aria-label="Back"
+                    className="p-1.5 text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                  >
+                    <ChevronRight size={18} className="rotate-180" />
+                  </button>
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                    <RotateCcw size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-bold text-base text-gray-900 dark:text-white truncate">
+                      Trash ({CHAT_TRASH_RETENTION_DAYS} days)
+                    </h3>
+                    <p className="text-[11px] text-gray-500 dark:text-[#8696a0] truncate">
+                      Deleted chats stay here for {CHAT_TRASH_RETENTION_DAYS} days before being permanently removed.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {chatTrashItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowEmptyTrashConfirm(true)}
+                      className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/35 hover:bg-red-100 dark:hover:bg-red-950/60 transition-colors cursor-pointer"
+                    >
+                      Empty Trash
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => closeModalStep('chatTrash')}
+                    aria-label="Close trash"
+                    className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+                {isLoadingChatTrash ? (
+                  <div className="py-12 flex flex-col items-center justify-center text-gray-400 dark:text-[#8696a0] gap-2">
+                    <Loader2 size={24} className="animate-spin text-[#00a884]" />
+                    <span className="text-xs">Loading Trash...</span>
+                  </div>
+                ) : chatTrashItems.length === 0 ? (
+                  <div className="py-12 text-center px-4">
+                    <RotateCcw size={34} className="mx-auto text-gray-300 dark:text-gray-600 mb-2.5" />
+                    <p className="text-sm font-semibold text-gray-600 dark:text-gray-300">
+                      Trash is empty
+                    </p>
+                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
+                      Deleted conversations stay here for {CHAT_TRASH_RETENTION_DAYS} days so you can restore them anytime.
+                    </p>
+                  </div>
+                ) : (
+                  chatTrashItems.map((item) => {
+                    const msLeft = Math.max(0, item.expiresAtMs - Date.now());
+                    const daysLeft = Math.max(1, Math.ceil(msLeft / (24 * 60 * 60 * 1000)));
+                    const isExpiringSoon = daysLeft <= 2;
+                    const isRestoringThis = restoringTrashId === item.trashId;
+                    const isDeletingThis = deletingTrashId === item.trashId;
+
+                    return (
+                      <div
+                        key={item.trashId}
+                        className="p-3 rounded-xl bg-gray-50 dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] flex flex-col gap-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <MessageSquare size={14} className="text-[#00a884] shrink-0" />
+                              <h4 className="text-xs font-bold text-gray-900 dark:text-white truncate">
+                                {item.title || 'Chat'}
+                              </h4>
+                            </div>
+                            {item.previewText && (
+                              <p className="text-[11px] text-gray-500 dark:text-[#8696a0] line-clamp-2 mt-1">
+                                {item.previewText}
+                              </p>
+                            )}
+                          </div>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md shrink-0 flex items-center gap-1 ${
+                              isExpiringSoon
+                                ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            <Clock size={10} />
+                            <span>{daysLeft} {daysLeft === 1 ? 'day' : 'days'} left</span>
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-gray-200/70 dark:border-[#2a3942]">
+                          <span className="text-[10px] text-gray-400 dark:text-gray-500">
+                            {item.messageCount} {item.messageCount === 1 ? 'message' : 'messages'} · {new Date(item.deletedAtMs).toLocaleDateString()}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={Boolean(restoringTrashId) || Boolean(deletingTrashId)}
+                              onClick={() => void handleDeleteTrashForever(item.trashId)}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 transition-colors flex items-center gap-1 cursor-pointer"
+                            >
+                              {isDeletingThis ? <Loader2 size={11} className="animate-spin" /> : <Trash2 size={11} />}
+                              <span>Delete forever</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={Boolean(restoringTrashId) || Boolean(deletingTrashId)}
+                              onClick={() => void handleRestoreTrashedChat(item)}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#00a884] hover:bg-[#075E54] text-white disabled:opacity-50 transition-colors flex items-center gap-1 cursor-pointer"
+                            >
+                              {isRestoringThis ? <Loader2 size={11} className="animate-spin" /> : <RotateCcw size={11} />}
+                              <span>Restore</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Empty Trash Forever Confirmation Modal */}
+      <AnimatePresence>
+        {showEmptyTrashConfirm && (
+          <div className="fixed inset-0 z-[60] bg-black/65 flex items-center justify-center p-4 backdrop-blur-xs">
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white dark:bg-[#1e2428] rounded-2xl p-5 max-w-sm w-full shadow-2xl border border-gray-200 dark:border-[#2f3b43]"
+            >
+              <div className="flex items-center gap-3 mb-3">
+                <div className="w-10 h-10 rounded-full bg-red-100 dark:bg-red-950/50 flex items-center justify-center text-red-600 dark:text-red-400 shrink-0">
+                  <AlertTriangle size={20} />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-gray-900 dark:text-white">Empty Trash permanently?</h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    All chats in Trash will be permanently deleted and cannot be recovered.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 mt-5">
+                <button
+                  type="button"
+                  disabled={isEmptyingTrash}
+                  onClick={() => setShowEmptyTrashConfirm(false)}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isEmptyingTrash}
+                  onClick={() => void handleEmptyTrashForever()}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  {isEmptyingTrash && <Loader2 size={13} className="animate-spin" />}
+                  <span>{isEmptyingTrash ? 'Deleting...' : 'Delete Forever'}</span>
                 </button>
               </div>
             </motion.div>
@@ -6096,7 +6966,6 @@ export default function App() {
 
             <div className="grid grid-cols-2 gap-2.5 sm:gap-3 w-full max-w-md mx-auto">
               {[
-                { id: 'decision_studio', q: "Sort, Score & Decide", s: "⚖️ Triage, Rubric & Fact Check", isDecision: true },
                 { id: 'football_livescore', q: "Football Live Score", s: "⚽ Scores, Lineups & Table", isFootball: true },
                 { id: 'yt_yatapita', q: "Nshurangira", s: "Yatapita by Diamond Platnumz", isYoutube: true },
                 { id: 'whatsapp_agent', q: "WhatsApp Agent", s: "💬 AI WhatsApp Auto Reply", isWhatsApp: true },
@@ -6105,13 +6974,9 @@ export default function App() {
               ].map((card, i) => (
                 <div
                   key={card.id || i}
-                  className={`bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#222e35] p-2.5 sm:p-3 rounded-2xl cursor-pointer hover:shadow-md hover:border-[#25D366] dark:hover:border-[#00a884] transition-all text-left group flex flex-col justify-center ${
-                    card.isDecision ? 'col-span-2 bg-gradient-to-r from-emerald-500/10 to-[#00FF88]/10 border-emerald-500/30' : ''
-                  }`}
+                  className="bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#222e35] p-2.5 sm:p-3 rounded-2xl cursor-pointer hover:shadow-md hover:border-[#25D366] dark:hover:border-[#00a884] transition-all text-left group flex flex-col justify-center"
                   onClick={() => {
-                    if ((card as any).isDecision) {
-                      setShowDecisionModal(true);
-                    } else if ((card as any).isFootball) {
+                    if ((card as any).isFootball) {
                       setShowLiveScoreModal(true);
                     } else if (card.id === 'yt_yatapita') {
                       handleWelcomeYoutubePlay();
@@ -6120,16 +6985,12 @@ export default function App() {
                     } else if (card.id === 'email_reply') {
                       setShowEmailModal(true);
                     } else {
-                      setInput(card.q);
                       handleSendMessage(card.q);
                     }
                   }}
                 >
                   <p className="text-xs sm:text-sm font-semibold text-gray-800 dark:text-[#e9edef] group-hover:text-[#075E54] dark:group-hover:text-[#00FF88] transition-colors flex items-center gap-1.5">
                     <span>{card.q}</span>
-                    {card.isDecision && (
-                      <ListChecks size={16} className="text-[#00a884] shrink-0" />
-                    )}
                     {(card as any).isFootball && (
                       <SoccerPlayerShootingIcon size={16} className="text-[#075E54] dark:text-[#00FF88] shrink-0" />
                     )}
@@ -6205,35 +7066,101 @@ export default function App() {
                         : 'bg-white dark:bg-[#202c33] rounded-tl-none text-gray-900 dark:text-[#e9edef]'
                     }`}
                   >
-                    {message.image && (!message.text || !message.text.includes(message.image)) && (
-                      <div className="relative group mb-2.5 rounded-xl overflow-hidden bg-black/5 dark:bg-black/30 border border-black/10 dark:border-white/10">
-                        <img 
-                          src={message.image} 
-                          className="w-full rounded-xl max-h-96 object-cover cursor-pointer hover:opacity-95 transition-opacity" 
-                          alt="AI generated visual" 
-                          onClick={() => setPreviewImage(message.image!)}
-                        />
-                        {message.sender === 'kevin' && (
-                          <div className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/70 backdrop-blur-sm text-xs font-semibold flex items-center gap-1.5 shadow-md border border-white/20 select-none pointer-events-none z-20">
-                            <span className="text-white">Izi</span>
-                            <span className="text-[#FF6B00] font-bold">AI</span>
+                    {(() => {
+                      const allMsgImages: string[] = (
+                        message.images && message.images.length > 0
+                          ? message.images
+                          : message.image
+                            ? [message.image]
+                            : []
+                      ).filter((img): img is string => typeof img === 'string' && Boolean(img) && (!message.text || !message.text.includes(img)));
+
+                      if (allMsgImages.length === 0) return null;
+
+                      if (allMsgImages.length === 1) {
+                        const singleImg = allMsgImages[0];
+                        return (
+                          <div className="relative group mb-2 rounded-xl overflow-hidden bg-black/5 dark:bg-black/30 border border-black/10 dark:border-white/10 max-w-[240px] sm:max-w-[270px]">
+                            <img 
+                              src={singleImg} 
+                              className="w-full rounded-xl max-h-52 sm:max-h-60 object-cover cursor-pointer hover:opacity-95 transition-opacity" 
+                              alt="Attachment" 
+                              onClick={() => setPreviewImage(singleImg)}
+                            />
+                            {message.sender === 'kevin' && (
+                              <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-black/70 backdrop-blur-sm text-[10px] font-semibold flex items-center gap-1 shadow-md border border-white/20 select-none pointer-events-none z-20">
+                                <span className="text-white">Izi</span>
+                                <span className="text-[#FF6B00] font-bold">AI</span>
+                              </div>
+                            )}
+                            <button 
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                downloadImage(singleImg, `kevin_ai_${Date.now()}.jpg`, () => {
+                                  showToastMessage(message.sender === 'kevin' ? "✨ Ifoto yabitswe ifite watermark ya Izi AI!" : "✨ Ifoto yabitswe!");
+                                });
+                              }}
+                              className="absolute top-1.5 right-1.5 p-1.5 rounded-full bg-black/75 hover:bg-black text-white shadow-md backdrop-blur-xs transition-all hover:scale-105 cursor-pointer flex items-center gap-1 border border-white/10 z-20 opacity-0 group-hover:opacity-100 sm:opacity-90"
+                              title="Download Image"
+                            >
+                              <Download size={13} className="text-[#FF6B00]" />
+                            </button>
                           </div>
-                        )}
-                        <button 
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            downloadImage(message.image!, `kevin_ai_${Date.now()}.jpg`, () => {
-                              showToastMessage("✨ Ifoto yabitswe ifite watermark ya Izi AI!");
-                            });
-                          }}
-                          className="absolute top-2 right-2 px-3 py-1.5 rounded-full bg-black/80 hover:bg-black text-white shadow-md backdrop-blur-xs transition-all hover:scale-105 cursor-pointer flex items-center gap-1.5 text-xs font-medium border border-white/10 z-20"
-                          title="Download Image"
-                        >
-                          <Download size={13} className="text-[#FF6B00]" />
-                          <span className="text-[11px] font-semibold">Bika ifoto</span>
-                        </button>
-                      </div>
-                    )}
+                        );
+                      }
+
+                      return (
+                        <div className="mb-2 max-w-[260px] sm:max-w-[300px]">
+                          <div className="grid grid-cols-2 gap-1.5 rounded-xl overflow-hidden">
+                            {allMsgImages.map((imgUrl, imgIdx) => {
+                              const isThirdInThree = allMsgImages.length === 3 && imgIdx === 2;
+                              const isFifthInFive = allMsgImages.length === 5 && imgIdx === 4;
+                              const isFullRow = isThirdInThree || isFifthInFive;
+                              return (
+                                <div 
+                                  key={imgIdx} 
+                                  className={`relative group bg-black/5 dark:bg-black/30 overflow-hidden cursor-pointer rounded-lg border border-black/10 dark:border-white/10 ${
+                                    isFullRow ? 'col-span-2' : ''
+                                  }`}
+                                  onClick={() => setPreviewImage(imgUrl)}
+                                >
+                                  <img 
+                                    src={imgUrl} 
+                                    className={`w-full object-cover transition-transform group-hover:scale-105 duration-200 ${
+                                      isFullRow ? 'h-28 sm:h-32' : 'h-24 sm:h-28'
+                                    }`}
+                                    alt={`Attachment ${imgIdx + 1}`} 
+                                  />
+                                  {message.sender === 'kevin' && (
+                                    <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-full bg-black/70 backdrop-blur-sm text-[9px] font-semibold flex items-center gap-0.5 shadow-md border border-white/20 select-none pointer-events-none z-20">
+                                      <span className="text-white">Izi</span>
+                                      <span className="text-[#FF6B00] font-bold">AI</span>
+                                    </div>
+                                  )}
+                                  <button 
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      downloadImage(imgUrl, `kevin_ai_${Date.now()}_${imgIdx + 1}.jpg`, () => {
+                                        showToastMessage("✨ Ifoto yabitswe!");
+                                      });
+                                    }}
+                                    className="absolute top-1 right-1 p-1 rounded-full bg-black/70 hover:bg-black text-white shadow-xs opacity-0 group-hover:opacity-100 transition-opacity z-20"
+                                    title="Download Image"
+                                  >
+                                    <Download size={11} className="text-[#FF6B00]" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div className="flex items-center justify-end mt-1 px-0.5">
+                            <span className="text-[10px] text-gray-500 dark:text-[#8696a0] font-medium">
+                              {allMsgImages.length} amafoto
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
                     {message.document && (
                       <div className="my-2.5 p-3 bg-[#F0F2F5] dark:bg-[#2a3942] rounded-xl border border-gray-200 dark:border-[#222e35] flex items-center gap-3">
                         <div className={`w-11 h-11 rounded-xl flex items-center justify-center font-bold text-white text-base ${message.document.type === 'pdf' ? 'bg-red-500' : 'bg-blue-600'}`}>
@@ -6287,24 +7214,29 @@ export default function App() {
                               message.action.name === 'make_call' ? '📞' :
                               message.action.name === 'send_sms' ? '📩' :
                               message.action.name === 'open_whatsapp' || message.action.name === 'configure_whatsapp_autoreply' || message.action.name === 'scan_whatsapp_chats' ? '💬' :
+                              message.action.name === 'reconnect_drive' ? '☁️' :
                               message.action.name === 'open_camera' ? '📸' : '🚀'}
                           </div>
                           <div className="flex-1 min-w-0">
                             <p className="text-sm font-bold text-gray-800 dark:text-[#e9edef] truncate">{message.action.label}</p>
                             <p className="text-xs text-gray-500 dark:text-[#8696a0] truncate">
-                              {message.action.name === 'open_youtube' && message.action.channel
-                                ? `${message.action.channel} • Playing Now`
-                                : message.action.status === 'choose_contact'
-                                  ? 'Hitamo contact imwe hasi'
-                                  : message.action.status === 'contact_not_found'
-                                    ? 'Contact ntirabikwa — shyiramo nimero cyangwa import'
-                                    : message.action.status === 'dialed_needs_permission'
-                                      ? 'Dialer yafunguwe — emera Direct Call permission'
-                                      : message.action.status === 'needs_permission'
-                                        ? 'Permission ikenewe kugira ngo ikore ako kanya'
-                                        : message.action.status === 'executed'
-                                          ? 'Byakozwe ako kanya (Full Agent)'
-                                          : 'Izi AI Device Action'}
+                              {message.action.name === 'reconnect_drive'
+                                ? (message.action.status === 'executed'
+                                  ? 'Google Drive yahujwe — irimo gusoma dosiye...'
+                                  : 'Kanda buto iri aha wongere uhuze Google Drive nsoma dosiye zawe')
+                                : message.action.name === 'open_youtube' && message.action.channel
+                                  ? `${message.action.channel} • Playing Now`
+                                  : message.action.status === 'choose_contact'
+                                    ? 'Hitamo contact imwe hasi'
+                                    : message.action.status === 'contact_not_found'
+                                      ? 'Contact ntirabikwa — shyiramo nimero cyangwa import'
+                                      : message.action.status === 'dialed_needs_permission'
+                                        ? 'Dialer yafunguwe — emera Direct Call permission'
+                                        : message.action.status === 'needs_permission'
+                                          ? 'Permission ikenewe kugira ngo ikore ako kanya'
+                                          : message.action.status === 'executed'
+                                            ? 'Byakozwe ako kanya (Full Agent)'
+                                            : 'Izi AI Device Action'}
                             </p>
                           </div>
                           {(message.action.name === 'open_lark_player' || message.action.name === 'query_device_music') && (
@@ -6365,7 +7297,20 @@ export default function App() {
                           {message.action.status === 'needs_permission' ? (
                             <button
                               type="button"
-                              onClick={() => {
+                              disabled={message.action.name === 'reconnect_drive' && googleCloudLibrary.isConnectingDrive}
+                              onClick={async () => {
+                                if (message.action!.name === 'reconnect_drive') {
+                                  const token = await googleCloudLibrary.connectGoogleDrive(undefined, { forcePopup: true });
+                                  if (token) {
+                                    const updatedAction: DeviceAction = { ...message.action!, status: 'executed' };
+                                    setMessages(prev => prev.map(m => m.id === message.id ? { ...m, action: updatedAction } : m));
+                                    showToastMessage('✅ Google Drive yahujwe! Nsubije ikibazo cyawe...');
+                                    void handleRetryMessage(message.id);
+                                  } else {
+                                    showToastMessage('⚠️ Guhuza Google Drive ntibyakunze. Ongera ukande buto wemeze Google konti yawe.');
+                                  }
+                                  return;
+                                }
                                 if (message.action!.name === 'scan_whatsapp_chats') {
                                   setNativeAgentStatus(getNativeAgentStatus());
                                   setShowAgentModal(true);
@@ -6386,13 +7331,15 @@ export default function App() {
                                     : '✅ Permission yemejwe! Ubutumwa bwoherejwe ako kanya.'
                                 );
                               }}
-                              className="shrink-0 rounded-full bg-[#25D366] hover:bg-[#1ebe5b] px-3 py-1.5 text-xs font-bold text-white cursor-pointer shadow-sm"
+                              className="shrink-0 rounded-full bg-[#25D366] hover:bg-[#1ebe5b] disabled:opacity-60 px-3 py-1.5 text-xs font-bold text-white cursor-pointer shadow-sm"
                             >
-                              {message.action.name === 'make_call'
-                                ? 'Emerera & Hamagara'
-                                : message.action.name === 'scan_whatsapp_chats'
-                                  ? 'Fungura Permission'
-                                  : 'Emerera & Ohereza'}
+                              {message.action.name === 'reconnect_drive'
+                                ? (googleCloudLibrary.isConnectingDrive ? 'Guhuza Drive...' : 'Reconnect Drive & Answer')
+                                : message.action.name === 'make_call'
+                                  ? 'Emerera & Hamagara'
+                                  : message.action.name === 'scan_whatsapp_chats'
+                                    ? 'Fungura Permission'
+                                    : 'Emerera & Ohereza'}
                             </button>
                           ) : message.action.status === 'dialed_needs_permission' ? (
                             <button
@@ -6724,25 +7671,68 @@ export default function App() {
                   </div>
                 </motion.div>
               ))}
-              {(isTyping || isTranscribingSTT) && (
-                <motion.div key="typing-indicator" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="flex justify-start">
-                  <div className="bg-white dark:bg-[#202c33] px-4 py-3.5 rounded-2xl shadow-xs rounded-tl-none flex gap-1.5 items-center">
-                    <motion.span
-                      animate={{ y: [0, -5, 0], opacity: [0.45, 1, 0.45] }}
-                      transition={{ repeat: Infinity, duration: 0.9, delay: 0, ease: 'easeInOut' }}
-                      className="w-2 h-2 bg-gray-500 dark:bg-[#8696a0] rounded-full"
+              {(isTyping || isGenerating || isTranscribingSTT) && (
+                <motion.div key="typing-indicator" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="flex items-center gap-2 my-1 px-1 py-0.5">
+                  <motion.svg
+                    viewBox="0 0 24 24"
+                    animate={{ rotate: 360 }}
+                    transition={{ repeat: Infinity, duration: 3.2, ease: 'linear' }}
+                    className="w-4 h-4 shrink-0"
+                    role="img"
+                    aria-label="Loading"
+                  >
+                    {/* Yellow (umuhondo) */}
+                    <circle
+                      cx="12"
+                      cy="12"
+                      r="9"
+                      fill="none"
+                      stroke="#FACC15"
+                      strokeWidth="3.5"
+                      strokeLinecap="round"
+                      strokeDasharray="9.5 47.05"
+                      strokeDashoffset="0"
                     />
-                    <motion.span
-                      animate={{ y: [0, -5, 0], opacity: [0.45, 1, 0.45] }}
-                      transition={{ repeat: Infinity, duration: 0.9, delay: 0.16, ease: 'easeInOut' }}
-                      className="w-2 h-2 bg-gray-500 dark:bg-[#8696a0] rounded-full"
+                    {/* Green (icyatsi) */}
+                    <circle
+                      cx="12"
+                      cy="12"
+                      r="9"
+                      fill="none"
+                      stroke="#22C55E"
+                      strokeWidth="3.5"
+                      strokeLinecap="round"
+                      strokeDasharray="9.5 47.05"
+                      strokeDashoffset="-14.14"
                     />
-                    <motion.span
-                      animate={{ y: [0, -5, 0], opacity: [0.45, 1, 0.45] }}
-                      transition={{ repeat: Infinity, duration: 0.9, delay: 0.32, ease: 'easeInOut' }}
-                      className="w-2 h-2 bg-gray-500 dark:bg-[#8696a0] rounded-full"
+                    {/* Blue (ububururu) */}
+                    <circle
+                      cx="12"
+                      cy="12"
+                      r="9"
+                      fill="none"
+                      stroke="#3B82F6"
+                      strokeWidth="3.5"
+                      strokeLinecap="round"
+                      strokeDasharray="9.5 47.05"
+                      strokeDashoffset="-28.27"
                     />
-                  </div>
+                    {/* White (umweru) */}
+                    <circle
+                      cx="12"
+                      cy="12"
+                      r="9"
+                      fill="none"
+                      stroke="#FFFFFF"
+                      strokeWidth="3.5"
+                      strokeLinecap="round"
+                      strokeDasharray="9.5 47.05"
+                      strokeDashoffset="-42.41"
+                    />
+                  </motion.svg>
+                  <span className="text-[11px] font-medium text-gray-500 dark:text-[#8696a0] italic">
+                    {isTranscribingSTT ? 'Transcribing audio...' : aiThinkingSteps[activeThinkingStepIdx]} {thinkingSeconds > 0 ? `(${thinkingSeconds}s)` : ''}
+                  </span>
                 </motion.div>
               )}
             </AnimatePresence>
@@ -6788,12 +7778,22 @@ export default function App() {
         {attachedImages.length > 0 && (
           <div className="flex gap-2 overflow-x-auto bg-white dark:bg-[#2a3942] p-2.5 rounded-xl border border-gray-200 dark:border-[#222e35] shadow-sm mx-2 mb-1">
             {attachedImages.map((attachment, index) => (
-              <div key={`${attachment.name || 'image'}-${index}`} className="relative shrink-0">
-                <img src={attachment.base64} className="w-16 h-16 object-cover rounded-lg" alt={`Selected image ${index + 1}`} />
+              <div key={`${attachment.name || 'file'}-${index}`} className="relative shrink-0">
+                {attachment.mimeType?.startsWith('image/') && attachment.base64 ? (
+                  <img src={attachment.base64} className="w-16 h-16 object-cover rounded-lg" alt={`Selected image ${index + 1}`} />
+                ) : (
+                  <div className="h-16 max-w-[170px] px-3 rounded-lg bg-emerald-50 dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] flex items-center gap-2">
+                    <span className="text-lg shrink-0">📄</span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-gray-800 dark:text-[#e9edef] truncate">{attachment.name || 'Document'}</p>
+                      <p className="text-[10px] text-gray-500 dark:text-[#8696a0] truncate">{attachment.size || 'Ready'}</p>
+                    </div>
+                  </div>
+                )}
                 <button
                   type="button"
-                  aria-label={`Remove image ${index + 1}`}
-                  className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-500 text-white flex items-center justify-center shadow"
+                  aria-label={`Remove attachment ${index + 1}`}
+                  className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-500 text-white flex items-center justify-center shadow cursor-pointer"
                   onClick={() => setAttachedImages(prev => prev.filter((_, imageIndex) => imageIndex !== index))}
                 >
                   <X size={12} />
@@ -6820,17 +7820,17 @@ export default function App() {
             <X size={18} className="cursor-pointer text-gray-400 dark:text-[#8696a0] hover:text-red-500" onClick={() => setAttachedImage(null)} />
           </div>
         )}
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 w-full">
+        <div className="flex items-end gap-1.5 sm:gap-2 min-w-0 w-full">
           {!isRecording && (
-            <>
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 h-10">
               <div ref={emojiButtonRef} className="inline-flex items-center shrink-0">
                 <Smile className="w-5 h-5 sm:w-6 sm:h-6 text-gray-500 dark:text-[#8696a0] cursor-pointer shrink-0" onClick={() => setEmojiPickerOpen(!emojiPickerOpen)} />
               </div>
               <Paperclip className="w-5 h-5 sm:w-6 sm:h-6 text-gray-500 dark:text-[#8696a0] cursor-pointer shrink-0" onClick={() => setAttachmentPopupOpen(!attachmentPopupOpen)} />
-            </>
+            </div>
           )}
           
-          {isRecording ? (
+          {isRecording && (
             <div className="flex-1 min-w-0 w-full px-3 py-2 rounded-full bg-white dark:bg-[#2a3942] text-sm sm:text-base flex items-center justify-between gap-2 shadow-inner">
               <div className="flex items-center gap-2 text-red-500 min-w-0">
                 <button
@@ -6863,56 +7863,15 @@ export default function App() {
                 </span>
               </div>
             </div>
-          ) : (
-            <input
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
-              placeholder="Type a message..."
-              className="flex-1 min-w-0 w-full px-3 sm:px-4 py-2.5 rounded-full bg-white dark:bg-[#2a3942] text-[15px] sm:text-base font-bold focus:outline-none text-gray-900 dark:text-[#e9edef] placeholder:text-gray-400 dark:placeholder:text-[#8696a0] placeholder:font-normal"
-            />
           )}
-
-          {input.trim() || attachedImages.length > 0 || attachedImage ? (
-            <button
-              type="button"
-              aria-label="Send message"
-              className="pointer-events-auto z-[50] shrink-0 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#075E54] dark:bg-[#00a884] flex items-center justify-center cursor-pointer shadow-md transform transition-transform hover:scale-105 touch-manipulation relative"
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                void handleSendMessage();
-              }}
-            >
-              <Send className="w-5 h-5 text-white ml-0.5" />
-            </button>
-          ) : null}
-          <button
-            type="button"
-            aria-label={isRecording ? 'Stop listening' : 'Start listening'}
-            className={`pointer-events-auto z-[50] shrink-0 w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center cursor-pointer shadow-md transform transition-transform hover:scale-105 touch-manipulation relative ${
-              isRecording ? 'bg-red-500 animate-pulse' : 'bg-[#075E54] dark:bg-[#00a884]'
-            }`}
-            onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              void toggleRecording();
-            }}
-          >
-            <Mic className="w-5 h-5 text-white" />
-          </button>
-          {!isRecording && !input.trim() && attachedImages.length === 0 && !attachedImage && (
-            <button
-              type="button"
-              aria-label="Live voice conversation"
-              title="Ikiganiro cy'ijwi ako kanya (Live Voice)"
-              onClick={() => navigateModalStep(null, 'liveVoice')}
-              className="pointer-events-auto z-[50] shrink-0 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-gray-900 dark:bg-[#111b21] border border-[#00a884]/50 text-[#00FF88] flex items-center justify-center cursor-pointer shadow-md transform transition-transform hover:scale-105 touch-manipulation"
-            >
-              <AudioLines className="w-5 h-5" />
-            </button>
-          )}
+          <ChatComposerInput
+            ref={composerRef}
+            isRecording={isRecording}
+            hasAttachments={attachedImages.length > 0 || Boolean(attachedImage)}
+            onSend={handleComposerSend}
+            onToggleRecording={handleComposerToggleRecording}
+            onOpenLiveVoice={handleComposerOpenLiveVoice}
+          />
         </div>
         {emojiPickerOpen && (
           <div ref={emojiPickerRef} className="absolute bottom-full left-0 mb-2 w-full max-w-sm sm:max-w-md grid grid-cols-8 gap-2 p-3 bg-white dark:bg-[#2a3942] rounded-xl shadow-xl border border-gray-200 dark:border-gray-700 max-h-48 overflow-y-auto z-50">
@@ -6925,7 +7884,7 @@ export default function App() {
                 key={emoji} 
                 className="cursor-pointer text-2xl flex items-center justify-center hover:bg-gray-100 dark:hover:bg-[#374248] rounded p-1.5 transition-colors" 
                 onClick={() => {
-                  setInput(prev => prev + emoji);
+                  composerRef.current?.appendText(emoji);
                 }}
               >
                 {emoji}
@@ -6943,24 +7902,43 @@ export default function App() {
                 void handleTakePhoto();
               }}
             >
-              <div className="w-10 h-10 rounded-full bg-white flex items-center justify-center">
-                <CameraIcon className="w-5 h-5 text-[#075E54]" />
+              <div className="w-10 h-10 rounded-full bg-white flex items-center justify-center shadow-xs">
+                <svg viewBox="0 0 48 48" className="w-5 h-5" aria-hidden="true">
+                  <path fill="#455A64" d="M38 13h-4.8l-2.3-4.2C30.2 7.6 29.1 7 27.9 7h-7.8c-1.2 0-2.3.6-3 1.8L14.8 13H10c-3.3 0-6 2.7-6 6v18c0 3.3 2.7 6 6 6h28c3.3 0 6-2.7 6-6V19c0-3.3-2.7-6-6-6z" />
+                  <circle cx="24" cy="27" r="10.5" fill="#263238" />
+                  <circle cx="24" cy="27" r="8.5" fill="#1E88E5" />
+                  <circle cx="24" cy="27" r="5.5" fill="#0D47A1" />
+                  <circle cx="21.5" cy="24.5" r="2" fill="#FFFFFF" opacity="0.85" />
+                  <circle cx="36" cy="18" r="1.8" fill="#E53935" />
+                </svg>
               </div>
               <span className="text-white font-medium text-[10px]">Fata Ifoto</span>
             </button>
             <div className="flex flex-col items-center gap-1 cursor-pointer" onClick={handleGalleryClick}>
-              <div className="w-10 h-10 rounded-full bg-white flex items-center justify-center">
-                <ImageIcon className="w-5 h-5 text-[#075E54]" />
+              <div className="w-10 h-10 rounded-full bg-white flex items-center justify-center shadow-xs">
+                <svg viewBox="0 0 48 48" className="w-5 h-5" aria-hidden="true">
+                  <path fill="#EA4335" d="M24 13.5c0-5.8 4.7-10.5 10.5-10.5s10.5 4.7 10.5 10.5v10.5H34.5C28.7 24 24 19.3 24 13.5z" />
+                  <path fill="#FBBC05" d="M34.5 24c5.8 0 10.5 4.7 10.5 10.5S40.3 45 34.5 45H24V34.5C24 28.7 28.7 24 34.5 24z" />
+                  <path fill="#34A853" d="M24 34.5c0 5.8-4.7 10.5-10.5 10.5S3 40.3 3 34.5V24h10.5c5.8 0 10.5 4.7 10.5 10.5z" />
+                  <path fill="#4285F4" d="M13.5 24C7.7 24 3 19.3 3 13.5S7.7 3 13.5 3H24v10.5c0 5.8-4.7 10.5-10.5 10.5z" />
+                </svg>
               </div>
               <span className="text-white font-medium text-[10px]">Select Images</span>
             </div>
             <label className="flex flex-col items-center gap-1 cursor-pointer">
-              <div className="w-10 h-10 rounded-full bg-white flex items-center justify-center">
-                <FileText className="w-5 h-5 text-[#075E54]" />
+              <div className="w-10 h-10 rounded-full bg-white flex items-center justify-center shadow-xs">
+                <svg viewBox="0 0 48 48" className="w-5 h-5" aria-hidden="true">
+                  <path fill="#4285F4" d="M30 4H10C7.8 4 6 5.8 6 8v32c0 2.2 1.8 4 4 4h28c2.2 0 4-1.8 4-4V16L30 4z" />
+                  <path fill="#A1C2FA" d="M30 4v12h12L30 4z" />
+                  <rect x="13" y="21" width="22" height="3" rx="1.5" fill="#FFFFFF" />
+                  <rect x="13" y="27" width="22" height="3" rx="1.5" fill="#FFFFFF" />
+                  <rect x="13" y="33" width="14" height="3" rx="1.5" fill="#FFFFFF" />
+                </svg>
               </div>
               <span className="text-white font-medium text-[10px]">Docs/Audio</span>
-              <input type="file" accept=".pdf,.doc,.docx,.ppt,.pptx,.txt,.csv,.md,.json,.ts,.js,.py,.html,.css,.mp3,.wav,.m4a,.ogg,.webm,.aac,audio/*" className="hidden" onChange={async (e) => { 
+              <input type="file" accept=".pdf,.doc,.docx,.docm,.ppt,.pptx,.pptm,.ppsx,.xls,.xlsx,.xlsm,.odt,.ods,.odp,.rtf,.ipynb,.zip,.sql,.txt,.csv,.tsv,.md,.json,.ts,.tsx,.js,.jsx,.py,.java,.cpp,.c,.cs,.php,.rb,.go,.rs,.html,.css,.xml,.yaml,.yml,.mp3,.wav,.m4a,.ogg,.webm,.aac,audio/*" className="hidden" onChange={async (e) => { 
                 const f = e.target.files?.[0]; 
+                e.target.value = '';
                 if(f) { 
                   const isPdf = f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
                   const isAudio = f.type.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|webm|aac)$/i.test(f.name);
@@ -6970,7 +7948,11 @@ export default function App() {
                     try {
                       const audioBase64 = await blobToBase64(f);
                       const mimeType = f.type || 'audio/mpeg';
-                      const transcript = await transcribeAudioWithSTT(audioBase64, mimeType);
+                      const recentContext = messages
+                        .slice(-4)
+                        .map((m) => `${m.sender === 'user' ? 'User' : 'AI'}: ${String(m.text || '').slice(0, 120)}`)
+                        .join(' | ');
+                      const transcript = await transcribeAudioWithSTT(audioBase64, mimeType, recentContext);
                       const audioUrl = URL.createObjectURL(f);
                       void handleSendMessage(transcript || `🎤 ${f.name}`, f, audioBase64, mimeType, audioUrl);
                     } catch (err) {
@@ -6986,20 +7968,23 @@ export default function App() {
                       base64: reader.result as string, 
                       mimeType: 'application/pdf', 
                       name: f.name, 
-                      size: `${Math.round(f.size / 1024)} KB` 
+                      size: `${Math.max(1, Math.round(f.size / 1024))} KB` 
                     });
                     reader.readAsDataURL(f);
                   } else {
-                    const text = await extractTextFromFile(f);
-                    const reader = new FileReader(); 
-                    reader.onload = () => setAttachedImage({ 
-                      base64: reader.result as string, 
-                      mimeType: f.type || 'text/plain', 
-                      name: f.name, 
-                      size: `${Math.round(f.size / 1024)} KB`,
-                      textContent: text
-                    });
-                    reader.readAsDataURL(f);
+                    try {
+                      const text = await extractTextFromFile(f);
+                      const dataUrl = await blobToBase64(f);
+                      setAttachedImage({ 
+                        base64: dataUrl, 
+                        mimeType: f.type || 'text/plain', 
+                        name: f.name, 
+                        size: `${Math.max(1, Math.round(f.size / 1024))} KB`,
+                        textContent: text
+                      });
+                    } catch (docErr) {
+                      showToastMessage(docErr instanceof Error ? docErr.message : `Byanze gusoma "${f.name}".`);
+                    }
                   }
                   setAttachmentPopupOpen(false); 
                 } 
@@ -7007,16 +7992,20 @@ export default function App() {
             </label>
             <button
               type="button"
-              onClick={() => {
-                setAttachmentPopupOpen(false);
-                navigateModalStep(null, 'library');
-              }}
+              onClick={openGoogleDriveModal}
               className="flex flex-col items-center gap-1 cursor-pointer"
             >
               <div className="w-10 h-10 rounded-full bg-white flex items-center justify-center">
-                <FolderOpen className="w-5 h-5 text-[#075E54]" />
+                <svg viewBox="0 0 87.3 78" className="w-5 h-5" aria-hidden="true">
+                  <path fill="#0066da" d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" />
+                  <path fill="#00ac47" d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0-1.2 4.5h27.5z" />
+                  <path fill="#ea4335" d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" />
+                  <path fill="#00832d" d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" />
+                  <path fill="#2684fc" d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" />
+                  <path fill="#ffba00" d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" />
+                </svg>
               </div>
-              <span className="text-white font-medium text-[10px]">Library</span>
+              <span className="text-white font-medium text-[10px]">Google Drive</span>
             </button>
           </div>
         )}
@@ -8178,158 +9167,26 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Advanced ChatGPT-like Settings Toggles */}
-                <div className="my-2 p-3 rounded-2xl bg-gray-50 dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] space-y-2">
-                  <div className="flex items-center justify-between px-0.5 pb-1 border-b border-gray-200/80 dark:border-[#2a3942]">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-[#8696a0]">
-                      Advanced Settings
+                {/* Clickable Advanced Settings Entry */}
+                <div
+                  onClick={() => navigateModalStep('settings', 'advancedSettings')}
+                  className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#111b21] cursor-pointer transition-colors"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Zap size={16} className="text-[#00a884]" />
+                    <span>Advanced Settings</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#00a884]/15 text-[#075E54] dark:text-[#00FF88]">
+                      {[
+                        advancedAiSettings.fastAnswers,
+                        advancedAiSettings.personalizedSuggestions,
+                        advancedAiSettings.webSearchEnabled,
+                        advancedAiSettings.voiceAudioOutput,
+                        advancedAiSettings.referenceRecordHistory,
+                      ].filter(Boolean).length}/5 ON
                     </span>
-                    <span className="text-[10px] text-[#00a884] font-medium">Synced</span>
-                  </div>
-
-                  {/* 1. Fast answers */}
-                  <div className="flex items-center justify-between gap-3 py-1">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <Zap size={16} className="text-amber-500 shrink-0 mt-0.5" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">Fast answers</div>
-                        <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
-                          Gutanga ibisubizo byihuse bishingiye ku bumenyi rusange bwa AI.
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={advancedAiSettings.fastAnswers}
-                      aria-label="Fast answers"
-                      onClick={() => handleToggleAdvancedAiSetting('fastAnswers')}
-                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
-                        advancedAiSettings.fastAnswers ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
-                          advancedAiSettings.fastAnswers ? 'translate-x-4' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  {/* 2. Personalized suggestions */}
-                  <div className="flex items-center justify-between gap-3 py-1">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <Sparkles size={16} className="text-purple-500 shrink-0 mt-0.5" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">Personalized suggestions</div>
-                        <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
-                          Gutanga inama zihariye zishingiye ku biganiro bya user.
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={advancedAiSettings.personalizedSuggestions}
-                      aria-label="Personalized suggestions"
-                      onClick={() => handleToggleAdvancedAiSetting('personalizedSuggestions')}
-                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
-                        advancedAiSettings.personalizedSuggestions ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
-                          advancedAiSettings.personalizedSuggestions ? 'translate-x-4' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  {/* 3. Web search */}
-                  <div className="flex items-center justify-between gap-3 py-1">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <Globe size={16} className="text-sky-500 shrink-0 mt-0.5" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">Web search</div>
-                        <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
-                          Kwemerera AI gusohoka igashakisha amakuru agezweho kuri Interineti.
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={advancedAiSettings.webSearchEnabled}
-                      aria-label="Web search"
-                      onClick={() => handleToggleAdvancedAiSetting('webSearchEnabled')}
-                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
-                        advancedAiSettings.webSearchEnabled ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
-                          advancedAiSettings.webSearchEnabled ? 'translate-x-4' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  {/* 4. ChatGPT Voice / Audio Output */}
-                  <div className="flex items-center justify-between gap-3 py-1">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <Volume2 size={16} className="text-emerald-500 shrink-0 mt-0.5" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">ChatGPT Voice / Audio Output</div>
-                        <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
-                          Kuvugana na AI mu ijwi cyangwa kumva ibisubizo mu ijwi.
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={advancedAiSettings.voiceAudioOutput}
-                      aria-label="ChatGPT Voice / Audio Output"
-                      onClick={() => handleToggleAdvancedAiSetting('voiceAudioOutput')}
-                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
-                        advancedAiSettings.voiceAudioOutput ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
-                          advancedAiSettings.voiceAudioOutput ? 'translate-x-4' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  {/* 5. Reference record history */}
-                  <div className="flex items-center justify-between gap-3 py-1">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <History size={16} className="text-indigo-500 shrink-0 mt-0.5" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">Reference record history</div>
-                        <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
-                          Gushingira ku mateka y&apos;amajwi cyangwa notisi za mbere.
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={advancedAiSettings.referenceRecordHistory}
-                      aria-label="Reference record history"
-                      onClick={() => handleToggleAdvancedAiSetting('referenceRecordHistory')}
-                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
-                        advancedAiSettings.referenceRecordHistory ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
-                          advancedAiSettings.referenceRecordHistory ? 'translate-x-4' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
+                    <ChevronRight size={15} className="text-gray-400" />
                   </div>
                 </div>
 
@@ -8413,6 +9270,202 @@ export default function App() {
                     <span>Theme</span>
                   </div>
                   <span className="text-[11px] font-semibold capitalize">{theme}</span>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Advanced Settings Sub-Modal */}
+      <AnimatePresence>
+        {showAdvancedSettingsModal && (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => closeModalStep('advancedSettings')}>
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#313d45] shadow-2xl rounded-2xl p-5 sm:p-6 w-full max-w-md max-h-[88vh] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between mb-4 shrink-0">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => closeModalStep('advancedSettings')}
+                    aria-label="Back to Settings"
+                    className="p-1.5 text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                  >
+                    <ChevronRight size={18} className="rotate-180" />
+                  </button>
+                  <div className="w-10 h-10 rounded-xl bg-[#00a884]/15 text-[#00a884] flex items-center justify-center">
+                    <Zap size={20} />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-base text-gray-900 dark:text-white">Advanced Settings</h3>
+                    <p className="text-xs text-gray-500 dark:text-[#8696a0]">Igenamiterere ryisumbuye rya Izi AI</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => closeModalStep('advancedSettings')}
+                  className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-gray-50 dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] space-y-3 overflow-y-auto flex-1">
+                <div className="flex items-center justify-between px-0.5 pb-1.5 border-b border-gray-200/80 dark:border-[#2a3942]">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-[#8696a0]">
+                    AI Controls
+                  </span>
+                  <span className="text-[10px] text-[#00a884] font-medium">Synced</span>
+                </div>
+
+                {/* 1. Fast answers */}
+                <div className="flex items-center justify-between gap-3 py-1">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <Zap size={16} className="text-amber-500 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">Fast answers</div>
+                      <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
+                        Gutanga ibisubizo byihuse bishingiye ku bumenyi rusange bwa AI.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={advancedAiSettings.fastAnswers}
+                    aria-label="Fast answers"
+                    onClick={() => handleToggleAdvancedAiSetting('fastAnswers')}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                      advancedAiSettings.fastAnswers ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                        advancedAiSettings.fastAnswers ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* 2. Personalized suggestions */}
+                <div className="flex items-center justify-between gap-3 py-1">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <Sparkles size={16} className="text-purple-500 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">Personalized suggestions</div>
+                      <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
+                        Gutanga inama zihariye zishingiye ku biganiro bya user.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={advancedAiSettings.personalizedSuggestions}
+                    aria-label="Personalized suggestions"
+                    onClick={() => handleToggleAdvancedAiSetting('personalizedSuggestions')}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                      advancedAiSettings.personalizedSuggestions ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                        advancedAiSettings.personalizedSuggestions ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* 3. Web search */}
+                <div className="flex items-center justify-between gap-3 py-1">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <Globe size={16} className="text-sky-500 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">Web search</div>
+                      <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
+                        Kwemerera AI gusohoka igashakisha amakuru agezweho kuri Interineti.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={advancedAiSettings.webSearchEnabled}
+                    aria-label="Web search"
+                    onClick={() => handleToggleAdvancedAiSetting('webSearchEnabled')}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                      advancedAiSettings.webSearchEnabled ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                        advancedAiSettings.webSearchEnabled ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* 4. ChatGPT Voice / Audio Output */}
+                <div className="flex items-center justify-between gap-3 py-1">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <Volume2 size={16} className="text-emerald-500 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">ChatGPT Voice / Audio Output</div>
+                      <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
+                        Kuvugana na AI mu ijwi cyangwa kumva ibisubizo mu ijwi.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={advancedAiSettings.voiceAudioOutput}
+                    aria-label="ChatGPT Voice / Audio Output"
+                    onClick={() => handleToggleAdvancedAiSetting('voiceAudioOutput')}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                      advancedAiSettings.voiceAudioOutput ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                        advancedAiSettings.voiceAudioOutput ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* 5. Reference record history */}
+                <div className="flex items-center justify-between gap-3 py-1">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <History size={16} className="text-indigo-500 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">Reference record history</div>
+                      <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
+                        Gushingira ku mateka y&apos;amajwi cyangwa notisi za mbere.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={advancedAiSettings.referenceRecordHistory}
+                    aria-label="Reference record history"
+                    onClick={() => handleToggleAdvancedAiSetting('referenceRecordHistory')}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                      advancedAiSettings.referenceRecordHistory ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                        advancedAiSettings.referenceRecordHistory ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
                 </div>
               </div>
             </motion.div>
@@ -9278,6 +10331,16 @@ export default function App() {
         cloudIntegration={googleCloudLibrary}
       />
 
+      <GoogleDriveModal
+        isOpen={showGoogleDriveModal}
+        onClose={() => closeModalStep('googleDrive')}
+        cloudIntegration={googleCloudLibrary}
+        onAttachFile={handleAttachDriveItem}
+        onAnalyzeFile={handleAnalyzeDriveFile}
+        onAnalyzeFolder={(folderName, driveFiles) => { void handleAnalyzeDriveFolder(folderName, driveFiles); }}
+        onToast={showToastMessage}
+      />
+
       <LiveVoiceModal
         isOpen={showLiveVoiceModal}
         onClose={() => closeModalStep('liveVoice')}
@@ -9295,33 +10358,6 @@ export default function App() {
           }));
           updateSessionMessages([...messages, ...mapped]);
         }}
-      />
-
-      <DecisionStudioModal
-        isOpen={showDecisionModal}
-        onClose={() => closeModalStep('decision')}
-        onVerifyWithGoogleSearch={(queryText) => {
-          closeModalStep('decision');
-          setInput(queryText);
-          void handleSendMessage(queryText);
-        }}
-        onSendSummaryToChat={(summaryText) => {
-          closeModalStep('decision');
-          const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-          const newMsgs: Message[] = [
-            ...messages,
-            {
-              id: Date.now().toString(),
-              text: `⚖️ [Decision Studio Report & Results]:\n\n${summaryText}`,
-              sender: 'kevin',
-              timestamp: nowStr,
-              status: 'read',
-            },
-          ];
-          updateSessionMessages(newMsgs);
-          playWhatsAppSound('receive');
-        }}
-        onToast={showToastMessage}
       />
 
       <AssistantOverlay
