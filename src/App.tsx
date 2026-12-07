@@ -1055,21 +1055,6 @@ export default function App() {
   };
 
   const handleGoogleAuthLogin = async (loginHint?: unknown) => {
-    const isDesktop = typeof window !== 'undefined' && /\bElectron\b/i.test(navigator.userAgent || '');
-    if (isDesktop) {
-      const authUrl = 'https://kevin-ai-pro.onrender.com/?auth=google';
-      try {
-        const opened = window.open(authUrl, '_blank');
-        if (!opened) {
-          window.location.href = authUrl;
-        }
-      } catch {
-        window.location.href = authUrl;
-      }
-      showToastMessage(`🌐 Twasaga igikorwa cya Google Sign-In muri Web browser yawe isanzwe...`);
-      return;
-    }
-
     const resolvedHint = typeof loginHint === 'string' && loginHint.trim() ? loginHint.trim() : undefined;
     setLoginError('');
     try {

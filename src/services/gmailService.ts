@@ -7,6 +7,8 @@ import {
   PopupRedirectResolver,
   signInWithCredential,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -507,6 +509,25 @@ export const signInWithGoogleForGmail = async (loginHint?: string): Promise<{
           include_granted_scopes: 'true',
           login_hint: loginHint.trim(),
         });
+      }
+
+      const isDesktop = typeof window !== 'undefined' && /\bElectron\b/i.test(navigator.userAgent || '');
+      if (isDesktop) {
+        // VS Code style redirect authentication in main window without popups
+        await signInWithRedirect(auth, activeProvider);
+        // signInWithRedirect navigates away, but return a promise that waits for redirect result
+        const redirectResult = await getRedirectResult(auth);
+        if (!redirectResult?.user) {
+          throw new Error('Google Sign-In redirect pending or cancelled.');
+        }
+        const credential = GoogleAuthProvider.credentialFromResult(redirectResult);
+        if (!credential?.accessToken) {
+          throw new Error('Failed to obtain Google OAuth access token.');
+        }
+        await verifyGmailScopes(credential.accessToken);
+        cachedAccessToken = credential.accessToken;
+        cachedNativeUser = null;
+        return { user: redirectResult.user, accessToken: cachedAccessToken };
       }
 
       const result = await signInWithPopup(
