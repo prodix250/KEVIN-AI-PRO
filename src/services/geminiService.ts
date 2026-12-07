@@ -2584,13 +2584,18 @@ export function isCapacitorApkRuntime(): boolean {
   return false;
 }
 
+export function isElectronDesktopRuntime(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /\bElectron\b/i.test(navigator.userAgent || '');
+}
+
 export const resolveApiEndpoint = (path: string): string => {
   const normalizedPath = path ? (path.startsWith('/') ? path : `/${path}`) : '';
   const configuredBase = getConfiguredApiBaseUrl();
   if (configuredBase) {
     return `${configuredBase}${normalizedPath}`;
   }
-  if (isCapacitorApkRuntime() || isStaticFrontendHost() || sameOriginApiUnavailable) {
+  if (isCapacitorApkRuntime() || isElectronDesktopRuntime() || isStaticFrontendHost() || sameOriginApiUnavailable) {
     return `${PRODUCTION_BACKEND_URL}${normalizedPath}`;
   }
   return normalizedPath;

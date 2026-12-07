@@ -809,7 +809,9 @@ export default function App() {
   const [loginPhone, setLoginPhone] = useState('');
   const [loginPhoneNickname, setLoginPhoneNickname] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [loginConfirmPassword, setLoginConfirmPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [loginSuccessMsg, setLoginSuccessMsg] = useState('');
   const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
@@ -921,6 +923,11 @@ export default function App() {
 
     if (loginPassword.length < 6) {
       setLoginError('Ijambo ry’ibanga (Password) rigomba kugira nibura inyuguti 6.');
+      return;
+    }
+
+    if (authMode === 'register' && loginPassword !== loginConfirmPassword) {
+      setLoginError('Ijambo ry’ibanga ridahuje! Nyamuneka subi mo neza password yawe.');
       return;
     }
 
@@ -1048,6 +1055,21 @@ export default function App() {
   };
 
   const handleGoogleAuthLogin = async (loginHint?: unknown) => {
+    const isDesktop = typeof window !== 'undefined' && /\bElectron\b/i.test(navigator.userAgent || '');
+    if (isDesktop) {
+      const authUrl = 'https://kevin-ai-pro.onrender.com/?auth=google';
+      try {
+        const opened = window.open(authUrl, '_blank');
+        if (!opened) {
+          window.location.href = authUrl;
+        }
+      } catch {
+        window.location.href = authUrl;
+      }
+      showToastMessage(`🌐 Twasaga igikorwa cya Google Sign-In muri Web browser yawe isanzwe...`);
+      return;
+    }
+
     const resolvedHint = typeof loginHint === 'string' && loginHint.trim() ? loginHint.trim() : undefined;
     setLoginError('');
     try {
@@ -8342,6 +8364,31 @@ export default function App() {
                       {showLoginPassword ? <EyeOff size={17} /> : <Eye size={17} />}
                     </button>
                   </div>
+
+                  {/* Confirm Password Input Row (Sign Up Mode) */}
+                  {authMode === 'register' && (
+                    <div className="flex items-center bg-black/45 border border-white/15 rounded-full p-1.5 pr-3.5 focus-within:border-[#00FF88] focus-within:ring-1 focus-within:ring-[#00FF88] transition-all shadow-inner">
+                      <div className="w-9 h-9 rounded-full bg-gradient-to-br from-[#075E54] to-[#00a884] text-white flex items-center justify-center shrink-0 shadow-md shadow-[#00a884]/30">
+                        <Lock size={17} />
+                      </div>
+                      <input
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={loginConfirmPassword}
+                        onChange={(e) => { setLoginConfirmPassword(e.target.value); setLoginError(''); setLoginSuccessMsg(''); }}
+                        placeholder="Confirm Password"
+                        className="flex-1 min-w-0 bg-transparent text-white placeholder-gray-300/75 px-3 py-1.5 text-sm focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((p) => !p)}
+                        className="p-1 text-gray-300 hover:text-[#00FF88] cursor-pointer transition-colors"
+                        aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                      >
+                        {showConfirmPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                      </button>
+                    </div>
+                  )}
 
                   {/* Forgot Password Link (Login Mode) */}
                   {authMode === 'login' && loginMethod === 'email' && (

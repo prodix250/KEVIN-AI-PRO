@@ -26,6 +26,7 @@
     "files": [
       "main.js",
       "package.json",
+      "icon.png",
       {
         "from": "../dist",
         "to": "dist",
@@ -35,6 +36,7 @@
       }
     ],
     "win": {
+      "icon": "icon.png",
       "target": [
         {
           "target": "nsis",
@@ -43,6 +45,9 @@
           ]
         }
       ]
+    },
+    "mac": {
+      "icon": "icon.png"
     },
     "nsis": {
       "oneClick": false,
