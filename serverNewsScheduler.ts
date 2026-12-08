@@ -12,6 +12,7 @@ import {
   getDueDailyNewsSlots,
   getKigaliClockInfo,
 } from './src/services/dailyNewsConfig';
+import { fetchAiWeeklyItems, isAiNewsQuery } from './serverAiWeeklySource';
 
 interface RssArticleItem {
   title: string;
@@ -274,15 +275,24 @@ async function fetchFreshRssForSlot(
           'https://news.google.com/rss/search?q=(technology+news+OR+software+update+OR+cybersecurity+OR+Apple+OR+Microsoft+OR+Nvidia+OR+Meta)+when:1d&hl=en&gl=US&ceid=US:en',
         ];
 
+  const includeAiWeekly =
+    slotKey === 'morning_tech' ||
+    slotKey === 'evening_tech' ||
+    isAiNewsQuery(cleanCustomNews);
+
   const customFeedUrl = buildCustomNewsRssUrl(cleanCustomNews);
   const customPromise = customFeedUrl
     ? fetchRssUrl(customFeedUrl).then((items) =>
         items.map((it) => ({ ...it, fromCustomQuery: true }))
       )
     : Promise.resolve([] as RssArticleItem[]);
+  const aiWeeklyPromise = includeAiWeekly
+    ? fetchAiWeeklyItems(1800).catch(() => [])
+    : Promise.resolve([]);
 
-  const [customItems, ...baseArrays] = await Promise.all([
+  const [customItems, aiWeeklyItems, ...baseArrays] = await Promise.all([
     customPromise,
+    aiWeeklyPromise,
     ...baseFeedUrls.map((u) => fetchRssUrl(u)),
   ]);
 
@@ -312,9 +322,36 @@ async function fetchFreshRssForSlot(
     return kept;
   };
 
+  // Convert fresh AI Weekly Live Alerts + recent (<= 7d) issues into candidate items without stealing all slots from Google News RSS
+  const aiWeeklyMaxIssueAgeMs = 7 * 24 * 3600 * 1000;
+  const aiWeeklyMapped: RssArticleItem[] = [];
+  for (const aw of aiWeeklyItems) {
+    if (!aw?.title || !aw?.url) continue;
+    if (slotKey === 'evening_tech' && morningUsed.has(aw.url)) continue;
+    const isFreshAlert = aw.kind === 'live_alert';
+    const isRecentIssue = nowMs - aw.pubMs <= aiWeeklyMaxIssueAgeMs;
+    if (!isFreshAlert && !isRecentIssue) continue;
+
+    const normTitle = aw.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 48);
+    if (!normTitle || seenKeys.has(normTitle) || seenKeys.has(aw.url)) continue;
+    seenKeys.add(normTitle);
+    seenKeys.add(aw.url);
+    aiWeeklyMapped.push({
+      title: aw.title,
+      ...(aw.description ? { description: aw.description } : {}),
+      url: aw.url,
+      pubDate: aw.pubDate || new Date(aw.pubMs).toUTCString(),
+      pubMs: aw.pubMs,
+      sourceName: aw.sourceName,
+      fromCustomQuery: isAiNewsQuery(cleanCustomNews),
+    });
+    if (aiWeeklyMapped.length >= 4) break;
+  }
+
   const keptCustom = filterList(customItems, true).slice(0, 4);
-  const keptBase = filterList(baseRaw, false).slice(0, 12 - keptCustom.length);
-  return [...keptCustom, ...keptBase].slice(0, 12);
+  const remainingSlots = Math.max(0, 12 - keptCustom.length - aiWeeklyMapped.length);
+  const keptBase = filterList(baseRaw, false).slice(0, remainingSlots);
+  return [...keptCustom, ...aiWeeklyMapped, ...keptBase].slice(0, 12);
 }
 
 function buildBriefingPreview(text: string): string {

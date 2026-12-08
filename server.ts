@@ -9,6 +9,11 @@ import { GoogleGenAI, Modality, ThinkingLevel, Type, type FunctionDeclaration, t
 import { extractText as extractPdfPagesWithUnpdf } from 'unpdf';
 import { startDailyNewsScheduler, syncDueNewsBriefings } from './serverNewsScheduler';
 import {
+  buildAiWeeklyPromptContext,
+  fetchAiWeeklyItems,
+  isAiNewsQuery,
+} from './serverAiWeeklySource';
+import {
   analyzeVideoLinkForChat,
   detectVideoLinkInText,
   type DetectedVideoLink,
@@ -1153,19 +1158,28 @@ async function fetchLiveWebSearchContext(rawQuery: string): Promise<{
       return results.find((arr) => arr.length > 0) || [];
     };
 
-    const [wikiRes, rssItems] = await Promise.all([
+    const wantsAiWeekly = isAiNewsQuery(rawQuery);
+    const [wikiRes, rssItems, aiWeeklyItems] = await Promise.all([
       fetchWikipediaLiveFacts(cleanQuery, rawQuery, controller.signal),
       fetchRss(),
+      wantsAiWeekly ? fetchAiWeeklyItems(1600).catch(() => []) : Promise.resolve([]),
     ]);
     clearTimeout(timer);
 
-    if (wikiRes.factLines.length === 0 && rssItems.length === 0) {
+    const aiWeeklyBlock = wantsAiWeekly
+      ? buildAiWeeklyPromptContext(aiWeeklyItems, 6)
+      : { contextText: '', sources: [] };
+
+    if (wikiRes.factLines.length === 0 && rssItems.length === 0 && !aiWeeklyBlock.contextText) {
       return { contextText: '', sources: [] };
     }
 
     const sections: string[] = [];
     if (wikiRes.factLines.length > 0) {
       sections.push(`VERIFIED LIVE REFERENCE FACTS:\n${wikiRes.factLines.join('\n')}`);
+    }
+    if (aiWeeklyBlock.contextText) {
+      sections.push(aiWeeklyBlock.contextText);
     }
     if (rssItems.length > 0) {
       const lines = rssItems.map((it, idx) =>
@@ -1177,6 +1191,7 @@ async function fetchLiveWebSearchContext(rawQuery: string): Promise<{
     const contextText = `[LIVE INTERNET WEB SEARCH & FACT RESULTS FOR "${cleanQuery}"]:\nCRITICAL: Today in Rwanda (CAT) is ${getKigaliTodayLabel()}. Answer the user's question accurately in their language using ONLY these verified real-time live facts and recent reports below. NEVER rely on outdated 2023/2024/2025 training memory and NEVER mix up weekday names and dates:\n\n${sections.join('\n\n')}`;
     const sources = [
       ...wikiRes.sources,
+      ...aiWeeklyBlock.sources.slice(0, 4),
       ...rssItems.map((it) => ({
         title: it.sourceName ? `${it.sourceName}: ${it.title}` : it.title,
         url: it.url,
@@ -1256,13 +1271,21 @@ async function startServer() {
       };
     }
 
+    const wantsAiWeekly = isAiNewsQuery(rawQuery);
+    const aiWeeklyBlock = wantsAiWeekly
+      ? buildAiWeeklyPromptContext(await fetchAiWeeklyItems(1600).catch(() => []), 6)
+      : { contextText: '', sources: [] };
+
     const englishHint = buildCleanWebSearchQuery(rawQuery);
     for (const key of availableKeys) {
       try {
         const ai = new GoogleGenAI({ apiKey: key, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
+        const promptWithAiWeekly = aiWeeklyBlock.contextText
+          ? `Perform a concise live Google Search for: "${rawQuery}" (Search query hint: "${englishHint}"). Today in Rwanda is ${getKigaliTodayLabel()}. Check BOTH other live sources via Google Search AND these latest verified updates from https://aiweekly.co/:\n\n${aiWeeklyBlock.contextText}\n\nProvide exact, verified, up-to-date AI news, facts, dates, and developments.`
+          : `Perform a concise live Google Search for: "${rawQuery}" (Search query hint: "${englishHint}"). Today in Rwanda is ${getKigaliTodayLabel()}. Provide exact, verified, up-to-date facts, dates, fixtures, scores, or news.`;
         const resp = await ai.models.generateContent({
           model: 'gemini-4-hydrogen',
-          contents: `Perform a concise live Google Search for: "${rawQuery}" (Search query hint: "${englishHint}"). Today in Rwanda is ${getKigaliTodayLabel()}. Provide exact, verified, up-to-date facts, dates, fixtures, scores, or news.`,
+          contents: promptWithAiWeekly,
           config: {
             tools: [{ googleSearch: {} }],
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -1275,6 +1298,12 @@ async function startServer() {
         const chunks = gm?.groundingChunks || [];
         const sources: Array<{ title: string; url: string }> = [];
         const seen = new Set<string>();
+        for (const awSrc of aiWeeklyBlock.sources.slice(0, 3)) {
+          if (awSrc.url && !seen.has(awSrc.url)) {
+            seen.add(awSrc.url);
+            sources.push(awSrc);
+          }
+        }
         for (const gc of chunks) {
           const uri = gc?.web?.uri || gc?.maps?.uri;
           const title = gc?.web?.title || gc?.maps?.title || uri;
@@ -3233,7 +3262,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
       const contextAwareRawQuery = (isChallengeOrFollowup || latestUserText.trim().length < 65) && recentUserTurnsText
         ? `${recentUserTurnsText} ${latestUserText}`.trim()
         : latestUserText;
-      const isExplicitWebSearchAsk = /\b(?:google|search|internet|online|news|weather|forecast|score|scores|standings|table|ranking|results?|winners?|won|next|upcoming|fixtures?|schedule|matchday|when\s+(?:is|does)|who\s+is|price|prices|exchange\s*rate|rate|latest|today|yesterday|tomorrow|current|currently|live|update|updates|trending|ceo|founder|president|prime\s*minister|version|release|released|btc|bitcoin|eth|crypto|rwf|usd|eur|stock|gold|epl|ucl|laliga|bundesliga|202[5-9]|203[0-9])\b|(?:shakish|nshakir|amakuru|ikirere|iteganyagihe|imvura|ibiciro|igiciro|idorari|ishoramari|shampiyona|champiyona|umukino|imikino|izakurikizaho|ukurikira(?:ho)?|utaha|uzakina|bazakina|amanota|ibitego|angahe|iwuhe|uwuhe|ryari|umutoza|perezida|minisitiri|uyoboye|watsinze|yatsinze|batsinze|uyu\s*munsi|mu\s*mahanga|kuri\s*internet|ubungubu)/i.test(latestUserText);
+      const isExplicitWebSearchAsk = /\b(?:google|search|internet|online|news|weather|forecast|score|scores|standings|table|ranking|results?|winners?|won|next|upcoming|fixtures?|schedule|matchday|when\s+(?:is|does)|who\s+is|price|prices|exchange\s*rate|rate|latest|today|yesterday|tomorrow|current|currently|live|update|updates|trending|ceo|founder|president|prime\s*minister|version|release|released|btc|bitcoin|eth|crypto|rwf|usd|eur|stock|gold|epl|ucl|laliga|bundesliga|aiweekly(?:\.co)?|202[5-9]|203[0-9])\b|(?:shakish|nshakir|amakuru|ikirere|iteganyagihe|imvura|ibiciro|igiciro|idorari|ishoramari|shampiyona|champiyona|umukino|imikino|izakurikizaho|ukurikira(?:ho)?|utaha|uzakina|bazakina|amanota|ibitego|angahe|iwuhe|uwuhe|ryari|umutoza|perezida|minisitiri|uyoboye|watsinze|yatsinze|batsinze|uyu\s*munsi|mu\s*mahanga|kuri\s*internet|ubungubu)/i.test(latestUserText);
       const isExplicitDeviceCommand = !isVideoLinkTurn && !isExplicitWebSearchAsk && (
         /(?:hamagar|terefon|mpamagar|oherez.*(?:sms|ubutumwa|whatsapp)|subiriz.*whatsapp|budasubij|auto[\s_-]*reply|curang.*(?:indirimbo|muzika|umuzik|miziki|youtube|lark|audiomack)|fungur(?:a|ira)\s+(?:youtube|whatsapp|lark|audiomack|camera|kamera|instagram|tiktok|spotify|maps|facebook|chrome|settings))/i.test(latestUserText)
         || /(?:^|\b(?:please|plz|can\s+you|could\s+you)\s+)(?:call|dial)\s+(?:\+?\d[\d\s-]{4,}|[a-z])/i.test(latestUserText)
@@ -3408,17 +3437,42 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
               : ['device'];
 
       let rssCache: { contextText: string; sources: Array<{ title: string; url: string }> } | null = null;
+      const wantsAiWeeklyChat = Boolean(
+        webSearchAllowed
+        && !isVideoLinkTurn
+        && !isFileOrMediaAnalysis
+        && !isExplicitDeviceCommand
+        && !isSimpleGreetingOrAck
+        && !isOfflineCodingMathDocOrCreatorTask
+        && isAiNewsQuery(contextAwareRawQuery)
+      );
+      const aiWeeklyChatContext = wantsAiWeeklyChat
+        ? buildAiWeeklyPromptContext(await fetchAiWeeklyItems(1600).catch(() => []), 7)
+        : { contextText: '', sources: [] };
 
       const needsFreshSearchCitations = isExplicitWebSearchAsk
         || isChallengeOrFollowup
         || hasExternalCoachOrNewsIntent
+        || wantsAiWeeklyChat
         || /\b(202[5-9]|203[0-9]|who\s+is\s+(?:the\s+)?(?:current|new|president|prime\s*minister|coach|manager|ceo|founder)|happening|standings|table|ranking|results?|winners?|won|next|upcoming|fixtures?|schedule|matchday|when\s+(?:is|does)|price|weather|forecast|btc|bitcoin|rwf|usd|version|release|epl|ucl|laliga|bundesliga)\b|(?:uyoboye|perezida|minisitiri|umutoza|amanota|ibitego|angahe|ikipe\s+yatsinze|ryari|ubu\s+kuri|igiciro|ibiciro|idorari|iteganyagihe|imvura|shampiyona|champiyona|umukino|imikino|izakurikizaho|ukurikira(?:ho)?|utaha|uzakina|bazakina|iwuhe|uwuhe)/i.test(contextAwareRawQuery);
 
       for (const phase of phases) {
         let phaseContents = effectiveContents;
         let phaseSources: Array<{ title: string; url: string }> = [];
 
-        if (phase === 'rss_text') {
+        if ((phase === 'search' || phase === 'hybrid') && aiWeeklyChatContext.contextText) {
+          phaseSources = aiWeeklyChatContext.sources.slice(0, 4);
+          phaseContents = [
+            ...effectiveContents.slice(0, -1),
+            {
+              role: 'user',
+              parts: [
+                ...((effectiveContents[effectiveContents.length - 1] as any)?.parts || []),
+                { text: `\n\n${aiWeeklyChatContext.contextText}` },
+              ],
+            },
+          ];
+        } else if (phase === 'rss_text') {
           if (!rssCache) {
             rssCache = await fetchLiveWebSearchContext(contextAwareRawQuery).catch(() => ({ contextText: '', sources: [] }));
           }
@@ -3521,8 +3575,11 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
               }
               const searchHint = buildCleanWebSearchQuery(contextAwareRawQuery);
               const getEffectiveSystemInstruction = (toolMode: 'search' | 'hybrid' | 'url_context' | 'device' | 'none') => {
+                const aiWeeklyDirective = wantsAiWeeklyChat && aiWeeklyChatContext.contextText
+                  ? ' Also inspect the verified https://aiweekly.co/ updates provided in the prompt while continuing to search other trusted global sources via Google Search.'
+                  : '';
                 if (toolMode === 'search' || toolMode === 'hybrid') {
-                  return `${systemInstruction}\n\n[MANDATORY LIVE GOOGLE SEARCH]: Today in Rwanda (CAT) is ${getKigaliTodayLabel()}. Whenever the user asks about current events, upcoming or live sports fixtures/scores/standings, leaders, prices, weather, software versions, or facts that may have changed, you MUST invoke the Google Search tool (even when the user writes in Kinyarwanda—translate your search query to concise English such as "${searchHint}") to retrieve verified, up-to-date real-time information before answering. NEVER say information is missing simply because a partial LiveScore table does not list it, NEVER guess from outdated training memory, and NEVER mismatch weekday names with dates.`;
+                  return `${systemInstruction}\n\n[MANDATORY LIVE GOOGLE SEARCH]: Today in Rwanda (CAT) is ${getKigaliTodayLabel()}. Whenever the user asks about current events, upcoming or live sports fixtures/scores/standings, leaders, prices, weather, software versions, or facts that may have changed, you MUST invoke the Google Search tool (even when the user writes in Kinyarwanda—translate your search query to concise English such as "${searchHint}") to retrieve verified, up-to-date real-time information before answering.${aiWeeklyDirective} NEVER say information is missing simply because a partial LiveScore table does not list it, NEVER guess from outdated training memory, and NEVER mismatch weekday names with dates.`;
                 }
                 if (phase === 'rss_text') {
                   return `${systemInstruction}\n\n[REAL-TIME CONTEXT RESPONSE]: Today in Rwanda (CAT) is ${getKigaliTodayLabel()}. Answer the user's question clearly and directly in their language using the provided real-time context and your verified knowledge. NEVER fabricate dates, fixtures, or scores.`;
