@@ -1,13 +1,33 @@
-const { app, BrowserWindow, Menu, shell } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  Tray,
+  Notification,
+  ipcMain,
+  nativeImage,
+  nativeTheme,
+  session,
+  shell,
+} = require('electron');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
 
 let mainWindow = null;
+let tray = null;
 let localServer = null;
 let localAppOrigin = '';
+let isQuitting = false;
+let currentTheme = 'light';
 
 const PREFERRED_LOCAL_PORT = 47321;
+const APP_ICON_PATH = path.join(__dirname, 'icon.png');
+
+// Required on Windows 10/11 so native toast notifications display with "Izi AI" name & icon
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.kevinai.pro');
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -161,17 +181,90 @@ function isHttpUrl(urlString) {
   }
 }
 
-async function createWindow() {
+function getAppIcon() {
+  try {
+    if (fs.existsSync(APP_ICON_PATH)) {
+      return nativeImage.createFromPath(APP_ICON_PATH);
+    }
+  } catch {}
+  return undefined;
+}
+
+function applyNativeTheme(theme) {
+  currentTheme = theme === 'dark' ? 'dark' : 'light';
+  try {
+    nativeTheme.themeSource = currentTheme;
+  } catch {}
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.setBackgroundColor(currentTheme === 'dark' ? '#0b141a' : '#efeae2');
+    } catch {}
+  }
+}
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    void createWindow({ startHidden: false });
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
+}
+
+function createTray() {
+  if (tray) return;
+  try {
+    const icon = getAppIcon();
+    const trayIcon = icon ? icon.resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
+    tray = new Tray(trayIcon);
+    tray.setToolTip('Izi AI — Background Live News & Scores Active');
+
+    const contextMenu = Menu.buildFromTemplate([
+      {
+        label: 'Open Izi AI',
+        click: () => showMainWindow(),
+      },
+      {
+        label: 'Toggle Full Screen',
+        click: () => {
+          showMainWindow();
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.setFullScreen(!mainWindow.isFullScreen());
+          }
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Quit Izi AI',
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]);
+
+    tray.setContextMenu(contextMenu);
+    tray.on('click', () => showMainWindow());
+    tray.on('double-click', () => showMainWindow());
+  } catch (err) {
+    console.warn('[Izi AI Desktop] Tray creation warning:', err);
+  }
+}
+
+async function createWindow({ startHidden = false } = {}) {
   const distDir = resolveDistDir();
   const indexPath = path.join(distDir, 'index.html');
 
-  try {
-    const started = await startLocalStaticServer(distDir);
-    localServer = started.server;
-    localAppOrigin = `http://localhost:${started.port}`;
-  } catch (err) {
-    console.warn('[Izi AI Desktop] Localhost static server failed, falling back to file://:', err);
-    localAppOrigin = '';
+  if (!localServer) {
+    try {
+      const started = await startLocalStaticServer(distDir);
+      localServer = started.server;
+      localAppOrigin = `http://localhost:${started.port}`;
+    } catch (err) {
+      console.warn('[Izi AI Desktop] Localhost static server failed, falling back to file://:', err);
+      localAppOrigin = '';
+    }
   }
 
   mainWindow = new BrowserWindow({
@@ -180,18 +273,21 @@ async function createWindow() {
     minWidth: 900,
     minHeight: 620,
     title: 'Izi AI',
+    icon: fs.existsSync(APP_ICON_PATH) ? APP_ICON_PATH : undefined,
+    frame: false,
     autoHideMenuBar: true,
     show: false,
-    backgroundColor: '#111b21',
+    backgroundColor: currentTheme === 'dark' ? '#0b141a' : '#efeae2',
     webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
       spellcheck: true,
+      backgroundThrottling: false,
     },
   });
 
-  // Hide the top application menu bar cleanly on Windows/Linux
   Menu.setApplicationMenu(null);
   mainWindow.setMenuBarVisibility(false);
 
@@ -207,13 +303,43 @@ async function createWindow() {
 
   let shown = false;
   const showWindowSafely = () => {
-    if (shown || !mainWindow || mainWindow.isDestroyed()) return;
+    if (startHidden || shown || !mainWindow || mainWindow.isDestroyed()) return;
     shown = true;
     mainWindow.show();
   };
 
   mainWindow.once('ready-to-show', showWindowSafely);
-  setTimeout(showWindowSafely, 2500);
+  if (!startHidden) {
+    setTimeout(showWindowSafely, 2500);
+  }
+
+  mainWindow.on('enter-full-screen', () => {
+    mainWindow?.webContents.send('izi-fullscreen-changed', true);
+  });
+  mainWindow.on('leave-full-screen', () => {
+    mainWindow?.webContents.send('izi-fullscreen-changed', false);
+  });
+  mainWindow.on('maximize', () => {
+    mainWindow?.webContents.send('izi-maximized-changed', true);
+  });
+  mainWindow.on('unmaximize', () => {
+    mainWindow?.webContents.send('izi-maximized-changed', false);
+  });
+
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    if (input.key === 'F11') {
+      event.preventDefault();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setFullScreen(!mainWindow.isFullScreen());
+      }
+      return;
+    }
+    if (input.key === 'Escape' && mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()) {
+      event.preventDefault();
+      mainWindow.setFullScreen(false);
+    }
+  });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (isAllowedAuthPopupUrl(url)) {
@@ -221,6 +347,7 @@ async function createWindow() {
         action: 'allow',
         overrideBrowserWindowOptions: {
           autoHideMenuBar: true,
+          backgroundColor: currentTheme === 'dark' ? '#0b141a' : '#ffffff',
           webPreferences: {
             contextIsolation: true,
             nodeIntegration: false,
@@ -250,8 +377,102 @@ async function createWindow() {
     }
   });
 
+  // Hide to Windows System Tray on close so news & live football notifications keep arriving in background
+  mainWindow.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      if (mainWindow.isFullScreen()) {
+        mainWindow.setFullScreen(false);
+      }
+      mainWindow.hide();
+    }
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
+  });
+}
+
+function registerIpcHandlers() {
+  ipcMain.on('izi-window-minimize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
+  });
+
+  ipcMain.on('izi-window-toggle-maximize', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isFullScreen()) {
+      mainWindow.setFullScreen(false);
+    } else if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize();
+    } else {
+      mainWindow.maximize();
+    }
+  });
+
+  ipcMain.on('izi-window-close-to-tray', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isFullScreen()) {
+      mainWindow.setFullScreen(false);
+    }
+    mainWindow.hide();
+  });
+
+  ipcMain.on('izi-window-quit', () => {
+    isQuitting = true;
+    app.quit();
+  });
+
+  ipcMain.handle('izi-window-set-fullscreen', (_event, flag) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    mainWindow.setFullScreen(Boolean(flag));
+    return mainWindow.isFullScreen();
+  });
+
+  ipcMain.handle('izi-window-is-fullscreen', () => {
+    return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen());
+  });
+
+  ipcMain.handle('izi-window-is-maximized', () => {
+    return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized());
+  });
+
+  ipcMain.on('izi-set-theme', (_event, theme) => {
+    applyNativeTheme(theme);
+  });
+
+  ipcMain.on('izi-set-zoom-factor', (_event, factor) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const clamped = Math.max(0.25, Math.min(3.0, Number(factor) || 1));
+    mainWindow.webContents.setZoomFactor(clamped);
+  });
+
+  ipcMain.handle('izi-get-zoom-factor', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return 1;
+    return mainWindow.webContents.getZoomFactor();
+  });
+
+  ipcMain.on('izi-show-notification', (_event, payload) => {
+    try {
+      if (!Notification.isSupported()) return;
+      const title = String(payload?.title || 'Izi AI').trim();
+      const body = String(payload?.body || '').trim();
+      const tag = payload?.tag ? String(payload.tag) : '';
+      const notif = new Notification({
+        title,
+        body,
+        icon: getAppIcon(),
+        silent: false,
+      });
+      notif.on('click', () => {
+        showMainWindow();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('izi-notification-clicked', { tag });
+        }
+      });
+      notif.show();
+    } catch (err) {
+      console.warn('[Izi AI Desktop] Notification error:', err);
+    }
   });
 }
 
@@ -260,22 +481,59 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
+    showMainWindow();
   });
 
   app.whenReady().then(() => {
-    void createWindow();
+    // Allow notifications automatically inside the desktop shell
+    try {
+      session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+        if (permission === 'notifications' || permission === 'media') {
+          callback(true);
+          return;
+        }
+        callback(true);
+      });
+      session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
+        if (permission === 'notifications') return true;
+        return true;
+      });
+    } catch {}
+
+    // Auto-start silently in background on Windows login so News & Live Scores notifications arrive automatically
+    if (app.isPackaged && (process.platform === 'win32' || process.platform === 'darwin')) {
+      try {
+        app.setLoginItemSettings({
+          openAtLogin: true,
+          args: ['--hidden'],
+        });
+      } catch {}
+    }
+
+    registerIpcHandlers();
+    createTray();
+
+    const startHidden = process.argv.includes('--hidden');
+    void createWindow({ startHidden });
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        void createWindow();
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        void createWindow({ startHidden: false });
+      } else {
+        showMainWindow();
       }
     });
   });
 
+  app.on('before-quit', () => {
+    isQuitting = true;
+  });
+
   app.on('will-quit', () => {
+    if (tray) {
+      try { tray.destroy(); } catch {}
+      tray = null;
+    }
     if (localServer) {
       try { localServer.close(); } catch {}
       localServer = null;
@@ -283,7 +541,7 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
+    if (process.platform !== 'darwin' && isQuitting) {
       app.quit();
     }
   });

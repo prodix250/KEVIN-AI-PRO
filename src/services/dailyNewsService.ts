@@ -122,9 +122,16 @@ export function triggerHeadsUpNewsNotification(briefing: DailyNewsBriefing): voi
     } catch {}
   }
 
-  // 3. Web Notification API (Browser / PWA / Desktop)
+  // 3. Desktop Electron Native Notification OR Web Notification API (Browser / PWA)
   try {
-    if ('Notification' in window) {
+    const desktopBridge = (window as any).IziDesktopBridge;
+    if (desktopBridge?.isElectron && desktopBridge?.showNotification) {
+      desktopBridge.showNotification({
+        title: briefing.title,
+        body: briefing.preview,
+        tag: `news:${briefing.slotId}`,
+      });
+    } else if ('Notification' in window) {
       if (Notification.permission === 'granted') {
         const notif = new Notification(briefing.title, {
           body: briefing.preview,

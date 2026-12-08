@@ -227,36 +227,47 @@ export function checkFootballFavoriteNotifications(
         } catch {}
       }
 
-      // 3. Web Notification API (Browser / PWA / Desktop Notification Panel)
-      if (typeof window !== 'undefined' && 'Notification' in window) {
-        const postWebNotif = () => {
+      // 3. Desktop Electron Native Notification OR Web Notification API (Browser / PWA)
+      if (typeof window !== 'undefined') {
+        const desktopBridge = (window as any).IziDesktopBridge;
+        if (desktopBridge?.isElectron && desktopBridge?.showNotification) {
           try {
-            const webNotif = new Notification(title, {
+            desktopBridge.showNotification({
+              title,
               body: message,
-              icon: match.homeTeam.logo || match.awayTeam.logo || '/assets/aistudio/image_020a0787.png',
-              tag: dedupKey,
+              tag: `football:${match.id}`,
             });
-            webNotif.onclick = () => {
-              try {
-                window.focus();
-                window.dispatchEvent(
-                  new CustomEvent('kevinLiveScoreNotificationTapped', {
-                    detail: { matchId: match.id },
-                  })
-                );
-                webNotif.close();
-              } catch {}
-            };
           } catch {}
-        };
-        if (Notification.permission === 'granted') {
-          postWebNotif();
-        } else if (Notification.permission === 'default') {
-          Notification.requestPermission()
-            .then((perm) => {
-              if (perm === 'granted') postWebNotif();
-            })
-            .catch(() => {});
+        } else if ('Notification' in window) {
+          const postWebNotif = () => {
+            try {
+              const webNotif = new Notification(title, {
+                body: message,
+                icon: match.homeTeam.logo || match.awayTeam.logo || '/assets/aistudio/image_020a0787.png',
+                tag: dedupKey,
+              });
+              webNotif.onclick = () => {
+                try {
+                  window.focus();
+                  window.dispatchEvent(
+                    new CustomEvent('kevinLiveScoreNotificationTapped', {
+                      detail: { matchId: match.id },
+                    })
+                  );
+                  webNotif.close();
+                } catch {}
+              };
+            } catch {}
+          };
+          if (Notification.permission === 'granted') {
+            postWebNotif();
+          } else if (Notification.permission === 'default') {
+            Notification.requestPermission()
+              .then((perm) => {
+                if (perm === 'granted') postWebNotif();
+              })
+              .catch(() => {});
+          }
         }
       }
 
