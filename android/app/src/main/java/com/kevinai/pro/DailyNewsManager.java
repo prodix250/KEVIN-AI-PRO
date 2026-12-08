@@ -478,7 +478,7 @@ public final class DailyNewsManager {
                         "Izi AI Daily News & Briefings",
                         NotificationManager.IMPORTANCE_HIGH
                 );
-                channel.setDescription("Amakuru agezweho ya Izi AI (06:00 Tech, 12:00 Isi & Sport, 15:00 Ubusesenguzi bwa Siporo, 18:00 Tech, 20:00 Rwanda)");
+                channel.setDescription("Amakuru agezweho ya Izi AI (06:00 Tech & AI, 12:00 Isi & Sport, 15:00 Ubusesenguzi bwa Siporo, 18:00 Showbiz, 20:00 Rwanda)");
                 channel.enableVibration(true);
                 channel.setVibrationPattern(new long[]{0, 260, 120, 260});
                 channel.enableLights(true);
@@ -661,12 +661,13 @@ public final class DailyNewsManager {
             };
         } else {
             scheduledLabel = "18:00";
-            titleRw = "Ibyiriwe mu Ikoranabuhanga & AI (Nimugoroba)";
-            emoji = "🌆🤖";
-            category = "tech_ai";
+            titleRw = "Amakuru ya Showbiz & Imyidagaduro (Saa Kumi n'Ebyiri)";
+            emoji = "🎬🎤";
+            category = "showbiz";
             rssUrls = new String[] {
-                    "https://news.google.com/rss/search?q=(%22artificial+intelligence%22+OR+OpenAI+OR+Google+AI+OR+Anthropic+OR+AI+release)+when:1d&hl=en&gl=US&ceid=US:en",
-                    "https://news.google.com/rss/search?q=(technology+news+OR+software+update+OR+Apple+OR+Microsoft+OR+Nvidia+OR+Meta)+when:1d&hl=en&gl=US&ceid=US:en"
+                    "https://news.google.com/rss/search?q=(entertainment+OR+music+OR+celebrity+OR+Hollywood+OR+Billboard+OR+concert+OR+album+OR+singer)+when:1d&hl=en&gl=US&ceid=US:en",
+                    "https://news.google.com/rss/search?q=(movies+OR+cinema+OR+%22box+office%22+OR+Netflix+OR+film+OR+dance+OR+showbiz)+when:1d&hl=en&gl=US&ceid=US:en",
+                    "https://news.google.com/rss/search?q=(InyaRwanda+OR+%22Rwanda+music%22+OR+%22Rwandan+artist%22+OR+imyidagaduro+OR+%22Rwanda+showbiz%22)+when:2d&hl=en&gl=RW&ceid=RW:en"
             };
         }
 
@@ -714,7 +715,7 @@ public final class DailyNewsManager {
         } else if ("evening_rwanda".equals(slotKey)) {
             slotPrompt = "Tangira uti: \"Mwiriwe neza! 🇷🇼📰 Dore amakuru mashya yo mu Rwanda hose n'uko byiriwe byifashe hirya no hino mu duce tw'igihugu uyu munsi:\"\nIbanze ku makuru mashya y'ukuri yiriwe avugwa mu Mujyi wa Kigali no mu ntara zose z'u Rwanda.";
         } else {
-            slotPrompt = "Tangira uti: \"Mwiriwe neza! 🌆🤖 Dore amakuru mashya y'ikoranabuhanga na AI yiriwe avugwa uyu munsi ku isi:\"\nTanga inkuru 4-6 z'ukuri z'ibyiriwe bivugwa mu ikoranabuhanga na AI.";
+            slotPrompt = "Tangira uti: \"Mwiriwe neza! 🎬🎤 Dore amakuru mashya ya Showbiz n'imyidagaduro (abahanzi, filime, imbyino n'ibyamamare) yavugwaga uyu munsi ku isi no mu Rwanda:\"\nTanga inkuru 4-5 zisobanutse neza z'ibya showbiz ku isi uyu munsi, wongerereho ingingo 1-2 z'uko showbiz yo mu Rwanda ihagaze uyu munsi.";
         }
 
         String fullPrompt = slotPrompt + "\n\nAMAKURU MASHYA YABONETSE KURI INTERNET:\n"

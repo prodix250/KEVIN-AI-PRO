@@ -1833,6 +1833,8 @@ export default function App() {
   const chatSyncTimerRef = useRef<number | null>(null);
   const [chatTrashItems, setChatTrashItems] = useState<CloudChatTrashSession[]>([]);
   const [showChatTrashModal, setShowChatTrashModal] = useState(false);
+  const [trashCountdownNowMs, setTrashCountdownNowMs] = useState<number>(() => Date.now());
+  const autoPurgingTrashIdsRef = useRef<Set<string>>(new Set());
   const [isLoadingChatTrash, setIsLoadingChatTrash] = useState(false);
   const [restoringTrashId, setRestoringTrashId] = useState<string | null>(null);
   const [deletingTrashId, setDeletingTrashId] = useState<string | null>(null);
@@ -2919,6 +2921,7 @@ export default function App() {
   };
 
   const toggleRecording = async (startingText = composerRef.current?.getText() || '') => {
+    if (currentSessionId === NEWS_CHANNEL_SESSION_ID) return;
     if (isRecording) {
       stopRecording();
     } else {
@@ -2933,9 +2936,11 @@ export default function App() {
     }
   };
   composerToggleRecordingRef.current = (currentText: string) => {
+    if (currentSessionIdRef.current === NEWS_CHANNEL_SESSION_ID) return;
     void toggleRecording(currentText);
   };
   composerOpenLiveVoiceRef.current = () => {
+    if (currentSessionIdRef.current === NEWS_CHANNEL_SESSION_ID) return;
     navigateModalStep(null, 'liveVoice');
   };
 
@@ -4363,6 +4368,10 @@ export default function App() {
   const openNewsChannel = () => {
     stopReplySpeech();
     setVoiceMenuMsgId(null);
+    setEmojiPickerOpen(false);
+    setAttachmentPopupOpen(false);
+    setAttachedImages([]);
+    setAttachedImage(null);
     const existingNews = sessions.find(isNewsChannelSession);
     if (!existingNews) {
       const created: ChatSession = {
@@ -4395,6 +4404,14 @@ export default function App() {
       }
     }, 140);
   };
+
+  useEffect(() => {
+    if (currentSessionId !== NEWS_CHANNEL_SESSION_ID) return;
+    setEmojiPickerOpen(false);
+    setAttachmentPopupOpen(false);
+    setAttachedImages([]);
+    setAttachedImage(null);
+  }, [currentSessionId]);
 
   const GUEST_CHAT_TRASH_STORAGE_KEY = 'izi_ai_guest_chat_trash_v1';
 
@@ -4468,7 +4485,68 @@ export default function App() {
     setChatTrashItems(readGuestChatTrash());
   };
 
+  const formatTrashCountdown = (msLeft: number): string => {
+    const safeMs = Math.max(0, msLeft);
+    if (safeMs <= 0) return '0s left';
+    const totalSeconds = Math.floor(safeMs / 1000);
+    const days = Math.floor(totalSeconds / 86400);
+    const hours = Math.floor((totalSeconds % 86400) / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    if (days > 0) {
+      return `${days}d ${pad2(hours)}h ${pad2(minutes)}m ${pad2(seconds)}s left`;
+    }
+    if (hours > 0) {
+      return `${hours}h ${pad2(minutes)}m ${pad2(seconds)}s left`;
+    }
+    if (minutes > 0) {
+      return `${minutes}m ${pad2(seconds)}s left`;
+    }
+    return `${seconds}s left`;
+  };
+
+  useEffect(() => {
+    if (!showChatTrashModal) return;
+    setTrashCountdownNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setTrashCountdownNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [showChatTrashModal]);
+
+  useEffect(() => {
+    if (!showChatTrashModal || chatTrashItems.length === 0) return;
+    const expiredIds = chatTrashItems
+      .filter((item) => {
+        const expiresAt = item.expiresAtMs || (item.deletedAtMs ? item.deletedAtMs + CHAT_TRASH_RETENTION_MS : 0);
+        return expiresAt > 0 && expiresAt <= trashCountdownNowMs && !autoPurgingTrashIdsRef.current.has(item.trashId);
+      })
+      .map((item) => item.trashId);
+
+    if (expiredIds.length === 0) return;
+    expiredIds.forEach((id) => autoPurgingTrashIdsRef.current.add(id));
+
+    const expiredSet = new Set(expiredIds);
+    setChatTrashItems((prev) => {
+      const remaining = prev.filter((item) => !expiredSet.has(item.trashId));
+      const targetUid = auth.currentUser?.uid || authUid;
+      if (!targetUid || auth.currentUser?.uid !== targetUid) {
+        writeGuestChatTrash(remaining);
+      }
+      return remaining;
+    });
+
+    const targetUid = auth.currentUser?.uid || authUid;
+    if (targetUid && auth.currentUser?.uid === targetUid) {
+      void permanentlyDeleteTrashItemsFromCloud(targetUid, expiredIds).catch((err) => {
+        console.warn('Auto-purge expired chat trash warning:', err);
+      });
+    }
+  }, [showChatTrashModal, trashCountdownNowMs, chatTrashItems, authUid]);
+
   const openChatTrashModal = () => {
+    setTrashCountdownNowMs(Date.now());
     navigateModalStep('drawer', 'chatTrash');
     void refreshChatTrashList();
   };
@@ -5120,6 +5198,10 @@ export default function App() {
     audioMimeType?: string,
     audioUrl?: string
   ) => {
+    if (currentSessionIdRef.current === NEWS_CHANNEL_SESSION_ID || currentSessionId === NEWS_CHANNEL_SESSION_ID) {
+      showToastMessage("Iki gice cy'amakuru kirafunze — ntushobora kohereza ubutumwa hano.");
+      return;
+    }
     const textToSend = overrideInput !== undefined ? overrideInput : (composerRef.current?.getText() || '');
     if (textToSend.trim() === '' && attachedImages.length === 0 && !attachedImage && !overrideAttachment) return;
     
@@ -5617,6 +5699,7 @@ export default function App() {
   };
 
   const handleRetryMessage = async (kevinMessageId: string) => {
+    if (currentSessionIdRef.current === NEWS_CHANNEL_SESSION_ID || currentSessionId === NEWS_CHANNEL_SESSION_ID) return;
     if (isGenerating) return;
     stopReplySpeech();
     setVoiceMenuMsgId(null);
@@ -7178,9 +7261,12 @@ export default function App() {
                   </div>
                 ) : (
                   chatTrashItems.map((item) => {
-                    const msLeft = Math.max(0, item.expiresAtMs - Date.now());
-                    const daysLeft = Math.max(1, Math.ceil(msLeft / (24 * 60 * 60 * 1000)));
-                    const isExpiringSoon = daysLeft <= 2;
+                    const effectiveExpiresAtMs =
+                      item.expiresAtMs ||
+                      (item.deletedAtMs ? item.deletedAtMs + CHAT_TRASH_RETENTION_MS : trashCountdownNowMs + CHAT_TRASH_RETENTION_MS);
+                    const msLeft = Math.max(0, effectiveExpiresAtMs - trashCountdownNowMs);
+                    const isExpiringSoon = msLeft <= 2 * 24 * 60 * 60 * 1000;
+                    const countdownLabel = formatTrashCountdown(msLeft);
                     const isRestoringThis = restoringTrashId === item.trashId;
                     const isDeletingThis = deletingTrashId === item.trashId;
 
@@ -7204,14 +7290,15 @@ export default function App() {
                             )}
                           </div>
                           <span
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md shrink-0 flex items-center gap-1 ${
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md shrink-0 flex items-center gap-1 tabular-nums whitespace-nowrap ${
                               isExpiringSoon
                                 ? 'bg-red-500/15 text-red-600 dark:text-red-400'
                                 : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                             }`}
+                            title={`Auto-deletes on ${new Date(effectiveExpiresAtMs).toLocaleString()}`}
                           >
-                            <Clock size={10} />
-                            <span>{daysLeft} {daysLeft === 1 ? 'day' : 'days'} left</span>
+                            <Clock size={10} className="shrink-0" />
+                            <span>{countdownLabel}</span>
                           </span>
                         </div>
 
@@ -7396,7 +7483,7 @@ export default function App() {
               </h2>
               <p className="text-sm text-gray-600 dark:text-[#8696a0] max-w-md leading-relaxed">
                 {newsEnabled
-                  ? 'Hano ni ho amakuru mashya yose azajya aza buri gihe (06:00, 12:00, 15:00, 18:00, 20:00) atabangamiye ibiganiro byawe bya buri munsi.'
+                  ? "Hano ni ho amakuru mashya yose azajya aza buri gihe (06:00 Tech/AI, 12:00 Siporo, 15:00 Matches, 18:00 Showbiz) atabangamiye ibiganiro byawe bya buri munsi."
                   : 'Amakuru mashya ya buri munsi arafunze kuri ubu. Kanda buto iri hasi kugira ngo uyafungure (Enable News).'}
               </p>
               <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
@@ -8095,19 +8182,21 @@ export default function App() {
                             </button>
                           </div>
 
-                          <button
-                            type="button"
-                            disabled={isGenerating}
-                            onClick={() => void handleRetryMessage(message.id)}
-                            title="Ongera usubize (Retry)"
-                            className={`cursor-pointer p-0.5 rounded transition-colors flex items-center ${
-                              isGenerating
-                                ? 'opacity-40 cursor-not-allowed'
-                                : 'hover:text-gray-800 dark:hover:text-gray-200'
-                            }`}
-                          >
-                            <RotateCcw size={12} />
-                          </button>
+                          {currentSessionId !== NEWS_CHANNEL_SESSION_ID && (
+                            <button
+                              type="button"
+                              disabled={isGenerating}
+                              onClick={() => void handleRetryMessage(message.id)}
+                              title="Ongera usubize (Retry)"
+                              className={`cursor-pointer p-0.5 rounded transition-colors flex items-center ${
+                                isGenerating
+                                  ? 'opacity-40 cursor-not-allowed'
+                                  : 'hover:text-gray-800 dark:hover:text-gray-200'
+                              }`}
+                            >
+                              <RotateCcw size={12} />
+                            </button>
+                          )}
                         </>
                       )}
                       <span>{message.timestamp}</span>
@@ -8259,6 +8348,26 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+        {currentSessionId === NEWS_CHANNEL_SESSION_ID ? (
+          <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl bg-white/95 dark:bg-[#111b21]/95 border border-gray-200 dark:border-[#2f3b43] shadow-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-gray-100 dark:bg-[#202c33] text-gray-600 dark:text-[#8696a0] flex items-center justify-center shrink-0">
+                <Lock size={14} />
+              </div>
+              <p className="text-xs font-semibold text-gray-600 dark:text-[#8696a0] truncate">
+                Read-only news updates
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={startNewChat}
+              className="shrink-0 px-3 py-1.5 rounded-xl bg-[#00a884] hover:bg-[#075E54] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+            >
+              Baza Izi AI
+            </button>
+          </div>
+        ) : (
+        <>
         {attachedImages.length > 0 && (
           <div className="flex gap-2 overflow-x-auto bg-white dark:bg-[#2a3942] p-2.5 rounded-xl border border-gray-200 dark:border-[#222e35] shadow-sm mx-2 mb-1">
             {attachedImages.map((attachment, index) => (
@@ -8484,6 +8593,8 @@ export default function App() {
               <span className="text-white font-medium text-[10px]">Google Drive</span>
             </button>
           </div>
+        )}
+        </>
         )}
       </footer>
       {/* About Modal */}
@@ -9097,7 +9208,7 @@ export default function App() {
                     className="w-full bg-gray-50 dark:bg-[#111b21] text-gray-900 dark:text-[#e9edef] px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-[#2f3b43] focus:border-[#00a884] focus:outline-none text-sm transition-all placeholder:text-gray-400 dark:placeholder:text-gray-500 resize-none"
                   />
                   <p className="mt-1.5 text-[11px] text-gray-500 dark:text-[#8696a0]">
-                    Ibi bikoreshwa ku makuru Izi AI yohereza buri munsi (06:00, 12:00, 15:00 na 18:00).
+                    Ibi bikoreshwa ku makuru Izi AI yohereza buri munsi (06:00 Tech/AI, 12:00 Siporo, 15:00 Matches, 18:00 Showbiz).
                   </p>
                 </div>
 

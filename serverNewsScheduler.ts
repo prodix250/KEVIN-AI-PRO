@@ -243,7 +243,7 @@ async function fetchFreshRssForSlot(
   cleanCustomNews = ''
 ): Promise<RssArticleItem[]> {
   const nowMs = Date.now();
-  const maxAgeHours = slotKey === 'evening_tech' ? 14 : 18;
+  const maxAgeHours = slotKey === 'evening_tech' ? 30 : 18;
   const minPubMs = nowMs - maxAgeHours * 3600 * 1000;
 
   const baseFeedUrls =
@@ -268,6 +268,15 @@ async function fetchFreshRssForSlot(
           'https://news.google.com/rss/search?q=(Rwanda+news+OR+IGIHE+OR+%22Kigali+Today%22+OR+RBA+OR+%22New+Times+Rwanda%22+OR+Umuseke)+when:1d&hl=en&gl=RW&ceid=RW:en',
           'https://news.google.com/rss/search?q=(Rwanda+OR+%22Northern+Province%22+OR+%22Southern+Province%22+OR+%22Eastern+Province%22+OR+%22Western+Province%22+OR+Amajyaruguru+OR+Amajyepfo+OR+Iburasirazuba+OR+Iburengerazuba)+when:1d&hl=en&gl=RW&ceid=RW:en',
         ]
+      : slotKey === 'evening_tech'
+      ? [
+          // Global Showbiz & Entertainment (Artists, Music, Celebrities, Concerts, Awards)
+          'https://news.google.com/rss/search?q=(entertainment+OR+music+OR+celebrity+OR+Hollywood+OR+Billboard+OR+Grammy+OR+concert+OR+album+OR+singer+OR+Afrobeats)+when:1d&hl=en&gl=US&ceid=US:en',
+          // Global Movies, Film, Series, Dance & Pop Culture
+          'https://news.google.com/rss/search?q=(movies+OR+cinema+OR+%22box+office%22+OR+Netflix+OR+film+OR+trailer+OR+dance+OR+choreography+OR+showbiz)+when:1d&hl=en&gl=US&ceid=US:en',
+          // Rwanda Showbiz, Artists, Music, Film, Dance & Entertainment
+          'https://news.google.com/rss/search?q=(InyaRwanda+OR+%22Rwanda+music%22+OR+%22Rwandan+artist%22+OR+imyidagaduro+OR+%22Rwanda+showbiz%22+OR+%22Rwanda+entertainment%22+OR+%22Bruce+Melodie%22+OR+%22The+Ben%22+OR+Meddy+OR+Kigali+concert)+when:2d&hl=en&gl=RW&ceid=RW:en',
+        ]
       : [
           // Technology & AI global breaking news (overnight or today)
           'https://news.google.com/rss/search?q=(%22artificial+intelligence%22+OR+OpenAI+OR+Google+AI+OR+Anthropic+OR+new+AI+model+OR+AI+release)+when:1d&hl=en&gl=US&ceid=US:en',
@@ -277,7 +286,6 @@ async function fetchFreshRssForSlot(
 
   const includeAiWeekly =
     slotKey === 'morning_tech' ||
-    slotKey === 'evening_tech' ||
     isAiNewsQuery(cleanCustomNews);
 
   const customFeedUrl = buildCustomNewsRssUrl(cleanCustomNews);
@@ -302,13 +310,14 @@ async function fetchFreshRssForSlot(
   const customAsksSports = Boolean(
     cleanCustomNews && /\b(sport|sports|siporo|imikino|football|soccer|umupira|arsenal|chelsea|liverpool|barcelona|madrid|bayern|psg|nba|mlb|nfl|uefa|premier|champions)\b/i.test(cleanCustomNews)
   );
-  const isTechSlot = slotKey === 'morning_tech' || slotKey === 'evening_tech';
+  const isTechSlot = slotKey === 'morning_tech';
 
   const filterList = (list: RssArticleItem[], isCustom: boolean): RssArticleItem[] => {
     const kept: RssArticleItem[] = [];
     for (const item of list) {
       if (item.pubMs < minPubMs) continue;
       if (!isCustom && (slotKey === 'noon_world' || slotKey === 'afternoon_sports_analysis') && isTechOrAiArticle(item.title)) continue;
+      if (!isCustom && slotKey === 'evening_tech' && isSportsHeadline(item.title)) continue;
       if (isCustom && isTechSlot && !customAsksSports && isSportsHeadline(item.title) && !isTechOrAiArticle(item.title)) continue;
       if (slotKey === 'evening_tech' && morningUsed.has(item.url)) continue;
 
@@ -489,15 +498,18 @@ ${articlesBlock}`,
 
   return {
     systemInstruction,
-    userPrompt: `Tegura ubutumwa bwa nimugoroba saa kumi n'ebyiri (18:00 / 6:00 PM Rwanda) bw'amakuru mashya y'IBYIRIWE BIVUGWA MU IKORANABUHANGA n'UBWENGE BUKORANO (AI) uyu munsi ku isi yose.
-Ibyo ubandikaho:
-- Tangira uti: "Mwiriwe neza! 🌆🤖 Dore amakuru mashya y'ikoranabuhanga na AI yiriwe avugwa uyu munsi ku isi:"
-- Garagaza gusa inkuru 4-6 zitandukanye z'ibiriwe bivugwa uyu munsi mu ikoranabuhanga na AI (ibishya byasohotse uyu munsi muri AI, amavugurura mashya, ibyabereye mu bigo bikomeye by'ikoranabuhanga, n'ibindi bishya).
-- Buri ngingo igomba kugira umutwe w'umukara (bold) n'interuro 3 kugeza kuri 4 zisobanura inkuru mu buryo burambuye kandi bwumvikana neza (amazina y'ibikoresho/porogaramu, abayobozi, inama/amatariki n'impamvu zabyo).
-- NTUSHIRMO amakuru ashaje cyangwa gusubiramo inkuru imwe kabiri.
-- Soza uvuga uti "Niba wifuza, nshobora:" maze utange ibintu 2 wabasobanurira birambuye ku nkuru zivuzwe.
+    userPrompt: `Tegura ubutumwa bwa saa kumi n'ebyiri z'umugoroba (18:00 / 6:00 PM Rwanda) bw'AMAKURU MASHYA YA SHOWBIZ N'IMYIDAGADURO (Abahanzi, Indirimbo, Filime, Imbyino/Dance, Ibitaramo n'Ibyamamare) yavugwaga uyu munsi.
+Ibyo ubandikaho mu buryo burambuye kandi busobanutse neza cyane:
+- Tangira uti: "Mwiriwe neza! 🎬🎤 Dore amakuru mashya ya Showbiz n'imyidagaduro (abahanzi, filime, imbyino n'ibyamamare) yavugwaga uyu munsi ku isi no mu Rwanda:"
+- IGICE CYA 1 — SHOWBIZ KU MUGABANE W'ISI MURI RUSANGE (Ingingo 4 kugeza kuri 5 zihagije kandi zisobanuye neza cyane):
+  * Vuga amakuru nyayo yavugwaga uyu munsi ku isi muri Showbiz: ibishya by'abahanzi n'indirimbo/album/ibitaramo, ibishya muri sinema na filime (Hollywood, Netflix, box office, series), imbyino zigezweho (dance/choreography), n'ibyaranze ibyamamare muri entertainment uyu munsi.
+  * Buri ngingo igomba kugira umutwe w'umukara (bold) n'interuro 3 kugeza kuri 4 zisobanutse neza cyane zivuga amazina nyayo y'abahanzi, abakinnyi ba filime, ibikorwa/indirimbo/filime byabo, ibyabaye n'impamvu bivugwa uyu munsi.
+- IGICE CYA 2 — UKO SHOWBIZ YO MU RWANDA IHAGAZE UYU MUNSI (Ingingo 1 kugeza kuri 2 zigufi ariko zisobanutse neza):
+  * Nyuma y'amakuru yo ku isi, shyiraho agace ka Showbiz yo mu Rwanda kagaragaza uko imyidagaduro mu Rwanda ihagaze uyu munsi: amakuru mashya y'abahanzi nyarwanda, indirimbo nshya, ibitaramo, filime, imbyino cyangwa ibikorwa by'imyidagaduro byavuzwe uyu munsi mu Rwanda (uhereye ku makuru y'ukuri yabonetse gusa—ntukabeshye cyangwa ngo uhimbe!).
+- NTUSHIRMO amakuru ashaje, politiki zidasobanutse cyangwa AI/tech, kandi ntugasubiremo inkuru imwe kabiri.
+- Ntugasoze ubaza umukoresha ngo agusubize muri iki gice cy'amakuru; soza gusa n'interuro ngufi ishimangira incamake ya showbiz y'uyu munsi.
 
-AMAKURU MASHYA YABONETSE KURI INTERNET:
+AMAKURU MASHYA YA SHOWBIZ N'IMYIDAGADURO YABONETSE KURI INTERNET:
 ${articlesBlock}`,
   };
 }
@@ -545,7 +557,7 @@ export async function generateOrGetBriefingForSlot(
   const cacheKey = makeBriefingCacheKey(slotId, customSig);
 
   const existing = briefingCache.get(cacheKey);
-  if (existing && !forceGenerate) {
+  if (existing && !forceGenerate && !(slotKey === 'evening_tech' && existing.category !== 'showbiz')) {
     return existing;
   }
 
@@ -692,9 +704,11 @@ export async function generateOrGetBriefingForSlot(
                 ? 'world_sports'
                 : slotKey === 'afternoon_sports_analysis'
                   ? 'sports_analysis'
-                  : slotKey === 'evening_rwanda'
-                    ? 'rwanda_news'
-                    : 'tech_ai',
+                  : slotKey === 'evening_tech'
+                    ? 'showbiz'
+                    : slotKey === 'evening_rwanda'
+                      ? 'rwanda_news'
+                      : 'tech_ai',
               ...(customSig !== 'default' ? { customSig } : {}),
             };
             briefingCache.set(cacheKey, briefing);

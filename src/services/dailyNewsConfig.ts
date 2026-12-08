@@ -21,7 +21,7 @@ export interface DailyNewsBriefing {
   sources: Array<{ title: string; url: string }>;
   generatedAtMs: number;
   scheduledAtMs: number;
-  category: 'tech_ai' | 'world_sports' | 'sports_analysis' | 'rwanda_news';
+  category: 'tech_ai' | 'world_sports' | 'sports_analysis' | 'showbiz' | 'rwanda_news';
 }
 
 export const DAILY_NEWS_SLOTS: DailyNewsSlotMeta[] = [
@@ -57,9 +57,9 @@ export const DAILY_NEWS_SLOTS: DailyNewsSlotMeta[] = [
     hourKigali: 18,
     minuteKigali: 0,
     scheduledLabel: '18:00',
-    titleRw: "Ibyiriwe mu Ikoranabuhanga & AI (Nimugoroba)",
-    categoryLabel: 'Tech & AI',
-    emoji: '🌆🤖',
+    titleRw: "Amakuru ya Showbiz & Imyidagaduro (Saa Kumi n'Ebyiri)",
+    categoryLabel: 'Showbiz & Entertainment',
+    emoji: '🎬🎤',
   },
   {
     key: 'evening_rwanda',
