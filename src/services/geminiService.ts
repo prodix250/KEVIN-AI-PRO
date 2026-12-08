@@ -910,8 +910,8 @@ export async function compressImageToAttachment(
   file: Blob,
   options?: { name?: string; mimeType?: string; maxDim?: number; quality?: number }
 ): Promise<AttachmentItem> {
-  const maxDim = options?.maxDim ?? 1280;
-  const quality = options?.quality ?? 0.82;
+  const maxDim = options?.maxDim ?? 1024;
+  const quality = options?.quality ?? 0.78;
   const fileName = options?.name || (file instanceof File ? file.name : '') || `image_${Date.now()}.jpg`;
   const origType = options?.mimeType || file.type || 'image/jpeg';
 
@@ -3105,22 +3105,11 @@ export async function sendMessageToGemini(
 
   const activeUid = auth.currentUser?.uid || '';
   const memoryEnabled = isAiMemoryEnabled();
-  let userMemoriesList: UserMemoryItem[] = activeUid ? getCachedUserMemories(activeUid) : [];
+  const userMemoriesList: UserMemoryItem[] = activeUid ? getCachedUserMemories(activeUid) : [];
   let userMemoriesContext = '';
   if (activeUid && memoryEnabled && advancedSettings.referenceRecordHistory) {
-    if (userMemoriesList.length > 0) {
-      void fetchUserMemoriesFromCloud(activeUid).catch(() => {});
-    } else {
-      try {
-        userMemoriesList = await Promise.race([
-          fetchUserMemoriesFromCloud(activeUid),
-          new Promise<UserMemoryItem[]>((resolve) => setTimeout(() => resolve(getCachedUserMemories(activeUid)), 450)),
-        ]);
-      } catch (memErr) {
-        console.warn('Firestore AI memory fetch fallback to cache:', memErr);
-        userMemoriesList = getCachedUserMemories(activeUid);
-      }
-    }
+    // Never block chat dispatch waiting on Firestore; use local cache immediately and refresh in background
+    void fetchUserMemoriesFromCloud(activeUid).catch(() => {});
     userMemoriesContext = formatMemoriesForSystemPrompt(
       userMemoriesList,
       trimmedLatest,
@@ -3249,6 +3238,22 @@ export async function sendMessageToGemini(
       }
     }
 
+    if (buffer.trim()) {
+      try {
+        const trailing = JSON.parse(buffer.trim());
+        if (trailing.type === 'text' && trailing.text) {
+          streamedText += trailing.text;
+          onChunk?.(trailing.text);
+        } else if (trailing.type === 'error') {
+          throw new Error(trailing.error || 'Stream error');
+        }
+      } catch (trailErr: any) {
+        if (trailErr instanceof Error && trailErr.message && !/Unexpected token|JSON/i.test(trailErr.message)) {
+          throw trailErr;
+        }
+      }
+    }
+
     if (streamedSources.length === 0) {
       const textSources = extractMarkdownUrls(streamedText);
       if (textSources.length > 0) {
@@ -3287,7 +3292,7 @@ export async function sendMessageToGemini(
       fullResponse = fallbackResult.streamedText;
       actions = fallbackResult.streamedActions;
     } else if (isHighDemand) {
-      await new Promise((r) => setTimeout(r, isApk ? 450 : 850));
+      await new Promise((r) => setTimeout(r, 350));
       const retryResult = await executeChatRequest(contents, hasAudioAttachment);
       fullResponse = retryResult.streamedText;
       actions = retryResult.streamedActions;
@@ -3355,6 +3360,7 @@ export function connectGeminiLiveSession(callbacks: GeminiLiveSessionCallbacks) 
   }
 
   const httpEndpoint = resolveApiEndpoint('/api/live');
+
   let wsUrl = '';
   if (httpEndpoint.startsWith('https://')) {
     wsUrl = `wss://${httpEndpoint.slice('https://'.length)}`;
@@ -3527,6 +3533,7 @@ export async function searchGoogleGrounded(query: string): Promise<{
 }> {
   const customApiKey = getUserCustomApiKey();
   const customApiKeys = getGeminiApiKeysArray();
+
   try {
     const res = await fetchApiWithStaticFallback('/api/web-search', {
       method: 'POST',

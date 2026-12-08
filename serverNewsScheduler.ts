@@ -465,7 +465,7 @@ ${articlesBlock}`,
   };
 }
 
-const NEWS_MODELS_TO_TRY = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+const NEWS_MODELS_TO_TRY = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
 const modelKeyCooldownUntil = new Map<string, number>();
 const invalidNewsApiKeys = new Set<string>();
 const slotCooldownUntil = new Map<string, number>();

@@ -289,6 +289,12 @@ function getEndpoint(path: string): string {
   return resolveApiEndpoint(path);
 }
 
+function shouldUseBackendLiveScoresEndpoint(): boolean {
+  const configuredBase = (import.meta as any).env?.VITE_API_BASE_URL?.trim?.() || '';
+  if (configuredBase) return true;
+  return !isCapacitorApkRuntime();
+}
+
 function formatKigaliDateParts(date: Date): { year: string; month: string; day: string } {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
@@ -352,6 +358,10 @@ async function fetchJsonSafe(url: string, timeoutMs = 10_000): Promise<any | nul
   try {
     const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) return null;
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (url.includes('/api/') && contentType.includes('text/html')) {
+      return null;
+    }
     return await res.json();
   } catch {
     return null;
@@ -589,13 +599,15 @@ export async function fetchRealFootballScores(forceRefresh = false): Promise<Liv
     const isApk = isCapacitorApkRuntime();
 
     if (!isApk) {
-      const data = await fetchJsonSafe(
-        getEndpoint(`/api/live-scores${forceRefresh ? '?refresh=1' : ''}`),
-        15_000
-      );
-      if (data && Array.isArray(data.matches) && data.matches.length > 0) {
-        saveCachedFootballScores(data);
-        return data;
+      if (shouldUseBackendLiveScoresEndpoint()) {
+        const data = await fetchJsonSafe(
+          getEndpoint(`/api/live-scores${forceRefresh ? '?refresh=1' : ''}`),
+          12_000
+        );
+        if (data && Array.isArray(data.matches) && data.matches.length > 0) {
+          saveCachedFootballScores(data);
+          return data;
+        }
       }
 
       const direct = await fetchDirectFromEspnClient();
@@ -658,7 +670,7 @@ export async function fetchRealMatchDetail(
 ): Promise<LiveMatchDetail | null> {
   const isApk = isCapacitorApkRuntime();
 
-  if (!isApk) {
+  if (!isApk && shouldUseBackendLiveScoresEndpoint()) {
     const data = await fetchJsonSafe(
       getEndpoint(`/api/live-scores/match?league=${encodeURIComponent(leagueSlug)}&eventId=${encodeURIComponent(eventId)}`),
       12_000
@@ -851,7 +863,7 @@ export async function fetchRealLeagueStandings(
   leagueSlug: string
 ): Promise<LeagueStandingsResponse> {
   const isApk = isCapacitorApkRuntime();
-  if (!isApk) {
+  if (!isApk && shouldUseBackendLiveScoresEndpoint()) {
     const data = await fetchJsonSafe(
       getEndpoint(`/api/live-scores/standings?league=${encodeURIComponent(leagueSlug)}`),
       10_000
@@ -1059,7 +1071,7 @@ export async function fetchRealTeamProfile(
 ): Promise<TeamFullProfile | null> {
   const isApk = isCapacitorApkRuntime();
 
-  if (!isApk) {
+  if (!isApk && shouldUseBackendLiveScoresEndpoint()) {
     const data = await fetchJsonSafe(
       getEndpoint(`/api/live-scores/team?league=${encodeURIComponent(leagueSlug)}&teamId=${encodeURIComponent(teamId)}`),
       12_000

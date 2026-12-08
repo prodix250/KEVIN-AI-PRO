@@ -153,7 +153,6 @@ async function synthesizeChunkAudioUrl(
   const customApiKey = getUserCustomApiKey();
   const customApiKeys = getGeminiApiKeysArray();
 
-  // Call server-side /api/tts endpoint
   const res = await fetch(resolveApiEndpoint('/api/tts'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -56,6 +56,7 @@ import {
 } from './services/libraryRetrievalService';
 import { ChatScrollIndicator } from './components/ChatScrollIndicator';
 import { COUNTRY_CODES, CountryFlag } from './components/CountryFlag';
+import { createSmoothTokenStreamer, type SmoothTokenStreamer } from './utils/smoothTokenStreamer';
 
 function SoccerPlayerShootingIcon({
   className = 'w-5 h-5',
@@ -258,8 +259,8 @@ const createImageAttachment = async (file: File): Promise<AttachmentItem> => {
   return compressImageToAttachment(file, {
     name: file.name,
     mimeType: file.type || 'image/jpeg',
-    maxDim: 1280,
-    quality: 0.82,
+    maxDim: 1024,
+    quality: 0.78,
   });
 };
 
@@ -591,8 +592,11 @@ export default function App() {
       if (window.IziDesktopBridge?.setZoomFactor) {
         window.IziDesktopBridge.setZoomFactor(zoomPercent / 100);
         document.documentElement.style.zoom = '';
+        document.documentElement.style.setProperty('--izi-app-zoom', '1');
       } else {
-        document.documentElement.style.zoom = `${zoomPercent}%`;
+        const zoomFactor = zoomPercent / 100;
+        document.documentElement.style.setProperty('--izi-app-zoom', String(zoomFactor));
+        document.documentElement.style.zoom = zoomPercent === 100 ? '' : String(zoomFactor);
       }
     } catch {}
   }, [zoomPercent]);
@@ -888,11 +892,22 @@ export default function App() {
     if (!isDedicatedAssistantOverlay) return;
     document.documentElement.style.backgroundColor = 'transparent';
     document.body.style.backgroundColor = 'transparent';
+    document.documentElement.style.overflow = '';
+    document.body.style.overflow = '';
     return () => {
       document.documentElement.style.backgroundColor = '';
       document.body.style.backgroundColor = '';
     };
   }, [isDedicatedAssistantOverlay]);
+
+  useEffect(() => {
+    if (isDedicatedAssistantOverlay) return;
+    const canvasBg = theme === 'dark' ? '#111b21' : '#ECE5DD';
+    document.documentElement.style.backgroundColor = canvasBg;
+    document.body.style.backgroundColor = canvasBg;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+  }, [theme, isDedicatedAssistantOverlay]);
 
   useEffect(() => {
     if (isDedicatedAssistantOverlay) return;
@@ -984,6 +999,7 @@ export default function App() {
   const [latestScreenFrame, setLatestScreenFrame] = useState<AttachmentItem | null>(null);
   const [isTyping, setIsTyping] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const activeStreamerRef = useRef<SmoothTokenStreamer | null>(null);
   const [isTranscribingSTT, setIsTranscribingSTT] = useState(false);
   const [aiThinkingSteps, setAiThinkingSteps] = useState<string[]>([
     "Gusesengura ubutumwa n'ikibazo...",
@@ -1746,6 +1762,15 @@ export default function App() {
   const emojiButtonRef = useRef<HTMLDivElement>(null);
   const attachmentPopupRef = useRef<HTMLDivElement>(null);
   const chatContainerRef = useRef<HTMLDivElement>(null);
+
+  const scrollChatIfNearBottom = useCallback((force = false) => {
+    const el = chatContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (force || distanceFromBottom <= 160) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, []);
 
   useEffect(() => {
     if (chatContainerRef.current) {
@@ -2832,23 +2857,8 @@ export default function App() {
         throw new Error('The recorded audio is empty or invalid. Please record your message again.');
       }
 
-      let transcript = '';
-      if (!assistantRequest) {
-        setIsTranscribingSTT(true);
-        try {
-          const recentContext = messages
-            .slice(-4)
-            .map((m) => `${m.sender === 'user' ? 'User' : 'AI'}: ${String(m.text || '').slice(0, 120)}`)
-            .join(' | ');
-          transcript = await transcribeAudioWithSTT(audioBase64, recording.mimeType, recentContext);
-        } catch (sttErr) {
-          console.warn('STT fallback to multimodal audio:', sttErr);
-        } finally {
-          setIsTranscribingSTT(false);
-        }
-      }
-
-      const cleanTranscript = transcript.trim();
+      // Send raw recorded audio straight to /api/chat without blocking on a separate STT roundtrip
+      const cleanTranscript = '';
 
       if (assistantRequest) {
         const nativeBridge = window.KevinAssistantNative;
@@ -2968,15 +2978,17 @@ export default function App() {
     if (files.length === 0) return;
 
     try {
-      const selectedImages: AttachmentItem[] = [];
-      for (const file of files) {
-        try {
-          const att = await createImageAttachment(file);
-          selectedImages.push(att);
-        } catch (itemErr) {
-          console.warn('Skipping unreadable gallery file:', itemErr);
-        }
-      }
+      const processed = await Promise.all(
+        files.map(async (file) => {
+          try {
+            return await createImageAttachment(file);
+          } catch (itemErr) {
+            console.warn('Skipping unreadable gallery file:', itemErr);
+            return null;
+          }
+        })
+      );
+      const selectedImages = processed.filter((att): att is AttachmentItem => Boolean(att));
       if (selectedImages.length > 0) {
         setAttachedImages(prev => [...prev, ...selectedImages]);
         setAttachmentPopupOpen(false);
@@ -2999,7 +3011,7 @@ export default function App() {
     try {
       console.log('Camera button clicked - launching camera directly...');
       const photo = await CapCamera.getPhoto({
-        quality: 70,
+        quality: 75,
         width: 1024,
         height: 1024,
         allowEditing: false,
@@ -3014,13 +3026,13 @@ export default function App() {
       if (rawBase64) {
         const approxBytes = Math.round((rawBase64.length * 3) / 4);
         const rawDataUrl = `data:${mime};base64,${rawBase64}`;
-        if (approxBytes > 350 * 1024) {
+        if (approxBytes > 300 * 1024) {
           const blob = await (await fetch(rawDataUrl)).blob();
           const compressed = await compressImageToAttachment(blob, {
             name: 'camera_photo.jpg',
             mimeType: mime,
-            maxDim: 1280,
-            quality: 0.82,
+            maxDim: 1024,
+            quality: 0.78,
           });
           setAttachedImages(prev => [...prev, compressed]);
         } else {
@@ -3041,8 +3053,8 @@ export default function App() {
       if (photo.path || photo.webPath) {
         const nativeAtt = readNativeCompressedImage(photo.path || photo.webPath || '', {
           name: 'camera_photo.jpg',
-          maxDim: 1280,
-          quality: 82,
+          maxDim: 1024,
+          quality: 78,
         });
         if (nativeAtt) {
           setAttachedImages(prev => [...prev, nativeAtt]);
@@ -3056,8 +3068,8 @@ export default function App() {
         const compressed = await compressImageToAttachment(blob, {
           name: 'camera_photo.jpg',
           mimeType: blob.type || mime,
-          maxDim: 1280,
-          quality: 0.82,
+          maxDim: 1024,
+          quality: 0.78,
         });
         setAttachedImages(prev => [...prev, compressed]);
         setAttachmentPopupOpen(false);
@@ -3080,62 +3092,62 @@ export default function App() {
     try {
       const { results } = await CapCamera.chooseFromGallery({
         allowMultipleSelection: true,
-        quality: 82,
-        targetWidth: 1280,
-        targetHeight: 1280,
+        quality: 78,
+        targetWidth: 1024,
+        targetHeight: 1024,
         correctOrientation: true,
       });
 
       if (!results || results.length === 0) return;
 
-      const selectedImages: AttachmentItem[] = [];
-      for (let index = 0; index < results.length; index++) {
-        const item = results[index];
-        try {
-          if (item.type && String(item.type).toLowerCase().includes('video')) continue;
+      const processedResults = await Promise.all(
+        results.map(async (item, index) => {
+          try {
+            if (item.type && String(item.type).toLowerCase().includes('video')) return null;
 
-          const itemName = `gallery_image_${Date.now()}_${index + 1}.jpg`;
-          const nativeCompressed = readNativeCompressedImage(item.uri || item.webPath || '', {
-            name: itemName,
-            maxDim: 1280,
-            quality: 82,
-          });
-          if (nativeCompressed) {
-            selectedImages.push(nativeCompressed);
-            continue;
-          }
-
-          let blob: Blob | null = null;
-          if (item.webPath) {
-            const response = await fetch(item.webPath);
-            if (response.ok) {
-              blob = await response.blob();
+            const itemName = `gallery_image_${Date.now()}_${index + 1}.jpg`;
+            const nativeCompressed = readNativeCompressedImage(item.uri || item.webPath || '', {
+              name: itemName,
+              maxDim: 1024,
+              quality: 78,
+            });
+            if (nativeCompressed) {
+              return nativeCompressed;
             }
-          }
-          if (!blob && item.thumbnail) {
-            const thumbUrl = item.thumbnail.startsWith('data:')
-              ? item.thumbnail
-              : `data:image/jpeg;base64,${item.thumbnail}`;
-            const thumbRes = await fetch(thumbUrl);
-            if (thumbRes.ok) {
-              blob = await thumbRes.blob();
-            }
-          }
-          if (!blob || !blob.size) continue;
-          if (blob.type && blob.type.startsWith('video/')) continue;
 
-          const mimeType = blob.type || 'image/jpeg';
-          const compressed = await compressImageToAttachment(blob, {
-            name: itemName,
-            mimeType,
-            maxDim: 1280,
-            quality: 0.82,
-          });
-          selectedImages.push(compressed);
-        } catch (itemErr) {
-          console.warn('Gallery item processing skipped:', itemErr);
-        }
-      }
+            let blob: Blob | null = null;
+            if (item.webPath) {
+              const response = await fetch(item.webPath);
+              if (response.ok) {
+                blob = await response.blob();
+              }
+            }
+            if (!blob && item.thumbnail) {
+              const thumbUrl = item.thumbnail.startsWith('data:')
+                ? item.thumbnail
+                : `data:image/jpeg;base64,${item.thumbnail}`;
+              const thumbRes = await fetch(thumbUrl);
+              if (thumbRes.ok) {
+                blob = await thumbRes.blob();
+              }
+            }
+            if (!blob || !blob.size) return null;
+            if (blob.type && blob.type.startsWith('video/')) return null;
+
+            const mimeType = blob.type || 'image/jpeg';
+            return await compressImageToAttachment(blob, {
+              name: itemName,
+              mimeType,
+              maxDim: 1024,
+              quality: 0.78,
+            });
+          } catch (itemErr) {
+            console.warn('Gallery item processing skipped:', itemErr);
+            return null;
+          }
+        })
+      );
+      const selectedImages = processedResults.filter((att): att is AttachmentItem => Boolean(att));
 
       if (selectedImages.length > 0) {
         setAttachedImages(prev => [...prev, ...selectedImages]);
@@ -4867,7 +4879,7 @@ export default function App() {
             text: queryText,
             attachments: rawInitialAtts.filter((a): a is AttachmentItem => !(a instanceof Blob)),
           }),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), hasImageToAnalyze ? 1500 : 300)),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), hasImageToAnalyze ? 1000 : 250)),
         ]);
         if (analysis && (analysis.isAcademicOrTechnical || analysis.hasImageQuestions)) {
           const contextText = formatQuestionAnalysisContext(analysis);
@@ -4888,7 +4900,7 @@ export default function App() {
                   analysis,
                   rawText: queryText,
                 }),
-                new Promise<null>((resolve) => setTimeout(() => resolve(null), 1200)),
+                new Promise<null>((resolve) => setTimeout(() => resolve(null), 900)),
               ]);
               if (libraryEvidence && libraryEvidence.formattedContext) {
                 appendContextAttachment({
@@ -5034,20 +5046,21 @@ export default function App() {
           ? scoredLibraryItems.filter((e) => e.score > 0).slice(0, 3)
           : scoredLibraryItems.slice(0, 2);
 
-      const loadedMatchedBlocks: string[] = [];
-      for (const { item } of topMatchedEntries) {
-        let resolvedText = item.textContent;
-        if (!resolvedText && item.hasFullText && currentSignedInUid) {
-          const fullDoc = await fetchLibraryItemFullContent(currentSignedInUid, item.itemId).catch(() => null);
-          resolvedText = fullDoc?.textContent;
-        }
-        const bodyText = resolvedText || item.summary || item.previewText || '';
-        if (bodyText) {
-          loadedMatchedBlocks.push(
-            `--- Library File: ${item.title} (${item.folderName}) ---\n${bodyText.slice(0, 10_000)}`
-          );
-        }
-      }
+      const loadedMatchedBlocks = (
+        await Promise.all(
+          topMatchedEntries.map(async ({ item }) => {
+            let resolvedText = item.textContent;
+            if (!resolvedText && item.hasFullText && currentSignedInUid) {
+              const fullDoc = await fetchLibraryItemFullContent(currentSignedInUid, item.itemId).catch(() => null);
+              resolvedText = fullDoc?.textContent;
+            }
+            const bodyText = resolvedText || item.summary || item.previewText || '';
+            return bodyText
+              ? `--- Library File: ${item.title} (${item.folderName}) ---\n${bodyText.slice(0, 10_000)}`
+              : null;
+          })
+        )
+      ).filter((block): block is string => Boolean(block));
       const matchedLibContents = loadedMatchedBlocks.join('\n\n');
 
       appendContextAttachment({
@@ -5158,6 +5171,7 @@ export default function App() {
     };
     
     updateSessionMessages([...messages, userMessage]);
+    requestAnimationFrame(() => scrollChatIfNearBottom(true));
 
     // Auto-save user-attached images & documents to per-user Firestore Library
     const activeLibraryUid = auth.currentUser?.uid || authUid;
@@ -5321,20 +5335,12 @@ export default function App() {
       const aiMessageId = (Date.now() + 1).toString();
 
       const currentSignedInUid = auth.currentUser?.uid || authUid;
-      if (
-        currentSignedInUid &&
-        apiKeysHydratedUidRef.current !== currentSignedInUid &&
-        apiKeysHydrationPromiseRef.current &&
-        !hasAnyApiKeys(getGeminiKeysPool())
-      ) {
-        try {
-          await Promise.race([
-            apiKeysHydrationPromiseRef.current,
-            new Promise<void>((resolve) => setTimeout(resolve, 450)),
-          ]);
-        } catch {
-          // Proceed cleanly if hydration fails transiently
-        }
+
+      if (getGeminiApiKeysArray().length === 0 && apiKeysHydrationPromiseRef.current) {
+        await Promise.race([
+          apiKeysHydrationPromiseRef.current.catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 900)),
+        ]);
       }
 
       // Provide Saved Library & Full Google Drive context to Gemini whenever relevant
@@ -5344,24 +5350,22 @@ export default function App() {
         currentSignedInUid
       );
       let receivedModelAction = false;
-
-      await sendMessageToGemini(messages, textToSend, (chunk) => {
-        setIsTyping(false);
-        aiReplyText += chunk;
-        
+      activeStreamerRef.current?.cancel();
+      const applyStreamedVisibleText = (visibleText: string) => {
+        aiReplyText = visibleText;
         setMessages((prevMessages) => {
           const existingAiMessage = prevMessages.find(m => m.id === aiMessageId);
-          
-          const newMessages = existingAiMessage 
-            ? prevMessages.map(m => m.id === aiMessageId ? { ...m, text: aiReplyText } : m)
+
+          const newMessages = existingAiMessage
+            ? prevMessages.map(m => m.id === aiMessageId ? { ...m, text: visibleText } : m)
             : [...prevMessages.map(m => m.id === userMessageId ? { ...m, status: 'read' as MessageStatus } : m), {
                 id: aiMessageId,
-                text: aiReplyText,
+                text: visibleText,
                 sender: 'kevin' as const,
                 timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
                 status: 'read' as MessageStatus
               }];
-          
+
           setSessions(prev => prev.map(s => {
             if (s.id === currentSessionId) {
               let title = s.title;
@@ -5378,36 +5382,63 @@ export default function App() {
 
           return newMessages;
         });
-      }, effectiveAttachments || undefined, selectedModel, (action) => {
-        receivedModelAction = true;
-        setMessages(prevMessages => {
-          const existingAiMessage = prevMessages.find(m => m.id === aiMessageId);
-          const updatedMessages = existingAiMessage
-            ? prevMessages.map(message => message.id === aiMessageId ? { ...message, action } : message)
-            : [...prevMessages, {
-                id: aiMessageId,
-                text: aiReplyText || action.label,
-                sender: 'kevin' as const,
-                timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                status: 'read' as MessageStatus,
-                action
-              }];
-          setSessions(prev => prev.map(session =>
-            session.id === currentSessionId ? { ...session, messages: updatedMessages } : session
-          ));
-          return updatedMessages;
-        });
-      }, audioBase64, audioMimeType, (sources, searchQueries) => {
-        setMessages(prevMessages => {
-          const updatedMessages = prevMessages.map(message =>
-            message.id === aiMessageId ? { ...message, sources, searchQueries } : message
-          );
-          setSessions(prev => prev.map(session =>
-            session.id === currentSessionId ? { ...session, messages: updatedMessages } : session
-          ));
-          return updatedMessages;
-        });
+        requestAnimationFrame(() => scrollChatIfNearBottom());
+      };
+
+      const streamer = createSmoothTokenStreamer({
+        onFirstToken: () => {
+          setIsTyping(false);
+        },
+        onUpdate: applyStreamedVisibleText,
       });
+      activeStreamerRef.current = streamer;
+
+      try {
+        const geminiResult = await sendMessageToGemini(messages, textToSend, (chunk) => {
+          streamer.pushChunk(chunk);
+        }, effectiveAttachments || undefined, selectedModel, (action) => {
+          receivedModelAction = true;
+          setMessages(prevMessages => {
+            const existingAiMessage = prevMessages.find(m => m.id === aiMessageId);
+            const updatedMessages = existingAiMessage
+              ? prevMessages.map(message => message.id === aiMessageId ? { ...message, action } : message)
+              : [...prevMessages, {
+                  id: aiMessageId,
+                  text: streamer.getVisibleText() || action.label,
+                  sender: 'kevin' as const,
+                  timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                  status: 'read' as MessageStatus,
+                  action
+                }];
+            setSessions(prev => prev.map(session =>
+              session.id === currentSessionId ? { ...session, messages: updatedMessages } : session
+            ));
+            return updatedMessages;
+          });
+        }, audioBase64, audioMimeType, (sources, searchQueries) => {
+          setMessages(prevMessages => {
+            const updatedMessages = prevMessages.map(message =>
+              message.id === aiMessageId ? { ...message, sources, searchQueries } : message
+            );
+            setSessions(prev => prev.map(session =>
+              session.id === currentSessionId ? { ...session, messages: updatedMessages } : session
+            ));
+            return updatedMessages;
+          });
+        });
+
+        if (!streamer.getFullText() && geminiResult) {
+          streamer.pushChunk(geminiResult);
+        }
+        aiReplyText = await streamer.finish();
+      } catch (streamErr) {
+        streamer.cancel();
+        throw streamErr;
+      } finally {
+        if (activeStreamerRef.current === streamer) {
+          activeStreamerRef.current = null;
+        }
+      }
 
       if (driveNeedsReconnect && !receivedModelAction) {
         const reconnectAction: DeviceAction = {
@@ -5518,14 +5549,19 @@ export default function App() {
       const isApkMissingKey = errMsg.includes('APK_NO_API_KEY')
         || (isCapacitorApkRuntime() && getGeminiApiKeysArray().length === 0 && (errMsg.includes('Nta Gemini API key') || errMsg.includes('API key') || errMsg.includes('Failed to fetch')));
       const isQuotaError = errMsg.toLowerCase().includes('resource_exhausted') || errMsg.includes('Quota exceeded') || errMsg.includes('429') || errMsg.toLowerCase().includes('quota');
+      const isAuthError = errMsg.includes('API key not valid') || errMsg.includes('401') || errMsg.includes('UNAUTHENTICATED') || errMsg.includes('Secrets') || errMsg.includes('Nta Gemini API key') || errMsg.includes('Nta kevin API key');
       const isHighDemandError = errMsg.includes('503') || errMsg.toLowerCase().includes('high demand') || errMsg.toLowerCase().includes('unavailable');
-      const isAuthError = errMsg.includes('API key not valid') || errMsg.includes('401') || errMsg.includes('UNAUTHENTICATED') || errMsg.includes('Secrets') || errMsg.includes('Nta Gemini API key');
+      const hasOnlyAuthFailure = isAuthError && !errMsg.toLowerCase().includes('high demand') && !errMsg.toLowerCase().includes('unavailable');
       let displayMsg = "Mbabarira, habaye ikibazo cyo kohereza ubutumwa. Ongera ugerageze.";
       if (isApkMissingKey) {
         displayMsg = "🔑 Nta IZI API Key irashyirwaho muri konti yawe. Nyamuneka jya muri Settings > IZI API Key ushyiremo API Key yawe kugira ngo Izi AI ikore neza.";
         openApiKeyModal(null);
       } else if (isQuotaError) {
         displayMsg = "⚠️ Umubare w'ubutumwa wemerewe muri aka kanya wuzuye (Rate Limit / Quota). Nyamuneka ongera ugerageze nyuma y'iminota mike cyangwa ushyiremo izindi IZI API Keys muri Settings.";
+      } else if (hasOnlyAuthFailure || (isAuthError && getGeminiApiKeysArray().length === 0 && !errMsg.includes('UNAVAILABLE'))) {
+        displayMsg = (isCapacitorApkRuntime() || getGeminiApiKeysArray().length > 0)
+          ? "⚠️ API Key yawe ntiyemeye cyangwa ntabwo irashyirwaho. Nyamuneka genzura keys zawe muri Settings > IZI API Key."
+          : "⚠️ Nta Gemini API Key yabonetse cyangwa ntabwo yashyizweho neza. Nyamuneka shyiramo key yawe muri Settings > IZI API Key cyangwa genzura Settings > Secrets.";
       } else if (isHighDemandError) {
         displayMsg = "⚠️ Seriveri irimo gukoreshwa n'abantu benshi cyane muri aka kanya. Nyamuneka ongera wohereze nyuma y'amasegonda make.";
       } else if (isAuthError) {
@@ -5628,23 +5664,22 @@ export default function App() {
           currentSignedInUid
         );
       let receivedModelAction = false;
-
-      await sendMessageToGemini(
-        historyForRetry,
-        promptForRetry,
-        (chunk) => {
+      activeStreamerRef.current?.cancel();
+      const streamer = createSmoothTokenStreamer({
+        onFirstToken: () => {
           setIsTyping(false);
-          aiReplyText += chunk;
-
+        },
+        onUpdate: (visibleText) => {
+          aiReplyText = visibleText;
           setMessages((prevMessages) => {
             const existingAiMessage = prevMessages.find((m) => m.id === newAiMessageId);
             const newMessages = existingAiMessage
-              ? prevMessages.map((m) => (m.id === newAiMessageId ? { ...m, text: aiReplyText } : m))
+              ? prevMessages.map((m) => (m.id === newAiMessageId ? { ...m, text: visibleText } : m))
               : [
                   ...prevMessages,
                   {
                     id: newAiMessageId,
-                    text: aiReplyText,
+                    text: visibleText,
                     sender: 'kevin' as const,
                     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
                     status: 'read' as MessageStatus,
@@ -5655,46 +5690,70 @@ export default function App() {
             );
             return newMessages;
           });
+          requestAnimationFrame(() => scrollChatIfNearBottom());
         },
-        retryContextAttachments || undefined,
-        selectedModel,
-        (action) => {
-          receivedModelAction = true;
-          setMessages((prevMessages) => {
-            const existingAiMessage = prevMessages.find((m) => m.id === newAiMessageId);
-            const updatedMessages = existingAiMessage
-              ? prevMessages.map((m) => (m.id === newAiMessageId ? { ...m, action } : m))
-              : [
-                  ...prevMessages,
-                  {
-                    id: newAiMessageId,
-                    text: aiReplyText || action.label,
-                    sender: 'kevin' as const,
-                    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                    status: 'read' as MessageStatus,
-                    action,
-                  },
-                ];
-            setSessions((prev) =>
-              prev.map((s) => (s.id === currentSessionId ? { ...s, messages: updatedMessages } : s))
-            );
-            return updatedMessages;
-          });
-        },
-        undefined,
-        undefined,
-        (sources, searchQueries) => {
-          setMessages((prevMessages) => {
-            const updatedMessages = prevMessages.map((m) =>
-              m.id === newAiMessageId ? { ...m, sources, searchQueries } : m
-            );
-            setSessions((prev) =>
-              prev.map((s) => (s.id === currentSessionId ? { ...s, messages: updatedMessages } : s))
-            );
-            return updatedMessages;
-          });
+      });
+      activeStreamerRef.current = streamer;
+
+      try {
+        const geminiRetryResult = await sendMessageToGemini(
+          historyForRetry,
+          promptForRetry,
+          (chunk) => {
+            streamer.pushChunk(chunk);
+          },
+          retryContextAttachments || undefined,
+          selectedModel,
+          (action) => {
+            receivedModelAction = true;
+            setMessages((prevMessages) => {
+              const existingAiMessage = prevMessages.find((m) => m.id === newAiMessageId);
+              const updatedMessages = existingAiMessage
+                ? prevMessages.map((m) => (m.id === newAiMessageId ? { ...m, action } : m))
+                : [
+                    ...prevMessages,
+                    {
+                      id: newAiMessageId,
+                      text: streamer.getVisibleText() || action.label,
+                      sender: 'kevin' as const,
+                      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                      status: 'read' as MessageStatus,
+                      action,
+                    },
+                  ];
+              setSessions((prev) =>
+                prev.map((s) => (s.id === currentSessionId ? { ...s, messages: updatedMessages } : s))
+              );
+              return updatedMessages;
+            });
+          },
+          undefined,
+          undefined,
+          (sources, searchQueries) => {
+            setMessages((prevMessages) => {
+              const updatedMessages = prevMessages.map((m) =>
+                m.id === newAiMessageId ? { ...m, sources, searchQueries } : m
+              );
+              setSessions((prev) =>
+                prev.map((s) => (s.id === currentSessionId ? { ...s, messages: updatedMessages } : s))
+              );
+              return updatedMessages;
+            });
+          }
+        );
+
+        if (!streamer.getFullText() && geminiRetryResult) {
+          streamer.pushChunk(geminiRetryResult);
         }
-      );
+        aiReplyText = await streamer.finish();
+      } catch (retryStreamErr) {
+        streamer.cancel();
+        throw retryStreamErr;
+      } finally {
+        if (activeStreamerRef.current === streamer) {
+          activeStreamerRef.current = null;
+        }
+      }
 
       if (driveNeedsReconnect && !receivedModelAction) {
         const reconnectAction: DeviceAction = {
@@ -5733,6 +5792,8 @@ export default function App() {
   };
 
   const startNewChat = () => {
+    activeStreamerRef.current?.cancel();
+    activeStreamerRef.current = null;
     stopReplySpeech();
     setVoiceMenuMsgId(null);
     const timestamp = Date.now();
@@ -5793,7 +5854,7 @@ export default function App() {
 
   if (isDedicatedAssistantOverlay) {
     return (
-      <div className="min-h-screen w-screen bg-transparent font-sans">
+      <div className="izi-zoom-overlay-viewport bg-transparent font-sans">
         <AssistantOverlay
           isOpen
           isDedicatedOverlay
@@ -5805,7 +5866,7 @@ export default function App() {
   }
 
   return (
-    <div className="flex flex-col h-screen min-h-screen w-screen overflow-hidden bg-[#ECE5DD] dark:bg-[#111b21] font-sans text-gray-900 dark:text-[#e9edef] relative">
+    <div className="flex flex-col izi-zoom-viewport overflow-hidden bg-[#ECE5DD] dark:bg-[#111b21] font-sans text-gray-900 dark:text-[#e9edef] relative">
       {/* Animated Splash Screen */}
       {showSplash && (
         <div className={`absolute inset-0 z-[100] flex flex-col items-center justify-center bg-gradient-to-br from-[#075E54] via-[#0b141a] to-[#111b21] text-white transition-opacity duration-700 ${splashFadeOut ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
@@ -8367,21 +8428,13 @@ export default function App() {
                   const isAudio = f.type.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|webm|aac)$/i.test(f.name);
                   if (isAudio) {
                     setAttachmentPopupOpen(false);
-                    setIsTranscribingSTT(true);
                     try {
                       const audioBase64 = await blobToBase64(f);
                       const mimeType = f.type || 'audio/mpeg';
-                      const recentContext = messages
-                        .slice(-4)
-                        .map((m) => `${m.sender === 'user' ? 'User' : 'AI'}: ${String(m.text || '').slice(0, 120)}`)
-                        .join(' | ');
-                      const transcript = await transcribeAudioWithSTT(audioBase64, mimeType, recentContext);
                       const audioUrl = URL.createObjectURL(f);
-                      void handleSendMessage(transcript || `🎤 ${f.name}`, f, audioBase64, mimeType, audioUrl);
+                      void handleSendMessage(`🎤 ${f.name}`, f, audioBase64, mimeType, audioUrl);
                     } catch (err) {
-                      showToastMessage(err instanceof Error ? err.message : 'Byanze gusoma amajwi (STT).');
-                    } finally {
-                      setIsTranscribingSTT(false);
+                      showToastMessage(err instanceof Error ? err.message : 'Byanze gusoma amajwi.');
                     }
                     return;
                   }

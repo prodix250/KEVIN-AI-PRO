@@ -1254,9 +1254,10 @@ export async function extractLibraryFileContentDetailedViaApi(params: {
       ? window.setTimeout(() => controller.abort(), params.timeoutMs ?? 25000)
       : undefined;
   try {
-    const endpoint = resolveApiEndpoint('/api/library/extract');
     const customApiKey = getUserCustomApiKey();
     const customApiKeys = getGeminiApiKeysArray();
+
+    const endpoint = resolveApiEndpoint('/api/library/extract');
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

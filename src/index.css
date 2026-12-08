@@ -3,6 +3,26 @@
 @import "katex/dist/katex.min.css";
 @import "highlight.js/styles/vs2015.css";
 
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+.izi-zoom-viewport {
+  width: calc(100vw / var(--izi-app-zoom, 1));
+  height: calc(100vh / var(--izi-app-zoom, 1));
+  height: calc(100dvh / var(--izi-app-zoom, 1));
+  min-height: calc(100vh / var(--izi-app-zoom, 1));
+  min-height: calc(100dvh / var(--izi-app-zoom, 1));
+}
+
+.izi-zoom-overlay-viewport {
+  width: calc(100vw / var(--izi-app-zoom, 1));
+  min-height: calc(100vh / var(--izi-app-zoom, 1));
+  min-height: calc(100dvh / var(--izi-app-zoom, 1));
+}
+
 /* Code and Syntax Highlighting Contrast Enhancements */
 pre {
   white-space: pre-wrap !important;

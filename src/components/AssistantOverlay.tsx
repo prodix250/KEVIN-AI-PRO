@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Mic, Camera, Keyboard, Send, X, Maximize2, Sparkles, Phone, Play, MessageSquare, RotateCcw, MonitorUp, Square, Globe, ChevronDown, ExternalLink, Info } from 'lucide-react';
 import kevin2Url from '../assets/kevin_2.jpg';
 import MarkdownRenderer from './MarkdownRenderer';
+import { createSmoothTokenStreamer, type SmoothTokenStreamer } from '../utils/smoothTokenStreamer';
 import {
   AttachmentItem,
   DeviceAction,
@@ -297,6 +298,7 @@ export default function AssistantOverlay({
   const isLiveScreenRef = useRef(false);
   const cleanFrameWaitersRef = useRef<Array<(frame: string) => void>>([]);
   const sendingLockRef = useRef(false);
+  const overlayStreamerRef = useRef<SmoothTokenStreamer | null>(null);
   const lastWakeIdRef = useRef<number>(0);
   const isOpenRef = useRef<boolean>(isOpen);
   isOpenRef.current = isOpen;
@@ -500,6 +502,8 @@ export default function AssistantOverlay({
   }, []);
 
   const handleDismiss = () => {
+    overlayStreamerRef.current?.cancel();
+    overlayStreamerRef.current = null;
     stopStreamCleanly();
     stopLiveScreen();
     const overlayBridge = (window as any).KevinOverlayBridge;
@@ -683,19 +687,35 @@ export default function AssistantOverlay({
       setSources([]);
       setShowSources(false);
 
-      const response = await sendMessageToGemini(
-        [],
-        text,
-        (chunk) => setReplyText((prev) => prev + chunk),
-        effectiveAttachment,
-        selectedModel,
-        (act) => setAction(act),
-        audioBase64,
-        audioMimeType,
-        (srcs) => setSources(srcs)
-      );
-      if (response) {
-        setReplyText(response);
+      overlayStreamerRef.current?.cancel();
+      const streamer = createSmoothTokenStreamer({
+        onUpdate: (visible) => setReplyText(visible),
+      });
+      overlayStreamerRef.current = streamer;
+
+      try {
+        const response = await sendMessageToGemini(
+          [],
+          text,
+          (chunk) => streamer.pushChunk(chunk),
+          effectiveAttachment,
+          selectedModel,
+          (act) => setAction(act),
+          audioBase64,
+          audioMimeType,
+          (srcs) => setSources(srcs)
+        );
+        if (!streamer.getFullText() && response) {
+          streamer.pushChunk(response);
+        }
+        await streamer.finish();
+      } catch (streamErr) {
+        streamer.cancel();
+        throw streamErr;
+      } finally {
+        if (overlayStreamerRef.current === streamer) {
+          overlayStreamerRef.current = null;
+        }
       }
       playWhatsAppSound('receive');
     } catch (err) {
