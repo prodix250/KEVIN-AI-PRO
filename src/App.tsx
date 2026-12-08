@@ -541,6 +541,34 @@ export default function App() {
     }
   }, [theme]);
 
+  const [showWeekBanner, setShowWeekBanner] = useState<boolean>(false);
+  const [appZoom, setAppZoom] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('izi_ai_app_zoom_v1');
+      return saved ? parseInt(saved, 10) || 100 : 100;
+    } catch {
+      return 100;
+    }
+  });
+
+  useEffect(() => {
+    localStorage.setItem('izi_ai_app_zoom_v1', appZoom.toString());
+    try {
+      document.documentElement.style.zoom = `${appZoom}%`;
+    } catch {}
+  }, [appZoom]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowWeekBanner((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+
   useEffect(() => {
     const nativeBridge = window.KevinAssistantNative;
     if (!nativeBridge) return;
@@ -627,6 +655,49 @@ export default function App() {
     status: 'idle' | 'loading' | 'playing';
     voiceType: KevinTtsVoiceType | null;
   }>({ messageId: null, status: 'idle', voiceType: null });
+
+  const [appZoomLevel, setAppZoomLevel] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('izi_ai_app_zoom_v1');
+      if (saved) {
+        const parsed = Number(saved);
+        if (!isNaN(parsed) && parsed >= 0.6 && parsed <= 2.2) return parsed;
+      }
+    } catch {}
+    return 1.0;
+  });
+
+  const [showWeekTopBar, setShowWeekTopBar] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('izi_ai_show_week_bar_v1');
+      return saved === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('izi_ai_app_zoom_v1', appZoomLevel.toString());
+      document.documentElement.style.zoom = appZoomLevel.toString();
+    } catch {}
+  }, [appZoomLevel]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('izi_ai_show_week_bar_v1', showWeekTopBar ? 'true' : 'false');
+    } catch {}
+  }, [showWeekTopBar]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowWeekTopBar((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   useEffect(() => {
     if (!voiceMenuMsgId) return;
@@ -5751,6 +5822,30 @@ export default function App() {
                     )}
                   </div>
 
+                  {/* App Zoom Controls */}
+                  <div className="px-3 py-2 border-t border-gray-200 dark:border-[#2f3b43]/60 mt-1">
+                    <div className="text-[11px] font-bold text-gray-500 dark:text-[#8696a0] mb-1.5 flex items-center justify-between">
+                      <span>App Zoom ({appZoom}%)</span>
+                      <span className="text-[10px] text-gray-400">ESC to toggle banner</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {[80, 90, 100, 110, 125, 150].map((z) => (
+                        <button
+                          key={z}
+                          type="button"
+                          onClick={() => { setAppZoom(z); setMenuOpen(false); }}
+                          className={`flex-1 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                            appZoom === z
+                              ? 'bg-[#00a884] text-white shadow-xs'
+                              : 'bg-gray-100 dark:bg-[#202c33] hover:bg-gray-200 dark:hover:bg-[#2a3942] text-gray-700 dark:text-gray-300'
+                          }`}
+                        >
+                          {z}%
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   {/* AI Model Selector Section inside 3-dots Menu */}
                   <div className="px-3 py-1 text-[10px] font-bold text-gray-400 dark:text-gray-400 uppercase tracking-wider flex items-center justify-between">
                     <div className="flex items-center gap-1.5">
@@ -6975,18 +7070,31 @@ export default function App() {
                 />
               </div>
             </div>
-            <motion.div
-              initial={{ opacity: 0, y: -8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.5, ease: 'easeOut' }}
-            >
-              <h1 className="text-3xl sm:text-4xl md:text-5xl font-black mb-4 text-gray-900 dark:text-white tracking-tight">
-                Happy {new Date().toLocaleDateString('en-US', { weekday: 'long' })} {userName || localStorage.getItem('kevin_user_name') || localStorage.getItem('kevin_ai_user_name') || 'Kevin'}!
-              </h1>
-            </motion.div>
-            <p className="text-gray-600 dark:text-[#8696a0] mb-6 max-w-md leading-relaxed">
-              Ubu ushobora kumbaza ikibazo icyo ari cyose, niteguye guhita nkugufasha?
-            </p>
+            {showWeekBanner && (
+              <motion.div
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.3, ease: 'easeOut' }}
+                className="mb-4 p-4 rounded-2xl bg-white dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] shadow-lg max-w-md mx-auto relative group"
+              >
+                <div className="absolute top-2 right-2 flex items-center gap-1.5">
+                  <span className="text-[10px] text-gray-400 dark:text-[#8696a0] font-mono">[ESC to hide]</span>
+                  <button
+                    onClick={() => setShowWeekBanner(false)}
+                    className="p-1 rounded-lg hover:bg-gray-100 dark:hover:bg-[#202c33] text-gray-500 dark:text-gray-400 cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+                <h1 className="text-2xl sm:text-3xl font-black mb-2 text-gray-900 dark:text-white tracking-tight">
+                  Happy {new Date().toLocaleDateString('en-US', { weekday: 'long' })} {userName || localStorage.getItem('kevin_user_name') || localStorage.getItem('kevin_ai_user_name') || 'Kevin'}!
+                </h1>
+                <p className="text-xs text-gray-600 dark:text-[#8696a0]">
+                  Ubu ushobora kumbaza ikibazo icyo ari cyose, niteguye guhita nkugufasha?
+                </p>
+              </motion.div>
+            )}
 
             <div className="grid grid-cols-2 gap-2.5 sm:gap-3 w-full max-w-md mx-auto">
               {[
