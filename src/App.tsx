@@ -7634,7 +7634,9 @@ export default function App() {
                     className={`relative max-w-[88%] sm:max-w-[82%] ${
                       message.sender === 'user'
                         ? 'p-3.5 sm:p-4 rounded-2xl shadow-xs bg-[#DCF8C6] dark:bg-[#005c4b] rounded-tr-none text-gray-900 dark:text-[#e9edef]'
-                        : 'px-1 py-1 bg-transparent text-gray-900 dark:text-[#e9edef]'
+                        : currentSessionId === NEWS_CHANNEL_SESSION_ID
+                          ? 'p-3.5 sm:p-4 rounded-2xl shadow-xs bg-white dark:bg-[#202c33] border border-gray-200/80 dark:border-[#222e35] rounded-tl-none text-gray-900 dark:text-[#e9edef]'
+                          : 'px-1 py-1 bg-transparent text-gray-900 dark:text-[#e9edef]'
                     }`}
                   >
                     {(() => {
