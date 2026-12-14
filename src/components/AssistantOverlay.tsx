@@ -20,6 +20,7 @@ import {
   sanitizePhoneNumber,
   formatWhatsAppPhoneNumber,
   GroundingSource,
+  resolveApiEndpoint,
   playWhatsAppSound,
   playSongInLarkPlayer,
   executeLarkPlayerCommand,
@@ -1236,8 +1237,31 @@ export default function AssistantOverlay({
                         {showSources && (
                           <div className="mt-1.5 space-y-1 max-h-36 overflow-y-auto pr-1">
                             {sources.map((s, idx) => {
-                              let domain = '';
-                              try { domain = new URL(s.url).hostname.replace(/^www\./, ''); } catch { domain = 'web'; }
+                              let domain = (s.domain || '').replace(/^www\./i, '').toLowerCase();
+                              if (!domain || domain === 'news.google.com' || domain === 'vertexaisearch.cloud.google.com' || domain === 'grounding.googleapis.com') {
+                                try {
+                                  const h = new URL(s.url).hostname.replace(/^www\./, '').toLowerCase();
+                                  domain = h;
+                                } catch {
+                                  domain = 'web';
+                                }
+                                if (domain === 'news.google.com' || domain === 'vertexaisearch.cloud.google.com' || domain === 'grounding.googleapis.com') {
+                                  const t = s.title || '';
+                                  if (/\binyarwanda\b/i.test(t)) domain = 'inyarwanda.com';
+                                  else if (/\bigihe\b/i.test(t)) domain = 'igihe.com';
+                                  else if (/\bkigali\s*today\b/i.test(t)) domain = 'kigalitoday.com';
+                                  else if (/\bvariety\b/i.test(t)) domain = 'variety.com';
+                                  else if (/\btechcrunch\b/i.test(t)) domain = 'techcrunch.com';
+                                  else if (/\bventurebeat\b/i.test(t)) domain = 'venturebeat.com';
+                                  else if (/\btechnology\s*review\b/i.test(t)) domain = 'technologyreview.com';
+                                  else if (/\bbbc\b/i.test(t)) domain = 'bbc.com';
+                                  else if (/\bespn\b/i.test(t)) domain = 'espn.co.uk';
+                                  else if (/\bsupersport\b/i.test(t)) domain = 'supersport.com';
+                                }
+                              }
+                              const faviconUrl = domain && domain !== 'web'
+                                ? resolveApiEndpoint(`/api/favicon?domain=${encodeURIComponent(domain)}`)
+                                : '';
                               return (
                                 <a
                                   key={idx}
@@ -1246,9 +1270,19 @@ export default function AssistantOverlay({
                                   rel="noopener noreferrer"
                                   className="flex items-center justify-between gap-2 p-1.5 rounded-lg bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 transition-colors text-xs text-gray-800 dark:text-[#e9edef]"
                                 >
-                                  <div className="min-w-0">
-                                    <p className="font-medium truncate text-[11px]">{s.title || s.url}</p>
-                                    <p className="text-[9px] text-gray-400 font-mono truncate">{domain}</p>
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    {faviconUrl && (
+                                      <img
+                                        src={faviconUrl}
+                                        alt={domain}
+                                        className="w-3.5 h-3.5 rounded-full object-contain bg-white shrink-0"
+                                        onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                                      />
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className="font-medium truncate text-[11px]">{s.title || s.url}</p>
+                                      <p className="text-[9px] text-gray-400 font-mono truncate">{domain}</p>
+                                    </div>
                                   </div>
                                   <ExternalLink size={11} className="shrink-0 text-gray-400" />
                                 </a>

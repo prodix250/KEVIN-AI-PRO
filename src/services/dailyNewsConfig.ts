@@ -18,7 +18,7 @@ export interface DailyNewsBriefing {
   title: string;
   preview: string;
   body: string;
-  sources: Array<{ title: string; url: string }>;
+  sources: Array<{ title: string; url: string; domain?: string }>;
   generatedAtMs: number;
   scheduledAtMs: number;
   category: 'tech_ai' | 'world_sports' | 'sports_analysis' | 'showbiz' | 'rwanda_news';

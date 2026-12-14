@@ -416,34 +416,183 @@ type Message = {
   searchQueries?: string[];
 };
 
+const WRAPPER_SOURCE_HOSTS = new Set([
+  'vertexaisearch.cloud.google.com',
+  'grounding.googleapis.com',
+  'news.google.com',
+]);
+
+const KNOWN_SOURCE_PUBLISHER_DOMAINS: Array<[RegExp, string]> = [
+  [/\binyarwanda\b/i, 'inyarwanda.com'],
+  [/\bigihe\b/i, 'igihe.com'],
+  [/\bkigali\s*today\b/i, 'kigalitoday.com'],
+  [/\bnew\s*times\b/i, 'newtimes.co.rw'],
+  [/\bkt\s*press\b/i, 'ktpress.co.rw'],
+  [/\bvariety\b/i, 'variety.com'],
+  [/\btechcrunch\b/i, 'techcrunch.com'],
+  [/\bventurebeat\b/i, 'venturebeat.com'],
+  [/\b(?:mit\s+)?technology\s*review\b/i, 'technologyreview.com'],
+  [/\b(?:bbc(?:\s*sport|\s*news)?)\b/i, 'bbc.com'],
+  [/\bespn(?:\s*fc)?\b/i, 'espn.co.uk'],
+  [/\bsupersport\b/i, 'supersport.com'],
+  [/\bsky\s*sports?\b/i, 'skysports.com'],
+  [/\bcbs\s*sports?\b/i, 'cbssports.com'],
+  [/\bai\s*weekly\b/i, 'aiweekly.co'],
+  [/\breuters\b/i, 'reuters.com'],
+  [/\bassociated\s*press\b|\bap\s*news\b/i, 'apnews.com'],
+  [/\bal\s*jazeera\b/i, 'aljazeera.com'],
+  [/\bcnn\b/i, 'cnn.com'],
+  [/\bgoal\.com\b|\bgoal\b/i, 'goal.com'],
+  [/\bwikipedia\b/i, 'wikipedia.org'],
+];
+
+const decodeSourceTitleEntities = (raw?: string): string => {
+  if (!raw) return '';
+  return raw
+    .replace(/&amp;/g, '&')
+    .replace(/&ndash;/g, '–')
+    .replace(/&mdash;/g, '—')
+    .replace(/&lsquo;/g, '‘')
+    .replace(/&rsquo;/g, '’')
+    .replace(/&ldquo;/g, '“')
+    .replace(/&rdquo;/g, '”')
+    .replace(/&hellip;/g, '…')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const cp = Number(dec);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const cp = parseInt(hex, 16);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    });
+};
+
+const getDomainFromSource = (sourceOrUrl: GroundingSource | string, title?: string): string => {
+  const explicitDomain = typeof sourceOrUrl === 'object' ? sourceOrUrl.domain : undefined;
+  const rawUrl = typeof sourceOrUrl === 'object' ? sourceOrUrl.url : sourceOrUrl;
+  const resolvedTitle = typeof sourceOrUrl === 'object' ? (sourceOrUrl.title || title) : title;
+
+  if (explicitDomain) {
+    const cleanExplicit = explicitDomain.replace(/^www\./i, '').toLowerCase();
+    if (cleanExplicit && !WRAPPER_SOURCE_HOSTS.has(cleanExplicit)) {
+      return cleanExplicit;
+    }
+  }
+
+  const inferFromTitle = (): string | null => {
+    const cleanTitle = decodeSourceTitleEntities(String(resolvedTitle || '')).trim();
+    const domainMatch = cleanTitle.match(/^([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?:\s|$|\/|:)/i);
+    if (domainMatch?.[1]) {
+      const d = domainMatch[1].replace(/^www\./i, '').toLowerCase();
+      if (!WRAPPER_SOURCE_HOSTS.has(d)) return d;
+    }
+    for (const [pattern, publisherDomain] of KNOWN_SOURCE_PUBLISHER_DOMAINS) {
+      if (pattern.test(cleanTitle)) return publisherDomain;
+    }
+    return null;
+  };
+
+  try {
+    const parsedHost = new URL(rawUrl).hostname.replace(/^www\./, '').toLowerCase();
+    if (WRAPPER_SOURCE_HOSTS.has(parsedHost)) {
+      return inferFromTitle() || parsedHost;
+    }
+    return parsedHost;
+  } catch {
+    return inferFromTitle() || 'web';
+  }
+};
+
+const getSourceFaviconUrl = (domain: string, stage: 0 | 1 | 2): string | null => {
+  if (!domain || domain === 'web') return null;
+  if (stage === 0) return resolveApiEndpoint(`/api/favicon?domain=${encodeURIComponent(domain)}`);
+  if (stage === 1) return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`;
+  return null;
+};
+
 const SearchSourcesBadge = ({ sources, searchQueries }: { sources: GroundingSource[]; searchQueries?: string[] }) => {
   const [isExpanded, setIsExpanded] = useState(false);
+  const [iconStage, setIconStage] = useState<Record<string, 0 | 1 | 2>>({});
   if ((!sources || sources.length === 0) && (!searchQueries || searchQueries.length === 0)) return null;
 
+  // Show up to 3 distinct publisher domains in the stacked icon preview (never duplicate the same website icon)
+  const previewSources: Array<{ source: GroundingSource; domain: string }> = [];
+  const seenDomains = new Set<string>();
+  for (const s of sources) {
+    if (previewSources.length >= 3) break;
+    const domain = getDomainFromSource(s);
+    if (!seenDomains.has(domain)) {
+      seenDomains.add(domain);
+      previewSources.push({ source: s, domain });
+    }
+  }
+  const extraCount = Math.max(0, sources.length - previewSources.length);
+
   return (
-    <div className="my-2 pt-2 border-t border-black/5 dark:border-white/5">
+    <div className="my-1.5 pt-1">
       <button
         type="button"
         onClick={() => setIsExpanded(!isExpanded)}
-        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 hover:bg-emerald-500/20 text-[#075E54] dark:text-[#00FF88] border border-[#00a884]/30 transition-all cursor-pointer group shadow-2xs"
+        className="inline-flex items-center gap-2 py-0.5 cursor-pointer group select-none hover:opacity-85 transition-opacity"
         title="Kanda urebe amasoko y'amakuru n'ubushakashatsi bwa Google"
       >
-        <Globe size={13} className="text-[#00a884] group-hover:rotate-12 transition-transform shrink-0" />
-        <span>Google Search • Sources ({sources.length})</span>
-        <ChevronDown
-          size={12}
-          className={`transition-transform duration-200 shrink-0 ${isExpanded ? 'rotate-180' : ''}`}
-        />
+        {previewSources.length > 0 ? (
+          <div className="flex items-center -space-x-1.5">
+            {previewSources.map(({ source, domain }, idx) => {
+              const iconKey = `preview_${domain}`;
+              const stage = iconStage[iconKey] ?? 0;
+              const imgSrc = getSourceFaviconUrl(domain, stage);
+              const initial = (domain[0] || 'W').toUpperCase();
+              return (
+                <span
+                  key={`${source.url}_${idx}`}
+                  style={{ zIndex: previewSources.length - idx }}
+                  className="relative w-6 h-6 rounded-full overflow-hidden bg-white ring-2 ring-[#EFEAE2] dark:ring-[#111b21] flex items-center justify-center shrink-0 shadow-xs"
+                >
+                  {imgSrc ? (
+                    <img
+                      src={imgSrc}
+                      alt={domain}
+                      className="w-full h-full object-contain p-[2px]"
+                      onError={() =>
+                        setIconStage((prev) => ({
+                          ...prev,
+                          [iconKey]: stage === 0 ? 1 : 2,
+                        }))
+                      }
+                    />
+                  ) : (
+                    <span className="text-[10px] font-bold text-gray-800">
+                      {initial}
+                    </span>
+                  )}
+                </span>
+              );
+            })}
+          </div>
+        ) : (
+          <span className="w-6 h-6 rounded-full bg-white ring-2 ring-[#EFEAE2] dark:ring-[#111b21] flex items-center justify-center shrink-0">
+            <Globe size={13} className="text-gray-600" />
+          </span>
+        )}
+        {extraCount > 0 && (
+          <span className="text-xs font-semibold text-gray-700 dark:text-[#e9edef] tabular-nums">
+            +{extraCount}
+          </span>
+        )}
       </button>
 
       {isExpanded && (
         <div className="mt-2 space-y-2 max-h-56 overflow-y-auto pr-1">
           {searchQueries && searchQueries.length > 0 && (
-            <div className="p-2 rounded-xl bg-emerald-500/5 dark:bg-emerald-500/10 border border-emerald-500/20 text-[11px]">
-              <p className="font-semibold text-[#075E54] dark:text-[#00FF88] mb-1">Google Search Queries Executed:</p>
+            <div className="p-2 rounded-xl bg-black/5 dark:bg-white/5 border border-black/5 dark:border-white/10 text-[11px]">
+              <p className="font-semibold text-gray-700 dark:text-[#e9edef] mb-1">Google Search Queries:</p>
               <div className="flex flex-wrap gap-1">
                 {searchQueries.map((q, qIdx) => (
-                  <span key={qIdx} className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-gray-800 dark:text-[#e9edef] font-mono text-[10px]">
+                  <span key={qIdx} className="px-2 py-0.5 rounded-md bg-black/10 dark:bg-white/10 text-gray-800 dark:text-[#e9edef] font-mono text-[10px]">
                     "{q}"
                   </span>
                 ))}
@@ -452,12 +601,11 @@ const SearchSourcesBadge = ({ sources, searchQueries }: { sources: GroundingSour
           )}
 
           {sources.map((s, idx) => {
-            let domain = '';
-            try {
-              domain = new URL(s.url).hostname.replace(/^www\./, '');
-            } catch {
-              domain = 'web';
-            }
+            const domain = getDomainFromSource(s);
+            const iconKey = `row_${domain}`;
+            const stage = iconStage[iconKey] ?? 0;
+            const imgSrc = getSourceFaviconUrl(domain, stage);
+            const displayTitle = decodeSourceTitleEntities(s.title) || s.url;
             return (
               <a
                 key={idx}
@@ -467,16 +615,25 @@ const SearchSourcesBadge = ({ sources, searchQueries }: { sources: GroundingSour
                 className="flex items-center justify-between gap-2 p-2 rounded-xl bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 transition-colors text-xs text-gray-800 dark:text-[#e9edef] group cursor-pointer border border-black/5 dark:border-white/5"
               >
                 <div className="flex items-center gap-2 min-w-0">
-                  <img
-                    src={`https://www.google.com/s2/favicons?domain=${domain}&sz=32`}
-                    alt=""
-                    className="w-4 h-4 rounded object-contain shrink-0 bg-white/10"
-                    onError={(e) => {
-                      (e.target as HTMLElement).style.display = 'none';
-                    }}
-                  />
+                  {imgSrc ? (
+                    <img
+                      src={imgSrc}
+                      alt={domain}
+                      className="w-4 h-4 rounded-full object-contain p-[1px] shrink-0 bg-white"
+                      onError={() =>
+                        setIconStage((prev) => ({
+                          ...prev,
+                          [iconKey]: stage === 0 ? 1 : 2,
+                        }))
+                      }
+                    />
+                  ) : (
+                    <span className="w-4 h-4 rounded-full bg-white text-[9px] font-bold text-gray-800 flex items-center justify-center shrink-0">
+                      {(domain[0] || 'W').toUpperCase()}
+                    </span>
+                  )}
                   <div className="min-w-0">
-                    <p className="font-medium truncate group-hover:text-[#00a884] transition-colors">{s.title || s.url}</p>
+                    <p className="font-medium truncate group-hover:text-[#00a884] transition-colors">{displayTitle}</p>
                     <p className="text-[10px] text-gray-400 dark:text-[#8696a0] font-mono truncate">{domain}</p>
                   </div>
                 </div>
@@ -5057,7 +5214,7 @@ export default function App() {
         return queryTokens.some((tok) => fn.includes(tok));
       });
     const isFollowUpDriveContext =
-      /\b(?:drive|powerpoint|slides|django|dbms|number\s+systems|drill)\b/i.test(recentChatLower) &&
+      /\b(?:drive|powerpoint|slides|library|dosiye|amadosiye|pdf|docx?)\b/i.test(recentChatLower) &&
       (/\b(?:yes|yego|oya|soma|isome|reba|iyo|iyi|iryo|bose|byose|number|systems|dbms|django|htmx|drill)\b/i.test(lowerQuery) || queryMatchesInitialDriveTest);
 
     const hasExplicitDocumentIntent =

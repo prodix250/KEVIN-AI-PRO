@@ -636,6 +636,7 @@ export function isValidWhatsAppTargetNumber(raw: string): boolean {
 export interface GroundingSource {
   title: string;
   url: string;
+  domain?: string;
 }
 
 export function extractMarkdownUrls(text: string): GroundingSource[] {
@@ -3143,7 +3144,10 @@ export async function sendMessageToGemini(
 
   const executeChatRequest = async (requestContents: any[], includeAudioFlag: boolean) => {
     const controller = new AbortController();
-    const connectTimeoutMs = isApk ? 45000 : 65000;
+    const hasVideoLink = /https?:\/\/(?:www\.|m\.|vm\.|vt\.)?(?:youtube\.com|youtu\.be|tiktok\.com|instagram\.com)\//i.test(trimmedLatest);
+    const connectTimeoutMs = isApk ? 24000 : 28000;
+    const firstTokenDeadlineMs = hasVideoLink ? 48000 : 26000;
+    const chunkInactivityMs = 18000;
     const connectTimer = setTimeout(
       () => controller.abort(new Error('Chat connection timed out while waiting for server response')),
       connectTimeoutMs
@@ -3194,9 +3198,30 @@ export async function sendMessageToGemini(
     const streamedActions: DeviceAction[] = [];
     const streamedSources: GroundingSource[] = [];
     const streamedSearchQueries: string[] = [];
+    const streamWaitStartedAt = Date.now();
+    let receivedSubstantiveChunk = false;
+
+    const readNextWithDeadline = async () => {
+      const remainingBeforeFirst = Math.max(1500, firstTokenDeadlineMs - (Date.now() - streamWaitStartedAt));
+      const stepTimeoutMs = receivedSubstantiveChunk ? chunkInactivityMs : remainingBeforeFirst;
+      let stepTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          reader.read(),
+          new Promise<never>((_, reject) => {
+            stepTimer = setTimeout(() => {
+              controller.abort(new Error('Stream deadline exceeded'));
+              reject(new Error('503 Izi AI yatinze gusubiza kubera umuyoboro cyangwa ibibazo bya seriveri. Ongera ugerageze.'));
+            }, stepTimeoutMs);
+          }),
+        ]);
+      } finally {
+        if (stepTimer) clearTimeout(stepTimer);
+      }
+    };
 
     while (true) {
-      const { value, done } = await reader.read();
+      const { value, done } = await readNextWithDeadline();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
@@ -3210,19 +3235,33 @@ export async function sendMessageToGemini(
         } catch {
           continue;
         }
+        if (data.type === 'ping') {
+          if (!receivedSubstantiveChunk && Date.now() - streamWaitStartedAt >= firstTokenDeadlineMs) {
+            controller.abort(new Error('First token deadline exceeded'));
+            throw new Error('503 Izi AI yatinze gusubiza. Nyamuneka ongera ugerageze.');
+          }
+          continue;
+        }
         if (data.type === 'text' && data.text) {
+          receivedSubstantiveChunk = true;
           streamedText += data.text;
           onChunk?.(data.text);
         } else if (data.type === 'action' && data.name) {
+          receivedSubstantiveChunk = true;
           const action = executeDeviceAction(data.name, data.args || {});
           if (action) {
             streamedActions.push(action);
           }
         } else if (data.type === 'sources' && (Array.isArray(data.sources) || Array.isArray(data.searchQueries))) {
+          receivedSubstantiveChunk = true;
           if (Array.isArray(data.sources)) {
             for (const s of data.sources) {
               if (s?.url && !streamedSources.some(existing => existing.url === s.url)) {
-                streamedSources.push({ title: s.title || s.url, url: s.url });
+                streamedSources.push({
+                  title: s.title || s.url,
+                  url: s.url,
+                  ...(typeof s.domain === 'string' && s.domain ? { domain: s.domain } : {}),
+                });
               }
             }
           }

@@ -21,6 +21,7 @@ interface RssArticleItem {
   pubDate: string;
   pubMs: number;
   sourceName: string;
+  domain?: string;
   fromCustomQuery?: boolean;
 }
 
@@ -125,7 +126,7 @@ function buildCustomNewsRssUrl(cleanCustom: string): string | null {
 }
 
 function decodeXmlEntities(text: string): string {
-  return text
+  return String(text || '')
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
@@ -133,7 +134,80 @@ function decodeXmlEntities(text: string): string {
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
     .replace(/&apos;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&ndash;/g, '–')
+    .replace(/&mdash;/g, '—')
+    .replace(/&lsquo;/g, '‘')
+    .replace(/&rsquo;/g, '’')
+    .replace(/&ldquo;/g, '“')
+    .replace(/&rdquo;/g, '”')
+    .replace(/&hellip;/g, '…')
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const cp = Number(dec);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const cp = parseInt(hex, 16);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
     .trim();
+}
+
+const SCHEDULER_WRAPPER_HOSTS = new Set([
+  'news.google.com',
+  'vertexaisearch.cloud.google.com',
+  'grounding.googleapis.com',
+  'google.com',
+]);
+
+const SCHEDULER_PUBLISHER_DOMAINS: Array<[RegExp, string]> = [
+  [/\binyarwanda\b/i, 'inyarwanda.com'],
+  [/\bigihe\b/i, 'igihe.com'],
+  [/\bkigali\s*today\b/i, 'kigalitoday.com'],
+  [/\bnew\s*times\b/i, 'newtimes.co.rw'],
+  [/\bkt\s*press\b/i, 'ktpress.co.rw'],
+  [/\bvariety\b/i, 'variety.com'],
+  [/\btechcrunch\b/i, 'techcrunch.com'],
+  [/\bventurebeat\b/i, 'venturebeat.com'],
+  [/\b(?:mit\s+)?technology\s*review\b/i, 'technologyreview.com'],
+  [/\b(?:bbc(?:\s*sport|\s*news)?)\b/i, 'bbc.com'],
+  [/\bespn(?:\s*fc)?\b/i, 'espn.co.uk'],
+  [/\bsupersport\b/i, 'supersport.com'],
+  [/\bsky\s*sports?\b/i, 'skysports.com'],
+  [/\bai\s*weekly\b/i, 'aiweekly.co'],
+  [/\breuters\b/i, 'reuters.com'],
+  [/\bal\s*jazeera\b/i, 'aljazeera.com'],
+];
+
+function resolveSchedulerPublisherDomain(opts: {
+  url?: string;
+  sourceHostUrl?: string;
+  title?: string;
+  sourceName?: string;
+}): string {
+  const tryHost = (raw?: string): string => {
+    if (!raw) return '';
+    try {
+      return new URL(raw).hostname.replace(/^www\./i, '').toLowerCase();
+    } catch {
+      return '';
+    }
+  };
+  const hSource = tryHost(opts.sourceHostUrl);
+  if (hSource && !SCHEDULER_WRAPPER_HOSTS.has(hSource)) return hSource;
+  const hUrl = tryHost(opts.url);
+  if (hUrl && !SCHEDULER_WRAPPER_HOSTS.has(hUrl)) return hUrl;
+  const cleanTitle = String(opts.title || '').trim();
+  const domainMatch = cleanTitle.match(/^([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?:\s|$|\/|:)/i);
+  if (domainMatch?.[1]) {
+    const d = domainMatch[1].replace(/^www\./i, '').toLowerCase();
+    if (!SCHEDULER_WRAPPER_HOSTS.has(d)) return d;
+  }
+  const combined = `${opts.sourceName || ''} ${cleanTitle}`;
+  for (const [rx, dom] of SCHEDULER_PUBLISHER_DOMAINS) {
+    if (rx.test(combined)) return dom;
+  }
+  return hUrl || hSource || '';
 }
 
 function loadCacheFromDisk() {
@@ -183,7 +257,12 @@ function isTechOrAiArticle(title: string): boolean {
   return /\b(ai|artificial intelligence|openai|chatgpt|gpt-\d|gpt\s*\d|anthropic|claude|gemini|deepmind|llm|machine learning|nvidia|semiconductor|chipmaker|tsmc|apple|iphone|ios|android|google|microsoft|meta|tesla|cybersecurity|ransomware|hacker|software|startup|silicon valley|robotics|robot|quantum|tech|gadget|smartphone|vr|ar)\b/i.test(title);
 }
 
-async function fetchRssUrl(rssUrl: string, timeoutMs = 4500): Promise<RssArticleItem[]> {
+async function fetchRssUrl(
+  rssUrl: string,
+  timeoutMs = 4500,
+  fallbackSourceName = '',
+  urlFilter?: (url: string, title: string) => boolean
+): Promise<RssArticleItem[]> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -195,7 +274,7 @@ async function fetchRssUrl(rssUrl: string, timeoutMs = 4500): Promise<RssArticle
     });
     if (!response.ok) return [];
     const xml = await response.text();
-    const itemMatches = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 16);
+    const itemMatches = [...xml.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/g)].slice(0, 16);
     const out: RssArticleItem[] = [];
     for (const match of itemMatches) {
       const block = match[1];
@@ -206,19 +285,28 @@ async function fetchRssUrl(rssUrl: string, timeoutMs = 4500): Promise<RssArticle
       const rawSource = block.match(/<source[^>]*>([\s\S]*?)<\/source>/)?.[1] || '';
       const sourceUrl = block.match(/<source[^>]*url="([^"]+)"/)?.[1] || '';
 
-      const title = decodeXmlEntities(rawTitle);
+      const title = decodeXmlEntities(rawTitle)
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
       const description = decodeXmlEntities(rawDesc)
         .replace(/<[^>]+>/g, ' ')
         .replace(/\s+/g, ' ')
         .trim()
-        .slice(0, 320);
+        .slice(0, 450);
       const url = decodeXmlEntities(rawLink) || decodeXmlEntities(sourceUrl);
       const pubDate = decodeXmlEntities(rawDate);
-      const sourceName = decodeXmlEntities(rawSource);
+      const sourceName = decodeXmlEntities(rawSource) || fallbackSourceName;
       const parsedMs = pubDate ? Date.parse(pubDate) : Date.now();
       const pubMs = Number.isFinite(parsedMs) ? parsedMs : Date.now();
 
-      if (title && url) {
+      if (title && url && (!urlFilter || urlFilter(url, title))) {
+        const domain = resolveSchedulerPublisherDomain({
+          url,
+          sourceHostUrl: decodeXmlEntities(sourceUrl),
+          title,
+          sourceName,
+        });
         out.push({
           title,
           ...(description && !description.startsWith(title.slice(0, 24)) ? { description } : {}),
@@ -226,6 +314,7 @@ async function fetchRssUrl(rssUrl: string, timeoutMs = 4500): Promise<RssArticle
           pubDate,
           pubMs,
           sourceName,
+          ...(domain ? { domain } : {}),
         });
       }
     }
@@ -284,6 +373,70 @@ async function fetchFreshRssForSlot(
           'https://news.google.com/rss/search?q=(technology+news+OR+software+update+OR+cybersecurity+OR+Apple+OR+Microsoft+OR+Nvidia+OR+Meta)+when:1d&hl=en&gl=US&ceid=US:en',
         ];
 
+  // Additional trusted domain feeds per scheduled slot (merged with existing feeds — never replaces existing search)
+  const approvedDomainFeedSpecs: Array<{
+    url: string;
+    fallbackSourceName?: string;
+    urlFilter?: (url: string, title: string) => boolean;
+  }> =
+    slotKey === 'afternoon_sports_analysis'
+      ? [
+          {
+            url: 'https://news.google.com/rss/search?q=(site:bbc.com/sport/football+OR+site:espn.co.uk/football+OR+site:supersport.com+OR+site:kigalitoday.com/imikino)+when:2d&hl=en&gl=GB&ceid=GB:en',
+          },
+          {
+            url: 'https://feeds.bbci.co.uk/sport/football/rss.xml',
+            fallbackSourceName: 'BBC Sport Football',
+          },
+          {
+            url: 'https://www.kigalitoday.com/spip.php?page=backend',
+            fallbackSourceName: 'Kigali Today Imikino',
+            urlFilter: (u, t) => /\/imikino\b/i.test(u) || isSportsHeadline(t),
+          },
+        ]
+      : slotKey === 'noon_world'
+      ? [
+          {
+            url: 'https://news.google.com/rss/search?q=(site:bbc.com/sport/football+OR+site:espn.co.uk/football+OR+site:supersport.com+OR+site:kigalitoday.com/imikino+OR+site:igihe.com)+when:1d&hl=en&gl=RW&ceid=RW:en',
+          },
+          {
+            url: 'https://feeds.bbci.co.uk/sport/football/rss.xml',
+            fallbackSourceName: 'BBC Sport Football',
+          },
+          {
+            url: 'https://www.kigalitoday.com/spip.php?page=backend',
+            fallbackSourceName: 'Kigali Today',
+          },
+        ]
+      : slotKey === 'evening_rwanda'
+      ? [
+          {
+            url: 'https://news.google.com/rss/search?q=(site:igihe.com+OR+site:kigalitoday.com+OR+site:inyarwanda.com)+when:2d&hl=en&gl=RW&ceid=RW:en',
+          },
+          {
+            url: 'https://www.kigalitoday.com/spip.php?page=backend',
+            fallbackSourceName: 'Kigali Today',
+          },
+        ]
+      : slotKey === 'evening_tech'
+      ? [
+          {
+            url: 'https://news.google.com/rss/search?q=(site:inyarwanda.com+OR+site:igihe.com+OR+site:variety.com)+(showbiz+OR+entertainment+OR+music+OR+film+OR+movie+OR+celebrity+OR+imyidagaduro+OR+abahanzi+OR+indirimbo+OR+filime)+when:2d&hl=en&gl=RW&ceid=RW:en',
+          },
+          {
+            url: 'https://news.google.com/rss/search?q=(site:variety.com+OR+site:inyarwanda.com)+when:2d&hl=en&gl=US&ceid=US:en',
+          },
+        ]
+      : [
+          {
+            url: 'https://news.google.com/rss/search?q=(site:techcrunch.com/category/artificial-intelligence+OR+site:venturebeat.com+OR+site:technologyreview.com/topic/artificial-intelligence)+when:2d&hl=en&gl=US&ceid=US:en',
+          },
+          {
+            url: 'https://www.technologyreview.com/topic/artificial-intelligence/feed/',
+            fallbackSourceName: 'MIT Technology Review',
+          },
+        ];
+
   const includeAiWeekly =
     slotKey === 'morning_tech' ||
     isAiNewsQuery(cleanCustomNews);
@@ -298,12 +451,18 @@ async function fetchFreshRssForSlot(
     ? fetchAiWeeklyItems(1800).catch(() => [])
     : Promise.resolve([]);
 
-  const [customItems, aiWeeklyItems, ...baseArrays] = await Promise.all([
+  const [customItems, aiWeeklyItems, domainFeedBatches, baseArrays] = await Promise.all([
     customPromise,
     aiWeeklyPromise,
-    ...baseFeedUrls.map((u) => fetchRssUrl(u)),
+    Promise.all(
+      approvedDomainFeedSpecs.map((spec) =>
+        fetchRssUrl(spec.url, 4500, spec.fallbackSourceName || '', spec.urlFilter)
+      )
+    ),
+    Promise.all(baseFeedUrls.map((u) => fetchRssUrl(u))),
   ]);
 
+  const domainExtraRaw = domainFeedBatches.flat();
   const baseRaw = baseArrays.flat();
   const seenKeys = new Set<string>();
   const morningUsed = slotKey === 'evening_tech' ? (usedMorningUrlsByDate.get(kigaliDate) || new Set<string>()) : new Set<string>();
@@ -358,9 +517,10 @@ async function fetchFreshRssForSlot(
   }
 
   const keptCustom = filterList(customItems, true).slice(0, 4);
-  const remainingSlots = Math.max(0, 12 - keptCustom.length - aiWeeklyMapped.length);
+  const keptDomainExtra = filterList(domainExtraRaw, false).slice(0, 5);
+  const remainingSlots = Math.max(0, 14 - keptCustom.length - aiWeeklyMapped.length - keptDomainExtra.length);
   const keptBase = filterList(baseRaw, false).slice(0, remainingSlots);
-  return [...keptCustom, ...aiWeeklyMapped, ...keptBase].slice(0, 12);
+  return [...keptCustom, ...aiWeeklyMapped, ...keptDomainExtra, ...keptBase].slice(0, 14);
 }
 
 function buildBriefingPreview(text: string): string {
@@ -434,6 +594,7 @@ STRICT FRESHNESS & TRUTHFULNESS RULE (AMAKURU Y'UKURI AHAGAZEHO NEZA):
 Ibyo ubandikaho:
 - Tangira uti: "Mwaramutse neza! ☀️💻 Dore amakuru mashya y'ikoranabuhanga na AI yavugwaga muri iri joro ku isi:"
 - Garagaza gusa inkuru 4-6 zitandukanye z'ibintu bishya byasohotse cyangwa byavugwaga muri iri joro: AI nshya zasohotse, ibishya byongewe muri AI zisanzwe (ChatGPT, Gemini, Claude, n'izindi), porogaramu nshya, ibikoresho by'ikoranabuhanga, cyangwa umutekano w'ikoranabuhanga.
+- Mu gushaka amakuru kuri Google Search cyangwa mu nkuru zahaweho hano, usibye amasoko asanzwe ukoresha, genzura kandi wifashishe n'izi mbuga za AI zizewe: techcrunch.com/category/artificial-intelligence, venturebeat.com, technologyreview.com/topic/artificial-intelligence.
 - Buri ngingo igomba kugira umutwe w'umukara (bold) n'interuro 3 kugeza kuri 4 zisobanura inkuru mu buryo burambuye kandi bwumvikana neza (amazina y'ibikoresho, abayobozi, ibigo, impamvu n'icyo bivuze).
 - NTUSHIRMO amakuru ashaje cyangwa gusubiramo inkuru imwe kabiri.
 - Soza uvuga uti "Niba wifuza, nshobora:" maze utange ibintu 2 wabasobanurira birambuye ku nkuru zivuzwe haruguru.
@@ -451,6 +612,7 @@ ITEGEKO RIKOMEYE:
 - HATARIMO IKORANABUHANGA NA BUSA (NO technology news, NO AI news, NO apps/phones/software/cyber news).
 - Tangira uti: "Mwiriwe neza! 🌍⚽ Dore amakuru mashya y'isi n'imikino (Sport) agezweho kuri uyu munsi saa sita:"
 - Vuga inkuru 4-6 zitandukanye z'imikino (football, shampiyona, imikino y'uyu munsi/ijoro ryashize), ubukungu, politiki cyangwa amakuru akomeye yo mu Rwanda, Afurika n'ahandi ku isi. Buri ngingo yisobanure mu buryo burambuye kandi bwumvikana (interuro 3-4 z'ukuri zirimo amazina, ahantu, amatariki n'icyo bivuze).
+- Mu gushaka amakuru, usibye amasoko asanzwe ukoresha, genzura kandi wifashishe n'izi mbuga zizewe: bbc.com/sport/football, espn.co.uk/football, supersport.com, kigalitoday.com/imikino, igihe.com.
 - NTUSHIRMO amakuru ashaje cyangwa gusubiramo inkuru imwe.
 - Soza uvuga uti "Niba wifuza, nshobora:" maze utange ibintu 2 wabasobanurira birambuye ku nkuru zivuzwe.
 
@@ -466,6 +628,7 @@ ${articlesBlock}`,
 ITEGEKO RIKOMEYE RY'UBUSESENGUZI NYABWO:
 - Iki ntabwo ari amakuru asanzwe gusa y'amanota cyangwa ibitego—ahubwo ni UBUSESENGUZI BUHAMYE ("Ubusesenguzi nyabwo bw'amakipe n'abatoza").
 - Ibanze cyane ku makipe yo ku mugabane w'Uburayi (Premier League mu Bwongereza, UEFA Champions League, La Liga muri Esipanye, Serie A mu Butaliyani, Bundesliga mu Budage, amakipe nka Real Madrid, Barcelona, Arsenal, Manchester City, Liverpool, Chelsea, Bayern Munich, PSG, n'ayandi), ariko uvanzemo n'ubusesenguzi bucye ku yandi makipe akomeye yo ku yindi migabane (Afurika nka CAF Champions League, Amerika y'Epfo, cyangwa Saudi Pro League) mu buryo buringaniye.
+- Mu gushaka ubusesenguzi n'amakuru, usibye amasoko asanzwe ukoresha, genzura kandi wifashishe n'izi mbuga za football zizewe: bbc.com/sport/football, espn.co.uk/football, supersport.com, kigalitoday.com/imikino.
 - Tanga ubusesenguzi bw'ukuri burambuye (interuro 3-4 kuri buri ngingo zisobanutse neza) ku byiriwe bivugwa uyu munsi mbere ya saa cyenda:
   * Imyiteguro n'ingamba z'abatoza n'amakipe (tactical breakdown, formations, ibisubizo bya tekiniki mu kibuga).
   * Ubusesenguzi ku mikinire n'ubushobozi bw'abakinnyi, n'imvune z'ingenzi zizahindura imikinire y'ikipe.
@@ -487,6 +650,7 @@ ${articlesBlock}`,
 Ibyo ubandikaho:
 - Tangira uti: "Mwiriwe neza! 🇷🇼📰 Dore amakuru mashya yo mu Rwanda hose n'uko byiriwe byifashe hirya no hino mu duce tw'igihugu uyu munsi:"
 - Ibanze ku makuru nyayo kandi mashya (ingingo 4-6 zitandukanye, buri yose ifite umutwe w'umukara n'interuro 3-4 zisobanutse neza) yiriwe avugwa uyu munsi mu Rwanda mbere ya saa mbiri: mu Mujyi wa Kigali no mu ntara zose (Amajyaruguru, Amajyepfo, Iburasirazuba, Iburengerazuba — uturere nka Musanze, Rubavu, Huye, Rusizi, Nyagatare, Muhanga, Rwamagana, Karongi, n'ahandi habonetse inkuru z'ukuri).
+- Mu gushaka amakuru yo mu Rwanda, usibye amasoko asanzwe ukoresha, genzura kandi wifashishe n'izi mbuga zo mu Rwanda zizewe: igihe.com, kigalitoday.com, inyarwanda.com.
 - Vuga ibyiriwe bibera mu Rwanda mu bukungu, iterambere, ibikorwaremezo, ubuhinzi, uburezi, ubuzima, imibereho y'abaturage, umutekano, ibyemezo by'inzego cyangwa imikino/umuco mu Rwanda (uhereye ku makuru y'ukuri yiriwe avugwa uyu munsi gusa).
 - NTUKABESHYE, NTUKARANGAGE, kandi NTUSHIRMO amakuru ashaje y'iminsi yashize cyangwa ayo hanze atari ayo mu Rwanda.
 - Soza uvuga uti "Niba wifuza, nshobora:" maze utange ibintu 2 wabasobanurira birambuye ku turere cyangwa inkuru zo mu Rwanda zavuzwe.
@@ -506,6 +670,7 @@ Ibyo ubandikaho mu buryo burambuye kandi busobanutse neza cyane:
   * Buri ngingo igomba kugira umutwe w'umukara (bold) n'interuro 3 kugeza kuri 4 zisobanutse neza cyane zivuga amazina nyayo y'abahanzi, abakinnyi ba filime, ibikorwa/indirimbo/filime byabo, ibyabaye n'impamvu bivugwa uyu munsi.
 - IGICE CYA 2 — UKO SHOWBIZ YO MU RWANDA IHAGAZE UYU MUNSI (Ingingo 1 kugeza kuri 2 zigufi ariko zisobanutse neza):
   * Nyuma y'amakuru yo ku isi, shyiraho agace ka Showbiz yo mu Rwanda kagaragaza uko imyidagaduro mu Rwanda ihagaze uyu munsi: amakuru mashya y'abahanzi nyarwanda, indirimbo nshya, ibitaramo, filime, imbyino cyangwa ibikorwa by'imyidagaduro byavuzwe uyu munsi mu Rwanda (uhereye ku makuru y'ukuri yabonetse gusa—ntukabeshye cyangwa ngo uhimbe!).
+- Mu gushaka amakuru ya Showbiz, usibye amasoko asanzwe ukoresha, genzura kandi wifashishe n'izi mbuga za Showbiz zizewe: variety.com, inyarwanda.com, igihe.com.
 - NTUSHIRMO amakuru ashaje, politiki zidasobanutse cyangwa AI/tech, kandi ntugasubiremo inkuru imwe kabiri.
 - Ntugasoze ubaza umukoresha ngo agusubize muri iki gice cy'amakuru; soza gusa n'interuro ngufi ishimangira incamake ya showbiz y'uyu munsi.
 
@@ -603,6 +768,7 @@ export async function generateOrGetBriefingForSlot(
     const rssSources = rssItems.map((it) => ({
       title: it.sourceName ? `${it.sourceName}: ${it.title}` : it.title,
       url: it.url,
+      ...(it.domain ? { domain: it.domain } : {}),
     }));
 
     const modes: Array<'search' | 'rss'> = ['search', 'rss'];
@@ -661,7 +827,7 @@ export async function generateOrGetBriefingForSlot(
               continue;
             }
 
-            const collectedSources: Array<{ title: string; url: string }> = [];
+            const collectedSources: Array<{ title: string; url: string; domain?: string }> = [];
             const seenUrls = new Set<string>();
             const gChunks = (res as any).candidates?.[0]?.groundingMetadata?.groundingChunks || [];
             for (const gc of gChunks) {
@@ -669,7 +835,8 @@ export async function generateOrGetBriefingForSlot(
               const title = gc?.web?.title || uri;
               if (uri && !seenUrls.has(uri)) {
                 seenUrls.add(uri);
-                collectedSources.push({ title, url: uri });
+                const domain = resolveSchedulerPublisherDomain({ url: uri, title });
+                collectedSources.push({ title, url: uri, ...(domain ? { domain } : {}) });
               }
             }
             for (const rs of rssSources) {
