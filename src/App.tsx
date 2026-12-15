@@ -1927,6 +1927,9 @@ export default function App() {
   const emojiPickerRef = useRef<HTMLDivElement>(null);
   const emojiButtonRef = useRef<HTMLDivElement>(null);
   const attachmentPopupRef = useRef<HTMLDivElement>(null);
+  const attachmentButtonRef = useRef<HTMLButtonElement>(null);
+  const composerModelMenuRef = useRef<HTMLDivElement>(null);
+  const [composerModelMenuOpen, setComposerModelMenuOpen] = useState(false);
   const chatContainerRef = useRef<HTMLDivElement>(null);
 
   const scrollChatIfNearBottom = useCallback((force = false) => {
@@ -1967,7 +1970,11 @@ export default function App() {
 
     const handleOutsideAttachmentClick = (event: MouseEvent | TouchEvent) => {
       const target = event.target as Node;
-      if (attachmentPopupRef.current && !attachmentPopupRef.current.contains(target)) {
+      if (
+        attachmentPopupRef.current &&
+        !attachmentPopupRef.current.contains(target) &&
+        (!attachmentButtonRef.current || !attachmentButtonRef.current.contains(target))
+      ) {
         setAttachmentPopupOpen(false);
       }
     };
@@ -1979,6 +1986,24 @@ export default function App() {
       document.removeEventListener('touchstart', handleOutsideAttachmentClick);
     };
   }, [attachmentPopupOpen]);
+
+  useEffect(() => {
+    if (!composerModelMenuOpen) return;
+
+    const handleOutsideModelMenuClick = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node;
+      if (composerModelMenuRef.current && !composerModelMenuRef.current.contains(target)) {
+        setComposerModelMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleOutsideModelMenuClick);
+    document.addEventListener('touchstart', handleOutsideModelMenuClick);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideModelMenuClick);
+      document.removeEventListener('touchstart', handleOutsideModelMenuClick);
+    };
+  }, [composerModelMenuOpen]);
 
   // Rename Chat Modal State
   const [editingSessionId, setEditingSessionId] = useState<number | null>(null);
@@ -5884,9 +5909,13 @@ export default function App() {
     const userMsg = userIdx >= 0 ? messages[userIdx] : null;
     const historyForRetry = userIdx >= 0 ? messages.slice(0, userIdx) : messages.slice(0, targetIdx);
     const baseVisibleMessages = messages.slice(0, targetIdx);
-    const promptForRetry = userMsg
+    const promptForRetry = userMsg && userMsg.text && userMsg.text.trim()
       ? userMsg.text
-      : `Ongera utegure kandi usobanure neza ubu butumwa mu buryo busobanutse kurushaho:\n\n${messages[targetIdx].text.slice(0, 600)}`;
+      : userMsg?.image
+        ? 'Please read all questions, problems, or text shown in these images carefully and provide complete, accurate answers with clear explanations for each.'
+        : userMsg?.document
+          ? `Please analyze the attached document (${userMsg.document.name}) and respond clearly.`
+          : `Ongera utegure kandi usobanure neza ubu butumwa mu buryo busobanutse kurushaho:\n\n${messages[targetIdx].text.slice(0, 600)}`;
 
     const retryAttachments: AttachmentItem[] = [];
     if (userMsg?.image && userMsg.image.startsWith('data:')) {
@@ -6115,7 +6144,7 @@ export default function App() {
   }
 
   return (
-    <div className="flex flex-col izi-zoom-viewport overflow-hidden bg-[#ECE5DD] dark:bg-[#111b21] font-sans text-gray-900 dark:text-[#e9edef] relative">
+    <div className="flex flex-col izi-zoom-viewport overflow-hidden izi-chat-theme-bg font-sans text-gray-900 dark:text-[#e9edef] relative">
       {/* Animated Splash Screen */}
       {showSplash && (
         <div className={`absolute inset-0 z-[100] flex flex-col items-center justify-center bg-gradient-to-br from-[#075E54] via-[#0b141a] to-[#111b21] text-white transition-opacity duration-700 ${splashFadeOut ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
@@ -7647,7 +7676,7 @@ export default function App() {
               <h2 className="text-2xl sm:text-3xl font-black text-gray-900 dark:text-white mb-2">
                 📰 Amakuru ya Izi AI
               </h2>
-              <p className="text-sm text-gray-600 dark:text-[#8696a0] max-w-md leading-relaxed">
+              <p className="text-sm text-gray-600 dark:text-[#b1bcc2] max-w-md leading-relaxed">
                 {newsEnabled
                   ? "Hano ni ho amakuru mashya yose azajya aza buri gihe (06:00 Tech/AI, 12:00 Siporo, 15:00 Matches, 18:00 Showbiz) atabangamiye ibiganiro byawe bya buri munsi."
                   : 'Amakuru mashya ya buri munsi arafunze kuri ubu. Kanda buto iri hasi kugira ngo uyafungure (Enable News).'}
@@ -7697,7 +7726,7 @@ export default function App() {
                 Happy {new Date().toLocaleDateString('en-US', { weekday: 'long' })} {userName || localStorage.getItem('kevin_user_name') || localStorage.getItem('kevin_ai_user_name') || 'Kevin'}!
               </h1>
             </motion.div>
-            <p className="text-gray-600 dark:text-[#8696a0] mb-6 max-w-md leading-relaxed">
+            <p className="text-gray-600 dark:text-[#b1bcc2] mb-6 max-w-md leading-relaxed">
               Ubu ushobora kumbaza ikibazo icyo ari cyose, niteguye guhita nkugufasha?
             </p>
 
@@ -8302,7 +8331,7 @@ export default function App() {
                     {((message.sources && message.sources.length > 0) || (message.searchQueries && message.searchQueries.length > 0)) && (
                       <SearchSourcesBadge sources={message.sources || []} searchQueries={message.searchQueries} />
                     )}
-                    <div className="text-xs text-gray-500 dark:text-[#8696a0] flex items-center justify-end gap-2.5 mt-1.5 font-medium">
+                    <div className="text-xs text-gray-500 dark:text-[#a6b4bc] flex items-center justify-end gap-2.5 mt-1.5 font-medium">
                       <CopyButton text={message.text} />
                       {message.sender === 'kevin' && (
                         <>
@@ -8471,7 +8500,7 @@ export default function App() {
                       strokeDashoffset="-42.41"
                     />
                   </motion.svg>
-                  <span className="text-[11px] font-medium text-gray-500 dark:text-[#8696a0] italic">
+                  <span className="text-[11px] font-medium text-gray-500 dark:text-[#a6b4bc] italic">
                     {isTranscribingSTT ? 'Transcribing audio...' : aiThinkingSteps[activeThinkingStepIdx]} {thinkingSeconds > 0 ? `(${thinkingSeconds}s)` : ''}
                   </span>
                 </motion.div>
@@ -8484,7 +8513,7 @@ export default function App() {
       </div>
 
       {/* Input Area */}
-      <footer className="px-2 py-2.5 sm:p-2.5 bg-[#F0F2F5] dark:bg-[#202c33] dark:border-t dark:border-[#222e35] flex flex-col gap-2 sticky bottom-0 relative">
+      <footer className="px-2.5 sm:px-3.5 pb-2.5 pt-1 bg-transparent flex flex-col gap-2 sticky bottom-0 relative">
         <input
           id="universal-file-input"
           type="file"
@@ -8581,50 +8610,7 @@ export default function App() {
             <X size={18} className="cursor-pointer text-gray-400 dark:text-[#8696a0] hover:text-red-500" onClick={() => setAttachedImage(null)} />
           </div>
         )}
-        <div className="flex items-end gap-1.5 sm:gap-2 min-w-0 w-full">
-          {!isRecording && (
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 h-10">
-              <div ref={emojiButtonRef} className="inline-flex items-center shrink-0">
-                <Smile className="w-5 h-5 sm:w-6 sm:h-6 text-gray-500 dark:text-[#8696a0] cursor-pointer shrink-0" onClick={() => setEmojiPickerOpen(!emojiPickerOpen)} />
-              </div>
-              <Paperclip className="w-5 h-5 sm:w-6 sm:h-6 text-gray-500 dark:text-[#8696a0] cursor-pointer shrink-0" onClick={() => setAttachmentPopupOpen(!attachmentPopupOpen)} />
-            </div>
-          )}
-          
-          {isRecording && (
-            <div className="flex-1 min-w-0 w-full px-3 py-2 rounded-full bg-white dark:bg-[#2a3942] text-sm sm:text-base flex items-center justify-between gap-2 shadow-inner">
-              <div className="flex items-center gap-2 text-red-500 min-w-0">
-                <button
-                  type="button"
-                  onClick={cancelRecording}
-                  className="p-1 rounded-full hover:bg-red-50 dark:hover:bg-red-950/40 text-gray-500 hover:text-red-500 cursor-pointer shrink-0"
-                  title="Siba amajwi"
-                >
-                  <X size={16} />
-                </button>
-                <div className="flex items-end gap-0.5 h-4 shrink-0">
-                  <motion.div animate={{height: ["20%", "100%", "20%"]}} transition={{repeat: Infinity, duration: 0.8}} className="w-1 bg-red-500 rounded-t-sm"></motion.div>
-                  <motion.div animate={{height: ["40%", "100%", "40%"]}} transition={{repeat: Infinity, duration: 1, delay: 0.2}} className="w-1 bg-red-500 rounded-t-sm"></motion.div>
-                  <motion.div animate={{height: ["60%", "100%", "60%"]}} transition={{repeat: Infinity, duration: 0.9, delay: 0.4}} className="w-1 bg-red-500 rounded-t-sm"></motion.div>
-                </div>
-                <span className="font-medium animate-pulse truncate text-xs sm:text-sm">Recording...</span>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => void transcribeRecordingToInput()}
-                  className="px-2.5 py-1 rounded-full bg-[#075E54] hover:bg-[#128C7E] dark:bg-[#00a884] text-white text-[11px] font-bold cursor-pointer"
-                  title="Andika amajwi"
-                >
-                  Text
-                </button>
-                <span className="text-gray-500 dark:text-[#8696a0] font-mono text-xs">
-                  {Math.floor(recordingTime / 60).toString().padStart(2, '0')}:
-                  {(recordingTime % 60).toString().padStart(2, '0')}
-                </span>
-              </div>
-            </div>
-          )}
+        <div className="min-w-0 w-full">
           <ChatComposerInput
             ref={composerRef}
             isRecording={isRecording}
@@ -8632,6 +8618,133 @@ export default function App() {
             onSend={handleComposerSend}
             onToggleRecording={handleComposerToggleRecording}
             onOpenLiveVoice={handleComposerOpenLiveVoice}
+            recordingBar={
+              <div className="flex-1 min-w-0 w-full px-1 py-1 text-sm sm:text-base flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-red-500 min-w-0">
+                  <button
+                    type="button"
+                    onClick={cancelRecording}
+                    className="p-1 rounded-full hover:bg-red-50 dark:hover:bg-red-950/40 text-gray-500 hover:text-red-500 cursor-pointer shrink-0"
+                    title="Siba amajwi"
+                  >
+                    <X size={16} />
+                  </button>
+                  <div className="flex items-end gap-0.5 h-4 shrink-0">
+                    <motion.div animate={{height: ["20%", "100%", "20%"]}} transition={{repeat: Infinity, duration: 0.8}} className="w-1 bg-red-500 rounded-t-sm"></motion.div>
+                    <motion.div animate={{height: ["40%", "100%", "40%"]}} transition={{repeat: Infinity, duration: 1, delay: 0.2}} className="w-1 bg-red-500 rounded-t-sm"></motion.div>
+                    <motion.div animate={{height: ["60%", "100%", "60%"]}} transition={{repeat: Infinity, duration: 0.9, delay: 0.4}} className="w-1 bg-red-500 rounded-t-sm"></motion.div>
+                  </div>
+                  <span className="font-medium animate-pulse truncate text-xs sm:text-sm">Recording...</span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void transcribeRecordingToInput()}
+                    className="px-2.5 py-1 rounded-full bg-[#075E54] hover:bg-[#128C7E] dark:bg-[#00a884] text-white text-[11px] font-bold cursor-pointer"
+                    title="Andika amajwi"
+                  >
+                    Text
+                  </button>
+                  <span className="text-gray-500 dark:text-[#8696a0] font-mono text-xs">
+                    {Math.floor(recordingTime / 60).toString().padStart(2, '0')}:
+                    {(recordingTime % 60).toString().padStart(2, '0')}
+                  </span>
+                </div>
+              </div>
+            }
+            leftToolbar={
+              <div className="flex items-center gap-1">
+                <button
+                  ref={attachmentButtonRef}
+                  type="button"
+                  aria-label="Add attachment"
+                  onClick={() => {
+                    setEmojiPickerOpen(false);
+                    setComposerModelMenuOpen(false);
+                    setAttachmentPopupOpen((prev) => !prev);
+                  }}
+                  className="w-9 h-9 rounded-full flex items-center justify-center text-gray-600 dark:text-[#c4c7c5] hover:bg-gray-100 dark:hover:bg-[#2d2e30] transition-colors cursor-pointer touch-manipulation shrink-0"
+                >
+                  <Plus className="w-5 h-5" strokeWidth={2} />
+                </button>
+                <div ref={emojiButtonRef} className="inline-flex items-center shrink-0">
+                  <button
+                    type="button"
+                    aria-label="Emoji"
+                    onClick={() => {
+                      setAttachmentPopupOpen(false);
+                      setComposerModelMenuOpen(false);
+                      setEmojiPickerOpen((prev) => !prev);
+                    }}
+                    className="w-9 h-9 rounded-full flex items-center justify-center text-gray-600 dark:text-[#c4c7c5] hover:bg-gray-100 dark:hover:bg-[#2d2e30] transition-colors cursor-pointer touch-manipulation"
+                  >
+                    <Smile className="w-[19px] h-[19px]" strokeWidth={1.9} />
+                  </button>
+                </div>
+              </div>
+            }
+            rightModelControl={
+              <div ref={composerModelMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  aria-label="Switch AI model"
+                  onClick={() => {
+                    setEmojiPickerOpen(false);
+                    setAttachmentPopupOpen(false);
+                    setComposerModelMenuOpen((prev) => !prev);
+                  }}
+                  className="px-3.5 py-1.5 rounded-full border border-gray-300/90 dark:border-[#444746] text-[13px] font-medium text-gray-700 dark:text-[#e3e3e3] hover:bg-gray-100 dark:hover:bg-[#2d2e30] transition-colors cursor-pointer select-none"
+                >
+                  {selectedModel === 'Kevin pro'
+                    ? 'Auto'
+                    : selectedModel === 'Prodix pro'
+                    ? 'Pro'
+                    : 'Lite'}
+                </button>
+                {composerModelMenuOpen && (
+                  <div className="absolute bottom-full right-0 mb-2 w-56 rounded-2xl bg-white dark:bg-[#282a2c] border border-gray-200 dark:border-[#3c4043] shadow-xl p-1.5 z-50">
+                    {[
+                      { id: 'Kevin pro' as const, label: 'Auto', subtitle: 'Kevin pro • Fast answers' },
+                      { id: 'Prodix pro' as const, label: 'Pro', subtitle: 'Prodix pro • Research & analysis' },
+                      { id: 'Kevin 1.3 Lite' as const, label: 'Lite', subtitle: 'Kevin 1.3 Lite • Ultra fast' },
+                    ].map((model) => {
+                      const isSelected = selectedModel === model.id;
+                      return (
+                        <button
+                          key={model.id}
+                          type="button"
+                          onClick={() => {
+                            selectedModelRef.current = model.id;
+                            setSelectedModel(model.id);
+                            if (typeof window !== 'undefined') {
+                              localStorage.setItem('kevin_ai_selected_model', model.id);
+                            }
+                            void flushCurrentSettingsToCloud({ selectedModel: model.id }).catch((err) => {
+                              console.warn('Immediate model cloud sync warning:', err);
+                            });
+                            setComposerModelMenuOpen(false);
+                            showToastMessage(`✨ Model yahindutse: ${model.id}`);
+                          }}
+                          className={`w-full text-left px-3 py-2 rounded-xl flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'bg-[#00a884]/15 text-[#075E54] dark:text-[#00FF88]'
+                              : 'hover:bg-gray-100 dark:hover:bg-[#34373a] text-gray-800 dark:text-[#e3e3e3]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold leading-tight">{model.label}</div>
+                            <div className="text-[10px] text-gray-500 dark:text-[#9aa0a6] truncate mt-0.5">
+                              {model.subtitle}
+                            </div>
+                          </div>
+                          {isSelected && <Check size={14} className="shrink-0 text-[#00a884] dark:text-[#00FF88]" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            }
           />
         </div>
         {emojiPickerOpen && (

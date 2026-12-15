@@ -593,6 +593,7 @@ STRICT FRESHNESS & TRUTHFULNESS RULE (AMAKURU Y'UKURI AHAGAZEHO NEZA):
   * Write 4 to 6 rich, thoroughly explained bullet points—NEVER write brief, vague 1-sentence bullets!
   * Each bullet MUST begin with a clear bold headline (e.g., • **Umutwe w'inkuru usobanutse:** ) followed by 3 to 4 detailed, clear, informative sentences in fluent Rwandan Kinyarwanda.
   * In every bullet, explain the full story clearly using confirmed details from the sources or live Google Search: WHO is involved (names of people, leaders, companies, clubs, or players), WHAT specific products, programs, decisions, scores, or numbers were announced, WHERE/WHEN it happened, and WHY it matters or the full context—so the reader genuinely understands each point completely.
+  * INLINE SOURCE CITATION TOKENS: At the very end of each story's paragraph body, append the zero-based citation token [[src:index]] corresponding to the item index from the provided articles list above (where item 1. is index 0, item 2. is index 1, etc.). Never print raw URLs or [Source: ...].
   * NO DUPLICATE BULLETS: Never split the same event/company into two overlapping bullets unless covering truly separate announcements; merge related facts into one strong, complete bullet and cover distinct stories in the others.
   * End with "Niba wifuza, nshobora:" followed by 2 concrete follow-up bullet options tailored to the exact stories you just reported.${customInstructionsBlock}`;
 

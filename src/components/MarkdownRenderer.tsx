@@ -21,39 +21,85 @@ const WRAPPER_SOURCE_HOSTS = new Set([
   'www.google.com'
 ]);
 
-const getCleanDomain = (url?: string, explicitDomain?: string): string => {
+const TITLE_PUBLISHER_DOMAINS: Array<[RegExp, string, string]> = [
+  [/\bfx\s*street\b|\bfxstreet\b/i, 'fxstreet.com', 'FXStreet'],
+  [/\bforex\s*live\b|\bforexlive\b/i, 'forexlive.com', 'ForexLive'],
+  [/\bdaily\s*fx\b|\bdailyfx\b/i, 'dailyfx.com', 'DailyFX'],
+  [/\bbusiness\s*standard\b/i, 'business-standard.com', 'Business Standard'],
+  [/\bustr\b/i, 'ustr.gov', 'USTR'],
+  [/\bthe\s*verge\b/i, 'theverge.com', 'The Verge'],
+  [/\bars\s*technica\b|\barstechnica\b/i, 'arstechnica.com', 'Ars Technica'],
+  [/\bcnbc\b/i, 'cnbc.com', 'CNBC'],
+  [/\bbloomberg\b/i, 'bloomberg.com', 'Bloomberg'],
+  [/\breuters\b/i, 'reuters.com', 'Reuters'],
+  [/\btechcrunch\b/i, 'techcrunch.com', 'TechCrunch'],
+  [/\bventurebeat\b/i, 'venturebeat.com', 'VentureBeat'],
+  [/\b(?:mit\s+)?technology\s*review\b/i, 'technologyreview.com', 'MIT Tech Review'],
+  [/\bvariety\b/i, 'variety.com', 'Variety'],
+  [/\bigihe\b/i, 'igihe.com', 'IGIHE'],
+  [/\binyarwanda\b/i, 'inyarwanda.com', 'InyaRwanda'],
+  [/\bkigali\s*today\b|\bkigalitoday\b/i, 'kigalitoday.com', 'Kigali Today'],
+  [/\bsupersport\b/i, 'supersport.com', 'SuperSport'],
+  [/\bespn(?:\s*fc)?\b/i, 'espn.co.uk', 'ESPN'],
+  [/\bbbc(?:\s*sport|\s*news)?\b/i, 'bbc.com', 'BBC'],
+  [/\bcnn\b/i, 'cnn.com', 'CNN'],
+  [/\bassociated\s*press\b|\bap\s*news\b/i, 'apnews.com', 'AP News'],
+  [/\bal\s*jazeera\b/i, 'aljazeera.com', 'Al Jazeera'],
+  [/\bai\s*weekly\b/i, 'aiweekly.co', 'AI Weekly'],
+  [/\bthe\s*hacker\s*news\b/i, 'thehackernews.com', 'The Hacker News'],
+  [/\bsocradar\b/i, 'socradar.io', 'SOCRadar'],
+];
+
+const getCleanDomain = (url?: string, explicitDomain?: string, title?: string): string => {
   if (explicitDomain) {
     const clean = explicitDomain.replace(/^www\./i, '').toLowerCase();
     if (clean && !WRAPPER_SOURCE_HOSTS.has(clean)) return clean;
   }
-  if (!url) return 'web';
-  try {
-    const parsed = new URL(url).hostname.replace(/^www\./, '').toLowerCase();
-    if (WRAPPER_SOURCE_HOSTS.has(parsed)) return 'web';
-    return parsed;
-  } catch {
-    return 'web';
+  if (url) {
+    try {
+      const parsed = new URL(url).hostname.replace(/^www\./, '').toLowerCase();
+      if (parsed && !WRAPPER_SOURCE_HOSTS.has(parsed)) return parsed;
+    } catch {}
   }
+  if (title) {
+    const domainInTitle = title.match(/\b([a-z0-9-]+(?:\.[a-z0-9-]+)+)\b/i)?.[1]?.replace(/^www\./i, '').toLowerCase();
+    if (domainInTitle && !WRAPPER_SOURCE_HOSTS.has(domainInTitle)) {
+      return domainInTitle;
+    }
+    for (const [pattern, inferredDomain] of TITLE_PUBLISHER_DOMAINS) {
+      if (pattern.test(title)) return inferredDomain;
+    }
+  }
+  return 'web';
 };
 
 const getPublisherDisplayName = (domain: string, title?: string, publisherName?: string): string => {
-  if (publisherName && !publisherName.includes('.')) return publisherName;
+  if (publisherName && !publisherName.includes('.') && publisherName.trim().toLowerCase() !== 'source') {
+    return publisherName.trim();
+  }
   if (domain && domain !== 'web') {
+    for (const [pattern, mappedDomain, label] of TITLE_PUBLISHER_DOMAINS) {
+      if (domain === mappedDomain || domain.endsWith(`.${mappedDomain}`) || pattern.test(domain)) {
+        return label;
+      }
+    }
     const parts = domain.split('.');
     const main = parts.length > 1 ? parts[parts.length - 2] : parts[0];
-    if (main === 'theverge') return 'The Verge';
-    if (main === 'arstechnica') return 'Ars Technica';
-    if (main === 'cnbc') return 'CNBC';
-    if (main === 'bloomberg') return 'Bloomberg';
-    if (main === 'reuters') return 'Reuters';
-    if (main === 'bbc') return 'BBC';
-    if (main === 'cnn') return 'CNN';
-    if (main === 'techcrunch') return 'TechCrunch';
-    if (main === 'thehackernews') return 'The Hacker News';
-    if (main === 'socradar') return 'SOCRadar';
     return main.charAt(0).toUpperCase() + main.slice(1);
   }
-  return 'Source';
+  if (title) {
+    for (const [pattern, , label] of TITLE_PUBLISHER_DOMAINS) {
+      if (pattern.test(title)) return label;
+    }
+    const prefixMatch = title.match(/^([^:(—–-]{2,36}?)\s*(?:\(\d{4}-\d{2}-\d{2}\)|:|\s+—\s+)/);
+    if (prefixMatch?.[1]) {
+      const candidate = prefixMatch[1].trim();
+      if (candidate && candidate.toLowerCase() !== 'news source' && candidate.toLowerCase() !== 'source') {
+        return candidate;
+      }
+    }
+  }
+  return 'Web';
 };
 
 const getSourceFaviconUrl = (domain: string): string => {
@@ -68,7 +114,9 @@ const extractText = (nodes: any): string => {
 };
 
 const cleanTextContent = (text: string): string => {
-  return text.replace(/\s*\[Source:[^\]]+\]/gi, '').replace(/\s*\[\[src:[^\]]+\]\]/gi, '').trim();
+  return text
+    .replace(/\s*\[Source:[^\]]+\]/gi, '')
+    .replace(/\s*\[{1,2}src:\s*[\d,\s]+\]{1,2}/gi, '');
 };
 
 const cleanChildren = (nodes: any): any => {
@@ -310,7 +358,7 @@ const MarkdownRenderer = ({ content, sources = [] }: MarkdownRendererProps) => {
   const renderInlineSourcePills = (matchedSources: GroundingSource[]) => {
     if (!matchedSources || matchedSources.length === 0) return null;
     const primary = matchedSources[0];
-    const domain = getCleanDomain(primary.url, primary.domain);
+    const domain = getCleanDomain(primary.url, primary.domain, primary.title);
     const publisherName = getPublisherDisplayName(domain, primary.title, primary.publisherName);
     const faviconUrl = getSourceFaviconUrl(domain);
     const safeHref = primary.url && (primary.url.startsWith('http://') || primary.url.startsWith('https://')) ? primary.url : '#';
@@ -346,10 +394,21 @@ const MarkdownRenderer = ({ content, sources = [] }: MarkdownRendererProps) => {
     const rawText = extractText(children);
     let matchedSources: GroundingSource[] = [];
 
-    const srcMatch = rawText.match(/\[\[src:([\d,\s]+)\]\]/);
-    if (srcMatch) {
-      const indices = srcMatch[1].split(',').map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n));
-      matchedSources = indices.map(idx => sources[idx]).filter(Boolean);
+    const srcMatches = Array.from(rawText.matchAll(/\[{1,2}src:\s*([\d,\s]+)\]{1,2}/gi));
+    if (srcMatches.length > 0) {
+      const seenIndices = new Set<number>();
+      for (const m of srcMatches) {
+        const indices = m[1]
+          .split(',')
+          .map(s => parseInt(s.trim(), 10))
+          .filter(n => !isNaN(n) && n >= 0);
+        for (const idx of indices) {
+          if (!seenIndices.has(idx) && sources[idx]) {
+            seenIndices.add(idx);
+            matchedSources.push(sources[idx]);
+          }
+        }
+      }
     } else {
       const legacyMatch = rawText.match(/\[Source:\s*([^\]]+)\]/i);
       if (legacyMatch) {
@@ -359,12 +418,12 @@ const MarkdownRenderer = ({ content, sources = [] }: MarkdownRendererProps) => {
         const publisherPart = queryText.replace(/\([^)]+\)/g, '').trim();
 
         matchedSources = sources.filter(s => {
-          const d = getCleanDomain(s.url, s.domain).toLowerCase();
+          const d = getCleanDomain(s.url, s.domain, s.title).toLowerCase();
           const p = (s.publisherName || '').toLowerCase();
           const t = (s.title || '').toLowerCase();
           if (targetDomain && d.includes(targetDomain)) return true;
           if (publisherPart && (p.includes(publisherPart) || t.includes(publisherPart))) return true;
-          if (d.includes(queryText) || p.includes(queryText)) return true;
+          if (d !== 'web' && (d.includes(queryText) || (p && p.includes(queryText)))) return true;
           return false;
         });
       }
@@ -401,7 +460,7 @@ const MarkdownRenderer = ({ content, sources = [] }: MarkdownRendererProps) => {
 
             return (
               <code
-                className="inline-block px-1.5 py-0.5 mx-0.5 rounded font-mono text-[12.5px] sm:text-[13px] font-semibold bg-[#e9edef] dark:bg-[#111b21] text-[#111b21] dark:text-[#00a884] border border-gray-300 dark:border-[#2f3b43] shadow-xs align-baseline"
+                className="inline-block px-1.5 py-0.5 mx-0.5 rounded font-mono text-[12.5px] sm:text-[13px] font-semibold bg-[#e9edef] dark:bg-[#111b21] text-[#111b21] dark:text-white dark:font-bold border border-gray-300 dark:border-[#2f3b43] shadow-xs align-baseline"
                 {...rest}
               >
                 {children}
@@ -469,7 +528,14 @@ const MarkdownRenderer = ({ content, sources = [] }: MarkdownRendererProps) => {
             return <ol className="list-decimal list-outside ml-5 my-2 space-y-1.5 text-[15px] sm:text-[16px]">{children}</ol>;
           },
           li({ children }) {
-            return <li className="leading-relaxed">{children}</li>;
+            const { matchedSources } = processParagraph(children);
+            const cleanedChildren = cleanChildren(children);
+            return (
+              <li className="leading-relaxed mb-1.5 last:mb-0">
+                {cleanedChildren}
+                {matchedSources.length > 0 && renderInlineSourcePills(matchedSources)}
+              </li>
+            );
           },
           a({ href, children }) {
             if (href === '#help' || href === 'action:help' || href === '#support') {

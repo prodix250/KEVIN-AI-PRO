@@ -2919,7 +2919,7 @@ export async function generateWhatsAppAutoReply(
 }
 
 export async function sendMessageToGemini(
-  history: { sender: 'user' | 'kevin'; text: string; image?: string }[],
+  history: { sender: 'user' | 'kevin'; text: string; image?: string; sources?: GroundingSource[] }[],
   latestMessage: string,
   onChunk?: (chunk: string) => void,
   attachments?: AttachmentItem | Blob | Array<AttachmentItem | Blob> | null,
@@ -2939,8 +2939,28 @@ export async function sendMessageToGemini(
     .map((msg) => `${msg.sender === 'user' ? 'User' : 'IZI AI'}: ${(msg.text || '').slice(0, 320)}`)
     .join('\n');
 
+  const recentConversationSources: GroundingSource[] = [];
+  const seenRecentSourceUrls = new Set<string>();
+  for (const msg of [...cleanedHistory.slice(-4)].reverse()) {
+    if (msg?.sender !== 'user' && Array.isArray((msg as any)?.sources)) {
+      for (const s of (msg as any).sources) {
+        if (!s?.url || seenRecentSourceUrls.has(s.url)) continue;
+        seenRecentSourceUrls.add(s.url);
+        recentConversationSources.push({
+          title: s.title,
+          url: s.url,
+          ...(s.domain ? { domain: s.domain } : {}),
+          ...(s.publisherName ? { publisherName: s.publisherName } : {}),
+        });
+        if (recentConversationSources.length >= 16) break;
+      }
+    }
+    if (recentConversationSources.length >= 16) break;
+  }
+
   const rawContents: any[] = cleanedHistory.map((msg: any, idx: number) => {
-    const historyParts: any[] = [{ text: msg.text || "..." }];
+    const safeHistoryText = typeof msg.text === 'string' && msg.text.trim() ? msg.text : '...';
+    const historyParts: any[] = [{ text: safeHistoryText }];
     const isRecentTurn = idx >= cleanedHistory.length - 2;
     if (isRecentTurn && typeof msg.image === "string" && msg.image && !/^https?:\/\//i.test(msg.image)) {
       const imageMimeType = msg.image.match(/^data:([^;]+);base64,/i)?.[1] || "image/jpeg";
@@ -3088,6 +3108,17 @@ export async function sendMessageToGemini(
     }
   }
 
+  if (!prompt && parts.length > 0 && !parts.some((p: any) => typeof p?.text === 'string' && p.text.trim().length > 0)) {
+    parts.unshift({ text: 'Please analyze the attached file or media carefully and respond clearly.' });
+  }
+
+  if (parts.length === 0) {
+    if (contents.length === 0) {
+      throw new Error('Nyamuneka andika ubutumwa cyangwa ushyireho dosiye mbere yo kohereza.');
+    }
+    parts.push({ text: '...' });
+  }
+
   if (contents.length > 0 && contents[contents.length - 1].role === 'user') {
     contents[contents.length - 1].parts.push(...parts);
   } else {
@@ -3170,6 +3201,7 @@ export async function sendMessageToGemini(
           savedContacts: effectiveContacts,
           advancedSettings,
           forceWebSearch: options?.forceWebSearch,
+          recentSources: recentConversationSources,
         }),
         signal: controller.signal,
       });

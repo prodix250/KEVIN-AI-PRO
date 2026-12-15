@@ -23,6 +23,24 @@ body {
   min-height: calc(100dvh / var(--izi-app-zoom, 1));
 }
 
+.izi-chat-theme-bg {
+  background-color: #ECE5DD;
+}
+
+.dark .izi-chat-theme-bg {
+  background-color: #111b21;
+  background-image:
+    linear-gradient(
+      180deg,
+      rgba(10, 14, 18, 0.1) 0%,
+      rgba(10, 14, 18, 0.24) 100%
+    ),
+    url('/assets/aistudio/5d949309915c8609819cc46767261902_e5b30284.png');
+  background-size: cover, cover;
+  background-position: center, center;
+  background-repeat: no-repeat, no-repeat;
+}
+
 /* Code and Syntax Highlighting Contrast Enhancements */
 pre {
   white-space: pre-wrap !important;
