@@ -1,10 +1,91 @@
-import { memo, useState, Children } from 'react';
+import { memo, useState, Children, isValidElement, cloneElement } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import rehypeHighlight from 'rehype-highlight';
 import { Copy, Check, Terminal, Sparkles, Download, ExternalLink, Loader2, Info } from 'lucide-react';
+
+interface GroundingSource {
+  title?: string;
+  url?: string;
+  domain?: string;
+  publisherName?: string;
+}
+
+const WRAPPER_SOURCE_HOSTS = new Set([
+  'news.google.com',
+  'vertexaisearch.cloud.google.com',
+  'grounding.googleapis.com',
+  'google.com',
+  'www.google.com'
+]);
+
+const getCleanDomain = (url?: string, explicitDomain?: string): string => {
+  if (explicitDomain) {
+    const clean = explicitDomain.replace(/^www\./i, '').toLowerCase();
+    if (clean && !WRAPPER_SOURCE_HOSTS.has(clean)) return clean;
+  }
+  if (!url) return 'web';
+  try {
+    const parsed = new URL(url).hostname.replace(/^www\./, '').toLowerCase();
+    if (WRAPPER_SOURCE_HOSTS.has(parsed)) return 'web';
+    return parsed;
+  } catch {
+    return 'web';
+  }
+};
+
+const getPublisherDisplayName = (domain: string, title?: string, publisherName?: string): string => {
+  if (publisherName && !publisherName.includes('.')) return publisherName;
+  if (domain && domain !== 'web') {
+    const parts = domain.split('.');
+    const main = parts.length > 1 ? parts[parts.length - 2] : parts[0];
+    if (main === 'theverge') return 'The Verge';
+    if (main === 'arstechnica') return 'Ars Technica';
+    if (main === 'cnbc') return 'CNBC';
+    if (main === 'bloomberg') return 'Bloomberg';
+    if (main === 'reuters') return 'Reuters';
+    if (main === 'bbc') return 'BBC';
+    if (main === 'cnn') return 'CNN';
+    if (main === 'techcrunch') return 'TechCrunch';
+    if (main === 'thehackernews') return 'The Hacker News';
+    if (main === 'socradar') return 'SOCRadar';
+    return main.charAt(0).toUpperCase() + main.slice(1);
+  }
+  return 'Source';
+};
+
+const getSourceFaviconUrl = (domain: string): string => {
+  return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`;
+};
+
+const extractText = (nodes: any): string => {
+  if (typeof nodes === 'string') return nodes;
+  if (Array.isArray(nodes)) return nodes.map(extractText).join('');
+  if (nodes && (nodes as any).props && (nodes as any).props.children) return extractText((nodes as any).props.children);
+  return '';
+};
+
+const cleanTextContent = (text: string): string => {
+  return text.replace(/\s*\[Source:[^\]]+\]/gi, '').replace(/\s*\[\[src:[^\]]+\]\]/gi, '').trim();
+};
+
+const cleanChildren = (nodes: any): any => {
+  if (typeof nodes === 'string') {
+    return cleanTextContent(nodes);
+  }
+  if (Array.isArray(nodes)) {
+    return nodes.map(cleanChildren);
+  }
+  if (isValidElement(nodes)) {
+    const props = (nodes as any).props;
+    if (props && props.children) {
+      return cloneElement(nodes, {}, cleanChildren(props.children));
+    }
+  }
+  return nodes;
+};
 
 const MarkdownImage = ({ src, alt }: { src?: string; alt?: string }) => {
   const [error, setError] = useState(false);
@@ -137,14 +218,12 @@ const MarkdownImage = ({ src, alt }: { src?: string; alt?: string }) => {
           </>
         )}
         
-        {/* Compact Kevin AI Watermark Badge at bottom-right covering pollinations.ai completely with solid black */}
         <div className="absolute bottom-2.5 right-2.5 px-2.5 py-0.5 rounded-md bg-black text-white text-[10px] font-semibold flex items-center gap-1 shadow-md border border-white/20 select-none pointer-events-none z-20">
           <span className="w-1.5 h-1.5 rounded-full bg-[#FF6600]"></span>
           <span className="text-white tracking-wide">IZI</span>
           <span className="text-[#FF7A00] font-black tracking-wider">AI</span>
         </div>
 
-        {/* Action Buttons at Top-Right */}
         <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5 z-10">
           <button
             type="button"
@@ -188,7 +267,6 @@ const CodeBlock = ({ language, codeString, children, ...rest }: { language: stri
 
   return (
     <div className="my-3 rounded-xl overflow-hidden border border-gray-300 dark:border-[#2f3b43] bg-[#161c22] dark:bg-[#0d1217] shadow-sm">
-      {/* Code Header Bar */}
       <div className="flex items-center justify-between px-3.5 py-1.5 bg-[#232b34] dark:bg-[#182229] border-b border-black/30 dark:border-[#222e35] text-xs">
         <div className="flex items-center gap-1.5 text-gray-300 dark:text-[#8696a0] font-mono text-[11px]">
           <Terminal size={13} className="text-[#25D366] dark:text-[#00a884]" />
@@ -214,7 +292,6 @@ const CodeBlock = ({ language, codeString, children, ...rest }: { language: stri
         </button>
       </div>
 
-      {/* Code Body */}
       <pre className="p-3 sm:p-3.5 text-[12px] sm:text-[13px] font-mono text-gray-100 dark:text-[#e9edef] leading-relaxed whitespace-pre-wrap break-words overflow-hidden">
         <code className={language ? `language-${language}` : ''} {...rest}>
           {children}
@@ -224,7 +301,80 @@ const CodeBlock = ({ language, codeString, children, ...rest }: { language: stri
   );
 };
 
-const MarkdownRenderer = ({ content }: { content: string }) => {
+interface MarkdownRendererProps {
+  content: string;
+  sources?: GroundingSource[];
+}
+
+const MarkdownRenderer = ({ content, sources = [] }: MarkdownRendererProps) => {
+  const renderInlineSourcePills = (matchedSources: GroundingSource[]) => {
+    if (!matchedSources || matchedSources.length === 0) return null;
+    const primary = matchedSources[0];
+    const domain = getCleanDomain(primary.url, primary.domain);
+    const publisherName = getPublisherDisplayName(domain, primary.title, primary.publisherName);
+    const faviconUrl = getSourceFaviconUrl(domain);
+    const safeHref = primary.url && (primary.url.startsWith('http://') || primary.url.startsWith('https://')) ? primary.url : '#';
+
+    return (
+      <a
+        href={safeHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex items-center gap-1.5 px-2 py-0.5 ml-1.5 my-0.5 rounded-full bg-black/5 hover:bg-black/10 dark:bg-white/5 dark:hover:bg-white/15 text-gray-800 dark:text-[#e9edef] text-[11px] font-semibold border border-black/10 dark:border-white/10 transition-all align-baseline cursor-pointer shadow-2xs group"
+        title={matchedSources.map(s => s.title || s.url).join('\n')}
+      >
+        <img
+          src={faviconUrl}
+          alt={domain}
+          className="w-3.5 h-3.5 rounded-full object-contain shrink-0 bg-white"
+          onError={(e) => {
+            (e.currentTarget as HTMLElement).style.display = 'none';
+          }}
+        />
+        <span>{publisherName}</span>
+        {matchedSources.length > 1 && (
+          <span className="text-[10px] text-gray-500 dark:text-gray-400 font-bold">
+            +{matchedSources.length - 1}
+          </span>
+        )}
+        <ExternalLink size={10} className="text-gray-400 shrink-0 ml-0.5 group-hover:text-[#00a884] transition-colors" />
+      </a>
+    );
+  };
+
+  const processParagraph = (children: any) => {
+    const rawText = extractText(children);
+    let matchedSources: GroundingSource[] = [];
+
+    const srcMatch = rawText.match(/\[\[src:([\d,\s]+)\]\]/);
+    if (srcMatch) {
+      const indices = srcMatch[1].split(',').map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n));
+      matchedSources = indices.map(idx => sources[idx]).filter(Boolean);
+    } else {
+      const legacyMatch = rawText.match(/\[Source:\s*([^\]]+)\]/i);
+      if (legacyMatch) {
+        const queryText = legacyMatch[1].toLowerCase();
+        const domainMatch = queryText.match(/\(([^)]+)\)/);
+        const targetDomain = domainMatch ? domainMatch[1].trim() : '';
+        const publisherPart = queryText.replace(/\([^)]+\)/g, '').trim();
+
+        matchedSources = sources.filter(s => {
+          const d = getCleanDomain(s.url, s.domain).toLowerCase();
+          const p = (s.publisherName || '').toLowerCase();
+          const t = (s.title || '').toLowerCase();
+          if (targetDomain && d.includes(targetDomain)) return true;
+          if (publisherPart && (p.includes(publisherPart) || t.includes(publisherPart))) return true;
+          if (d.includes(queryText) || p.includes(queryText)) return true;
+          return false;
+        });
+      }
+    }
+
+    return {
+      matchedSources
+    };
+  };
+
   return (
     <div className="markdown-content text-[15px] sm:text-[16px] leading-relaxed break-words">
       <ReactMarkdown
@@ -237,7 +387,6 @@ const MarkdownRenderer = ({ content }: { content: string }) => {
             const rawString = String(children || '');
             const isMultiline = rawString.includes('\n');
 
-            // If it's a code block (explicit non-inline, has language tag, or contains multiline content)
             if (!inline && (match || isMultiline)) {
               return (
                 <CodeBlock 
@@ -250,7 +399,6 @@ const MarkdownRenderer = ({ content }: { content: string }) => {
               );
             }
 
-            // Inline Code Snippet with high contrast styling for light and dark themes
             return (
               <code
                 className="inline-block px-1.5 py-0.5 mx-0.5 rounded font-mono text-[12.5px] sm:text-[13px] font-semibold bg-[#e9edef] dark:bg-[#111b21] text-[#111b21] dark:text-[#00a884] border border-gray-300 dark:border-[#2f3b43] shadow-xs align-baseline"
@@ -261,7 +409,6 @@ const MarkdownRenderer = ({ content }: { content: string }) => {
             );
           },
           pre({ children }) {
-            // Passthrough pre wrapper to let custom CodeBlock handle the container
             return <>{children}</>;
           },
           blockquote({ children }) {
@@ -272,16 +419,16 @@ const MarkdownRenderer = ({ content }: { content: string }) => {
             );
           },
           h1({ children }) {
-            return <h1 className="text-xl sm:text-2xl font-bold my-3 text-gray-900 dark:text-white leading-tight">{children}</h1>;
+            return <h1 className="text-xl sm:text-2xl font-bold my-3 text-gray-900 dark:text-white leading-tight">{cleanChildren(children)}</h1>;
           },
           h2({ children }) {
-            return <h2 className="text-lg sm:text-xl font-bold my-2.5 text-gray-900 dark:text-white leading-snug">{children}</h2>;
+            return <h2 className="text-lg sm:text-xl font-bold my-2.5 text-gray-900 dark:text-white leading-snug">{cleanChildren(children)}</h2>;
           },
           h3({ children }) {
-            return <h3 className="text-base sm:text-lg font-semibold my-2 text-gray-900 dark:text-white">{children}</h3>;
+            return <h3 className="text-base sm:text-lg font-semibold my-2 text-gray-900 dark:text-white">{cleanChildren(children)}</h3>;
           },
           h4({ children }) {
-            return <h4 className="text-[15px] sm:text-base font-semibold my-1.5 text-gray-900 dark:text-white">{children}</h4>;
+            return <h4 className="text-[15px] sm:text-base font-semibold my-1.5 text-gray-900 dark:text-white">{cleanChildren(children)}</h4>;
           },
           table({ children }) {
             return (
@@ -354,7 +501,14 @@ const MarkdownRenderer = ({ content }: { content: string }) => {
             );
           },
           p({ children }) {
-            return <div className="mb-2.5 last:mb-0 leading-relaxed text-[15px] sm:text-[16px]">{children}</div>;
+            const { matchedSources } = processParagraph(children);
+            const cleanedChildren = cleanChildren(children);
+            return (
+              <div className="mb-2.5 last:mb-0 leading-relaxed text-[15px] sm:text-[16px]">
+                {cleanedChildren}
+                {matchedSources.length > 0 && renderInlineSourcePills(matchedSources)}
+              </div>
+            );
           },
           img({ src, alt }) {
             return <MarkdownImage src={src} alt={alt} />;

@@ -1221,7 +1221,7 @@ export default function AssistantOverlay({
 
                 {replyText && (
                   <div className="text-sm leading-relaxed text-gray-800 dark:text-[#e9edef] bg-gray-50 dark:bg-[#202c33]/70 rounded-2xl px-3.5 py-2.5">
-                    <MarkdownRenderer content={replyText} />
+                    <MarkdownRenderer content={replyText} sources={sources} />
                     {sources && sources.length > 0 && (
                       <div className="mt-2 pt-2 border-t border-black/5 dark:border-white/5">
                         <button

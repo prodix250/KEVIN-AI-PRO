@@ -177,6 +177,15 @@ const SCHEDULER_PUBLISHER_DOMAINS: Array<[RegExp, string]> = [
   [/\bai\s*weekly\b/i, 'aiweekly.co'],
   [/\breuters\b/i, 'reuters.com'],
   [/\bal\s*jazeera\b/i, 'aljazeera.com'],
+  [/\bthe\s*verge\b/i, 'theverge.com'],
+  [/\bars\s*technica\b/i, 'arstechnica.com'],
+  [/\bcnbc\b/i, 'cnbc.com'],
+  [/\bbloomberg\b/i, 'bloomberg.com'],
+  [/\bbusiness\s*standard\b/i, 'business-standard.com'],
+  [/\bustr\b/i, 'ustr.gov'],
+  [/\bfx\s*street\b|\bfxstreet\b/i, 'fxstreet.com'],
+  [/\bforex\s*live\b|\bforexlive\b/i, 'forexlive.com'],
+  [/\bdaily\s*fx\b|\bdailyfx\b/i, 'dailyfx.com'],
 ];
 
 function resolveSchedulerPublisherDomain(opts: {

@@ -444,6 +444,15 @@ const KNOWN_SOURCE_PUBLISHER_DOMAINS: Array<[RegExp, string]> = [
   [/\bcnn\b/i, 'cnn.com'],
   [/\bgoal\.com\b|\bgoal\b/i, 'goal.com'],
   [/\bwikipedia\b/i, 'wikipedia.org'],
+  [/\bthe\s*verge\b/i, 'theverge.com'],
+  [/\bars\s*technica\b/i, 'arstechnica.com'],
+  [/\bcnbc\b/i, 'cnbc.com'],
+  [/\bbloomberg\b/i, 'bloomberg.com'],
+  [/\bbusiness\s*standard\b/i, 'business-standard.com'],
+  [/\bustr\b/i, 'ustr.gov'],
+  [/\bfx\s*street\b|\bfxstreet\b/i, 'fxstreet.com'],
+  [/\bforex\s*live\b|\bforexlive\b/i, 'forexlive.com'],
+  [/\bdaily\s*fx\b|\bdailyfx\b/i, 'dailyfx.com'],
 ];
 
 const decodeSourceTitleEntities = (raw?: string): string => {
@@ -8289,7 +8298,7 @@ export default function App() {
                         )}
                       </div>
                     )}
-                    <MarkdownRenderer content={message.text} />
+                    <MarkdownRenderer content={message.text} sources={message.sources} />
                     {((message.sources && message.sources.length > 0) || (message.searchQueries && message.searchQueries.length > 0)) && (
                       <SearchSourcesBadge sources={message.sources || []} searchQueries={message.searchQueries} />
                     )}
