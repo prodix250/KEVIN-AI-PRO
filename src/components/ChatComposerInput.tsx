@@ -28,7 +28,7 @@ interface ChatComposerInputProps {
   recordingBar?: ReactNode;
 }
 
-function LiveVoiceSparkleIcon({ className = 'w-5 h-5' }: { className?: string }) {
+function LiveVoiceWaveIcon({ className = 'w-5 h-5' }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -36,14 +36,10 @@ function LiveVoiceSparkleIcon({ className = 'w-5 h-5' }: { className?: string })
       className={className}
       aria-hidden="true"
     >
-      <rect x="3.5" y="10" width="2.2" height="6" rx="1.1" fill="currentColor" />
-      <rect x="7.8" y="6.5" width="2.2" height="13" rx="1.1" fill="currentColor" />
-      <rect x="12.1" y="9" width="2.2" height="8" rx="1.1" fill="currentColor" />
-      <path
-        d="M18.5 2.5L19.45 5.05L22 6L19.45 6.95L18.5 9.5L17.55 6.95L15 6L17.55 5.05L18.5 2.5Z"
-        fill="currentColor"
-      />
-      <rect x="16.4" y="11.5" width="2.2" height="4.5" rx="1.1" fill="currentColor" />
+      <rect x="4.2" y="9" width="2.2" height="6" rx="1.1" fill="currentColor" />
+      <rect x="8.7" y="5" width="2.2" height="14" rx="1.1" fill="currentColor" />
+      <rect x="13.2" y="7" width="2.2" height="10" rx="1.1" fill="currentColor" />
+      <rect x="17.7" y="8.5" width="2.2" height="7" rx="1.1" fill="currentColor" />
     </svg>
   );
 }
@@ -160,7 +156,7 @@ const ChatComposerInput = forwardRef<ChatComposerHandle, ChatComposerInputProps>
                   onClick={onOpenLiveVoice}
                   className="pointer-events-auto z-[50] shrink-0 w-9 h-9 rounded-full bg-gray-100 dark:bg-[#2d2e30] hover:bg-gray-200 dark:hover:bg-[#3a3c3f] text-gray-800 dark:text-white flex items-center justify-center cursor-pointer transition-transform hover:scale-105 touch-manipulation"
                 >
-                  <LiveVoiceSparkleIcon className="w-[19px] h-[19px]" />
+                  <LiveVoiceWaveIcon className="w-[19px] h-[19px]" />
                 </button>
               ))}
           </div>

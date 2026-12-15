@@ -17,9 +17,18 @@ const path = require('path');
 let mainWindow = null;
 let tray = null;
 let localServer = null;
+let localServerIpv6 = null;
 let localAppOrigin = '';
 let isQuitting = false;
 let currentTheme = 'light';
+
+process.on('uncaughtException', (err) => {
+  console.error('[Izi AI Desktop] Uncaught main exception:', err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Izi AI Desktop] Unhandled main rejection:', reason);
+});
 
 const PREFERRED_LOCAL_PORT = 47321;
 const APP_ICON_PATH = path.join(__dirname, 'icon.png');
@@ -56,6 +65,7 @@ const MIME_TYPES = {
 
 function resolveDistDir() {
   const candidates = [
+    ...(app.isPackaged && process.resourcesPath ? [path.join(process.resourcesPath, 'dist')] : []),
     path.join(__dirname, '../dist'),
     path.join(__dirname, 'dist'),
     ...(process.resourcesPath ? [path.join(process.resourcesPath, 'dist')] : []),
@@ -135,7 +145,18 @@ function startLocalStaticServer(distDir) {
     server.listen(port, '127.0.0.1', () => {
       const addr = server.address();
       const boundPort = typeof addr === 'object' && addr ? addr.port : port;
-      resolve({ server, port: boundPort });
+      const ipv6Server = createHttpServer();
+      ipv6Server.once('error', () => {
+        try { ipv6Server.close(); } catch {}
+        resolve({ server, ipv6Server: null, port: boundPort });
+      });
+      try {
+        ipv6Server.listen(boundPort, '::1', () => {
+          resolve({ server, ipv6Server, port: boundPort });
+        });
+      } catch {
+        resolve({ server, ipv6Server: null, port: boundPort });
+      }
     });
   });
 
@@ -260,6 +281,7 @@ async function createWindow({ startHidden = false } = {}) {
     try {
       const started = await startLocalStaticServer(distDir);
       localServer = started.server;
+      localServerIpv6 = started.ipv6Server || null;
       localAppOrigin = `http://localhost:${started.port}`;
     } catch (err) {
       console.warn('[Izi AI Desktop] Localhost static server failed, falling back to file://:', err);
@@ -291,26 +313,56 @@ async function createWindow({ startHidden = false } = {}) {
   Menu.setApplicationMenu(null);
   mainWindow.setMenuBarVisibility(false);
 
-  if (localAppOrigin) {
-    mainWindow.loadURL(`${localAppOrigin}/`).catch((err) => {
-      console.error('[Izi AI Desktop] Failed to load localhost URL:', err);
-    });
-  } else {
-    mainWindow.loadFile(indexPath).catch((err) => {
-      console.error('[Izi AI Desktop] Failed to load dist/index.html:', err);
-    });
-  }
-
   let shown = false;
+  let fellBackToFile = false;
   const showWindowSafely = () => {
     if (startHidden || shown || !mainWindow || mainWindow.isDestroyed()) return;
     shown = true;
     mainWindow.show();
   };
 
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    if (errorCode === -3) return;
+    console.warn('[Izi AI Desktop] Page load failed:', errorCode, errorDescription, validatedURL);
+    if (!fellBackToFile && mainWindow && !mainWindow.isDestroyed() && fs.existsSync(indexPath)) {
+      fellBackToFile = true;
+      mainWindow.loadFile(indexPath).catch((fileErr) => {
+        console.error('[Izi AI Desktop] Fallback loadFile failed:', fileErr);
+      });
+    }
+    showWindowSafely();
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    console.error('[Izi AI Desktop] Renderer process gone:', details);
+    if (mainWindow && !mainWindow.isDestroyed() && !isQuitting) {
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.reload();
+        }
+      }, 300);
+    }
+  });
+
+  if (localAppOrigin) {
+    mainWindow.loadURL(`${localAppOrigin}/`).catch((err) => {
+      console.error('[Izi AI Desktop] Failed to load localhost URL:', err);
+      if (!fellBackToFile && mainWindow && !mainWindow.isDestroyed() && fs.existsSync(indexPath)) {
+        fellBackToFile = true;
+        void mainWindow.loadFile(indexPath).catch(() => {});
+      }
+      showWindowSafely();
+    });
+  } else {
+    mainWindow.loadFile(indexPath).catch((err) => {
+      console.error('[Izi AI Desktop] Failed to load dist/index.html:', err);
+      showWindowSafely();
+    });
+  }
+
   mainWindow.once('ready-to-show', showWindowSafely);
   if (!startHidden) {
-    setTimeout(showWindowSafely, 2500);
+    setTimeout(showWindowSafely, 1200);
   }
 
   mainWindow.on('enter-full-screen', () => {
@@ -481,7 +533,11 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    showMainWindow();
+    if (app.isReady()) {
+      showMainWindow();
+    } else {
+      void app.whenReady().then(() => showMainWindow());
+    }
   });
 
   app.whenReady().then(() => {
@@ -514,11 +570,15 @@ if (!gotSingleInstanceLock) {
     createTray();
 
     const startHidden = process.argv.includes('--hidden');
-    void createWindow({ startHidden });
+    createWindow({ startHidden }).catch((err) => {
+      console.error('[Izi AI Desktop] createWindow error:', err);
+    });
 
     app.on('activate', () => {
       if (!mainWindow || mainWindow.isDestroyed()) {
-        void createWindow({ startHidden: false });
+        createWindow({ startHidden: false }).catch((err) => {
+          console.error('[Izi AI Desktop] activate createWindow error:', err);
+        });
       } else {
         showMainWindow();
       }
@@ -537,6 +597,10 @@ if (!gotSingleInstanceLock) {
     if (localServer) {
       try { localServer.close(); } catch {}
       localServer = null;
+    }
+    if (localServerIpv6) {
+      try { localServerIpv6.close(); } catch {}
+      localServerIpv6 = null;
     }
   });
 
