@@ -4,12 +4,12 @@
  */
 
 import { useCallback, useState, useEffect, useRef } from 'react';
-import { Send, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain, Zap, FolderOpen, AudioLines, ZoomIn, Minus, Maximize2, Minimize2 } from 'lucide-react';
+import { Send, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain, Zap, FolderOpen, AudioLines, ZoomIn, Minus, Maximize2, Minimize2, Palette, TrendingUp, RefreshCw, Languages } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { App as CapApp } from '@capacitor/app';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { sendMessageToGemini, generateImagePrompt, generateAIImage, isImageGenerationRequest, cleanImagePrompt, cleanBase64, compressImageToAttachment, readNativeCompressedImage, playWhatsAppSound, AttachmentItem, DeviceAction, getUserCustomApiKey, setUserCustomApiKey, getGeminiKeysPool, setGeminiKeysPool, clearAllGeminiApiKeys, consumeLegacyLocalStorageApiKeys, purgeLegacyLocalStorageApiKeys, GeminiKeysPool, getGeminiApiKeysArray, isCapacitorApkRuntime, isKevinPhotoRequest, getKevinPhotoUrl, runDeviceAction, executeDeviceAction, loadChatHistory, saveChatHistory, getAgentPermissions, saveAgentPermissions, getWhatsAppAutoReplyState, formatRemainingPauseDuration, getNativeAgentStatus, getAgentOutbox, appendAgentOutbox, clearAgentOutbox, transcribeAudioWithSTT, generateWhatsAppAutoReply, getSavedContacts, saveContact, deleteSavedContact, importContactsFromVcfText, importContactsFromDevice, sanitizePhoneNumber, formatWhatsAppPhoneNumber, isLikelyPhoneNumber, AgentPermissions, NativeAgentStatus, AgentOutboxItem, SavedContact, GroundingSource, playSongInLarkPlayer, executeLarkPlayerCommand, executeAudiomackCommand, getDeviceSongs, DeviceSong, resolveApiEndpoint, AdvancedAiSettings, ADVANCED_AI_SETTINGS_STORAGE_KEY, DEFAULT_ADVANCED_AI_SETTINGS, getAdvancedAiSettings, saveAdvancedAiSettings } from './services/geminiService';
-import { generatePdfBlobUrl, generateDocxBlobUrl, extractTextFromFile, generateDocument } from './services/documentService';
+import { extractTextFromFile } from './services/fileExtractionService';
 import MarkdownRenderer from './components/MarkdownRenderer';
 import ChatComposerInput, { type ChatComposerHandle } from './components/ChatComposerInput';
 import AssistantOverlay from './components/AssistantOverlay';
@@ -43,9 +43,44 @@ import {
   type GoogleDriveRemoteFile,
   type LibraryItem,
 } from './services/libraryService';
-import { downloadAIImage, downloadDocumentFile } from './utils/download';
+import { downloadAIImage } from './utils/download';
 import { getNewsCustomInstructions, initDailyNewsDelivery, isDailyNewsEnabled, NEWS_ENABLED_STORAGE_KEY, NEWS_PENDING_TOAST_EVENT, saveNewsCustomInstructions, setDailyNewsEnabledLocal } from './services/dailyNewsService';
 import type { DailyNewsBriefing } from './services/dailyNewsConfig';
+import {
+  DEFAULT_FOREX_MONITOR_SETTINGS,
+  FOREX_CHANNEL_SESSION_ID,
+  FOREX_CHANNEL_TITLE,
+  FOREX_LANGUAGE_OPTIONS,
+  FOREX_PAIR_FILTER_OPTIONS,
+  type ForexMarketUpdate,
+  type ForexMonitorLanguage,
+  type ForexMonitorSettings,
+  clampForexIntervalMinutes,
+  normalizeForexLanguage,
+  normalizeForexWatchedPairs,
+  sanitizeForexSeenHashes,
+} from './services/forexUpdatesConfig';
+import {
+  FOREX_LAST_CHECK_STORAGE_KEY,
+  FOREX_SEEN_HASHES_STORAGE_KEY,
+  FOREX_SETTINGS_STORAGE_KEY,
+  FOREX_UNREAD_COUNT_STORAGE_KEY,
+  FOREX_UPDATE_EVENT,
+  appendStoredForexSeenHashes,
+  cleanForexMarkdownText,
+  getCachedMessageTranslation,
+  getForexLanguageLabel,
+  getForexMessageOriginLang,
+  loadLocalForexLastCheckMs,
+  loadLocalForexSettings,
+  loadLocalForexUnreadCount,
+  pollForexUpdatesOnce,
+  recordForexMessageOriginLang,
+  saveLocalForexSettings,
+  saveLocalForexUnreadCount,
+  translateMessageViaApi,
+  triggerForexNotification,
+} from './services/forexUpdatesService';
 import { KEVIN_TTS_VOICE_OPTIONS, KevinTtsVoiceType, speakReplyText, stopReplySpeech } from './services/ttsService';
 import {
   analyzeQueryAndAttachments,
@@ -151,6 +186,7 @@ import {
   CHAT_TRASH_RETENTION_DAYS,
   CHAT_TRASH_RETENTION_MS,
   clearAllUserChatsInCloud,
+  DEFAULT_APPEARANCE_SETTINGS,
   deleteChatSessionFromCloud,
   emptyUserChatTrashInCloud,
   fetchUserApiKeysFromCloud,
@@ -158,9 +194,11 @@ import {
   fetchUserChatsFromCloud,
   fetchUserSettingsFromCloud,
   hasAnyApiKeys,
+  normalizeAppearanceSettings,
   permanentlyDeleteTrashItemsFromCloud,
   resetCloudSyncCache,
   restoreChatFromTrashInCloud,
+  sanitizeHexColor,
   saveUserApiKeysToCloud,
   saveUserSettingsToCloud,
   SelectedModelId,
@@ -170,6 +208,9 @@ import {
   subscribeToUserSettingsInCloud,
   syncChatSessionsToCloud,
   updateCloudUserDisplayName,
+  type AppearanceAccentColor,
+  type AppearanceFontStyle,
+  type AppearanceSettings,
   type CloudChatTrashSession,
   type UserCloudSettings,
 } from './services/cloudSyncService';
@@ -658,6 +699,225 @@ const SearchSourcesBadge = ({ sources, searchQueries }: { sources: GroundingSour
 
 const NEWS_CHANNEL_SESSION_ID = 1000000001;
 const NEWS_CHANNEL_TITLE = '📰 Amakuru ya Izi AI';
+const APPEARANCE_SETTINGS_STORAGE_KEY = 'izi_ai_appearance_settings_v1';
+
+const APPEARANCE_FONT_STACKS: Record<AppearanceFontStyle, string> = {
+  sans: 'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+  serif: 'ui-serif, Georgia, Cambria, "Times New Roman", Times, serif',
+  mono: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+  rounded: '"Nunito", "Quicksand", ui-rounded, "SF Pro Rounded", system-ui, sans-serif',
+};
+
+const APPEARANCE_ACCENT_ORDER: AppearanceAccentColor[] = [
+  'default',
+  'blue',
+  'green',
+  'yellow',
+  'pink',
+  'orange',
+  'purple',
+  'white',
+  'custom',
+];
+
+const APPEARANCE_ACCENT_META: Record<AppearanceAccentColor, { label: string; hex: string }> = {
+  default: { label: 'Default', hex: '#00a884' },
+  blue: { label: 'Blue', hex: '#3b82f6' },
+  green: { label: 'Green', hex: '#22c55e' },
+  yellow: { label: 'Yellow', hex: '#eab308' },
+  pink: { label: 'Pink', hex: '#ec4899' },
+  orange: { label: 'Orange', hex: '#f97316' },
+  purple: { label: 'Purple', hex: '#8b5cf6' },
+  white: { label: 'White', hex: '#ffffff' },
+  custom: { label: 'Custom', hex: '#3b82f6' },
+};
+
+function parseHexRgb(hex: string): { r: number; g: number; b: number } {
+  const clean = sanitizeHexColor(hex, '#3b82f6').slice(1);
+  return {
+    r: parseInt(clean.slice(0, 2), 16),
+    g: parseInt(clean.slice(2, 4), 16),
+    b: parseInt(clean.slice(4, 6), 16),
+  };
+}
+
+function mixHexColor(hexA: string, hexB: string, ratioB: number): string {
+  const a = parseHexRgb(hexA);
+  const b = parseHexRgb(hexB);
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  const r = clamp(a.r + (b.r - a.r) * ratioB);
+  const g = clamp(a.g + (b.g - a.g) * ratioB);
+  const bl = clamp(a.b + (b.b - a.b) * ratioB);
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${bl.toString(16).padStart(2, '0')}`;
+}
+
+function hexWithAlpha(hex: string, alpha: number): string {
+  const { r, g, b } = parseHexRgb(hex);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function getRelativeLuminance(hex: string): number {
+  const { r, g, b } = parseHexRgb(hex);
+  const toLinear = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+
+function computeAccentCssPalette(
+  accent: AppearanceAccentColor,
+  customHex: string,
+  isDark: boolean
+): Record<string, string> {
+  if (accent === 'white') {
+    if (isDark) {
+      return {
+        '--izi-accent-color': '#f8fafc',
+        '--izi-accent-dark': '#cbd5e1',
+        '--izi-accent-bright': '#ffffff',
+        '--izi-accent-text': '#f8fafc',
+        '--izi-accent-btn-bg': '#ffffff',
+        '--izi-accent-btn-hover': '#e2e8f0',
+        '--izi-accent-btn-text': '#111827',
+        '--izi-accent-btn-border': 'transparent',
+        '--izi-accent-soft-bg': 'rgba(255, 255, 255, 0.14)',
+        '--izi-user-bubble-bg': '#2a3139',
+        '--izi-user-bubble-border': 'rgba(255, 255, 255, 0.32)',
+        '--izi-active-item-bg': 'rgba(255, 255, 255, 0.14)',
+        '--izi-active-item-border': 'rgba(255, 255, 255, 0.42)',
+      };
+    }
+    return {
+      '--izi-accent-color': '#334155',
+      '--izi-accent-dark': '#e2e8f0',
+      '--izi-accent-bright': '#ffffff',
+      '--izi-accent-text': '#1e293b',
+      '--izi-accent-btn-bg': '#ffffff',
+      '--izi-accent-btn-hover': '#f8fafc',
+      '--izi-accent-btn-text': '#111827',
+      '--izi-accent-btn-border': 'rgba(15, 23, 42, 0.18)',
+      '--izi-accent-soft-bg': 'rgba(148, 163, 184, 0.18)',
+      '--izi-user-bubble-bg': '#ffffff',
+      '--izi-user-bubble-border': 'rgba(15, 23, 42, 0.18)',
+      '--izi-active-item-bg': 'rgba(255, 255, 255, 0.96)',
+      '--izi-active-item-border': 'rgba(15, 23, 42, 0.24)',
+    };
+  }
+
+  const presetBaseHex: Record<Exclude<AppearanceAccentColor, 'white' | 'custom'>, string> = {
+    default: '#00a884',
+    blue: '#3b82f6',
+    green: '#22c55e',
+    yellow: '#eab308',
+    pink: '#ec4899',
+    orange: '#f97316',
+    purple: '#8b5cf6',
+  };
+
+  if (accent === 'default') {
+    if (isDark) {
+      return {
+        '--izi-accent-color': '#00a884',
+        '--izi-accent-dark': '#075E54',
+        '--izi-accent-bright': '#00FF88',
+        '--izi-accent-text': '#00FF88',
+        '--izi-accent-btn-bg': '#00a884',
+        '--izi-accent-btn-hover': '#075E54',
+        '--izi-accent-btn-text': '#ffffff',
+        '--izi-accent-btn-border': 'transparent',
+        '--izi-accent-soft-bg': 'rgba(0, 168, 132, 0.16)',
+        '--izi-user-bubble-bg': '#005c4b',
+        '--izi-user-bubble-border': 'rgba(0, 168, 132, 0.35)',
+        '--izi-active-item-bg': 'rgba(0, 92, 75, 0.48)',
+        '--izi-active-item-border': 'rgba(0, 168, 132, 0.5)',
+      };
+    }
+    return {
+      '--izi-accent-color': '#00a884',
+      '--izi-accent-dark': '#075E54',
+      '--izi-accent-bright': '#00FF88',
+      '--izi-accent-text': '#075E54',
+      '--izi-accent-btn-bg': '#075E54',
+      '--izi-accent-btn-hover': '#064e46',
+      '--izi-accent-btn-text': '#ffffff',
+      '--izi-accent-btn-border': 'transparent',
+      '--izi-accent-soft-bg': 'rgba(0, 168, 132, 0.14)',
+      '--izi-user-bubble-bg': '#DCF8C6',
+      '--izi-user-bubble-border': 'rgba(37, 211, 102, 0.25)',
+      '--izi-active-item-bg': 'rgba(225, 255, 199, 0.85)',
+      '--izi-active-item-border': 'rgba(37, 211, 102, 0.45)',
+    };
+  }
+
+  const baseHex = accent === 'custom'
+    ? sanitizeHexColor(customHex, '#3b82f6')
+    : presetBaseHex[accent];
+  const lum = getRelativeLuminance(baseHex);
+  const darkVariant = mixHexColor(baseHex, '#000000', 0.28);
+  const brightVariant = lum < 0.45 ? mixHexColor(baseHex, '#ffffff', 0.32) : baseHex;
+
+  if (isDark) {
+    const btnBg = lum > 0.72 ? mixHexColor(baseHex, '#000000', 0.1) : baseHex;
+    const btnLum = getRelativeLuminance(btnBg);
+    const bubbleBg = mixHexColor(baseHex, '#0b141a', 0.64);
+    const textAccent = lum < 0.22 ? mixHexColor(baseHex, '#ffffff', 0.48) : brightVariant;
+    return {
+      '--izi-accent-color': baseHex,
+      '--izi-accent-dark': darkVariant,
+      '--izi-accent-bright': brightVariant,
+      '--izi-accent-text': textAccent,
+      '--izi-accent-btn-bg': btnBg,
+      '--izi-accent-btn-hover': mixHexColor(btnBg, '#000000', 0.16),
+      '--izi-accent-btn-text': btnLum > 0.42 ? '#111827' : '#ffffff',
+      '--izi-accent-btn-border': 'transparent',
+      '--izi-accent-soft-bg': hexWithAlpha(baseHex, 0.18),
+      '--izi-user-bubble-bg': bubbleBg,
+      '--izi-user-bubble-border': hexWithAlpha(brightVariant, 0.36),
+      '--izi-active-item-bg': hexWithAlpha(bubbleBg, 0.72),
+      '--izi-active-item-border': hexWithAlpha(brightVariant, 0.45),
+    };
+  }
+
+  const lightBtnBg = lum > 0.55 ? baseHex : mixHexColor(baseHex, '#000000', 0.12);
+  const lightBtnLum = getRelativeLuminance(lightBtnBg);
+  const lightText = lum > 0.35 ? mixHexColor(baseHex, '#000000', 0.42) : darkVariant;
+  const lightBubbleBg = mixHexColor(baseHex, '#ffffff', 0.84);
+
+  return {
+    '--izi-accent-color': lum > 0.7 ? mixHexColor(baseHex, '#000000', 0.2) : baseHex,
+    '--izi-accent-dark': darkVariant,
+    '--izi-accent-bright': brightVariant,
+    '--izi-accent-text': lightText,
+    '--izi-accent-btn-bg': lightBtnBg,
+    '--izi-accent-btn-hover': mixHexColor(lightBtnBg, '#000000', 0.14),
+    '--izi-accent-btn-text': lightBtnLum > 0.44 ? '#111827' : '#ffffff',
+    '--izi-accent-btn-border': lightBtnLum > 0.75 ? 'rgba(15, 23, 42, 0.16)' : 'transparent',
+    '--izi-accent-soft-bg': hexWithAlpha(baseHex, 0.15),
+    '--izi-user-bubble-bg': lightBubbleBg,
+    '--izi-user-bubble-border': hexWithAlpha(baseHex, 0.34),
+    '--izi-active-item-bg': hexWithAlpha(lightBubbleBg, 0.92),
+    '--izi-active-item-border': hexWithAlpha(baseHex, 0.48),
+  };
+}
+
+function loadLocalAppearanceSettings(): AppearanceSettings {
+  try {
+    const raw = localStorage.getItem(APPEARANCE_SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_APPEARANCE_SETTINGS };
+    return normalizeAppearanceSettings(JSON.parse(raw) as Partial<AppearanceSettings>);
+  } catch {
+    return { ...DEFAULT_APPEARANCE_SETTINGS };
+  }
+}
+
+function saveLocalAppearanceSettings(next: AppearanceSettings): AppearanceSettings {
+  const normalized = normalizeAppearanceSettings(next);
+  try {
+    localStorage.setItem(APPEARANCE_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {}
+  return normalized;
+}
 
 function normalizePhoneWithCountryCode(countryCode: string, rawPhone: string): string {
   const digits = rawPhone.replace(/\D/g, '');
@@ -671,12 +931,19 @@ type ChatSession = {
   messages: Message[];
   timestamp: number;
   isNewsChannel?: boolean;
+  isForexChannel?: boolean;
   isPinned?: boolean;
   pinnedAt?: number;
 };
 
 const isNewsChannelSession = (s: ChatSession): boolean =>
   s.id === NEWS_CHANNEL_SESSION_ID || s.isNewsChannel === true;
+
+const isForexChannelSession = (s: ChatSession): boolean =>
+  s.id === FOREX_CHANNEL_SESSION_ID || s.isForexChannel === true;
+
+const isSystemChannelSession = (s: ChatSession): boolean =>
+  isNewsChannelSession(s) || isForexChannelSession(s);
 
 export default function App() {
   const assistantStartVoiceRef = useRef<() => Promise<void>>(async () => undefined);
@@ -727,6 +994,76 @@ export default function App() {
       window.IziDesktopBridge?.setTheme?.(theme);
     } catch {}
   }, [theme]);
+
+  const [appearanceSettings, setAppearanceSettings] = useState<AppearanceSettings>(() =>
+    loadLocalAppearanceSettings()
+  );
+  const [uiFontDraft, setUiFontDraft] = useState<string>(() => String(loadLocalAppearanceSettings().uiFontSize));
+  const [codeFontDraft, setCodeFontDraft] = useState<string>(() => String(loadLocalAppearanceSettings().codeFontSize));
+  const [showAccentDropdown, setShowAccentDropdown] = useState(false);
+  const accentDropdownRef = useRef<HTMLDivElement | null>(null);
+  const [customHexDraft, setCustomHexDraft] = useState<string>(() => loadLocalAppearanceSettings().customAccentHex);
+
+  useEffect(() => {
+    setUiFontDraft(String(appearanceSettings.uiFontSize));
+    setCodeFontDraft(String(appearanceSettings.codeFontSize));
+  }, [appearanceSettings.uiFontSize, appearanceSettings.codeFontSize]);
+
+  useEffect(() => {
+    const activeHex = appearanceSettings.separateLightDarkModes
+      ? (theme === 'dark' ? appearanceSettings.darkCustomAccentHex : appearanceSettings.lightCustomAccentHex)
+      : appearanceSettings.customAccentHex;
+    setCustomHexDraft(activeHex);
+  }, [
+    appearanceSettings.separateLightDarkModes,
+    appearanceSettings.customAccentHex,
+    appearanceSettings.lightCustomAccentHex,
+    appearanceSettings.darkCustomAccentHex,
+    theme,
+  ]);
+
+  useEffect(() => {
+    if (!showAccentDropdown) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (accentDropdownRef.current && !accentDropdownRef.current.contains(event.target as Node)) {
+        setShowAccentDropdown(false);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, [showAccentDropdown]);
+
+  useEffect(() => {
+    saveLocalAppearanceSettings(appearanceSettings);
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty('--izi-ui-font-size', `${appearanceSettings.uiFontSize}px`);
+    rootStyle.setProperty('--izi-code-font-size', `${appearanceSettings.codeFontSize}px`);
+
+    const contrastVal = appearanceSettings.appearanceContrast;
+    const contrastFactor =
+      contrastVal <= 71
+        ? 0.85 + (contrastVal / 71) * 0.15
+        : 1 + ((contrastVal - 71) / 29) * 0.18;
+    rootStyle.setProperty('--izi-ui-contrast', contrastFactor.toFixed(3));
+
+    const activeAccent: AppearanceAccentColor = appearanceSettings.separateLightDarkModes
+      ? (theme === 'dark' ? appearanceSettings.darkAccentColor : appearanceSettings.lightAccentColor)
+      : appearanceSettings.accentColor;
+    const activeCustomHex: string = appearanceSettings.separateLightDarkModes
+      ? (theme === 'dark' ? appearanceSettings.darkCustomAccentHex : appearanceSettings.lightCustomAccentHex)
+      : appearanceSettings.customAccentHex;
+    const activeFont: AppearanceFontStyle = appearanceSettings.separateLightDarkModes
+      ? (theme === 'dark' ? appearanceSettings.darkFontStyle : appearanceSettings.lightFontStyle)
+      : 'sans';
+
+    const paletteVars = computeAccentCssPalette(activeAccent, activeCustomHex, theme === 'dark');
+    for (const [cssVar, cssVal] of Object.entries(paletteVars)) {
+      rootStyle.setProperty(cssVar, cssVal);
+    }
+
+    document.documentElement.setAttribute('data-izi-accent', activeAccent);
+    rootStyle.setProperty('--izi-font-family', APPEARANCE_FONT_STACKS[activeFont]);
+  }, [appearanceSettings, theme]);
 
   const CHROME_ZOOM_STEPS = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300] as const;
   const isElectronDesktop = typeof window !== 'undefined' && Boolean(window.IziDesktopBridge?.isElectron || /\bElectron\b/i.test(navigator.userAgent || ''));
@@ -996,8 +1333,8 @@ export default function App() {
     Boolean((window as any).KevinOverlayBridge?.isOverlay?.())
   );
 
-  const toggleTheme = () => {
-    const nextTheme: 'light' | 'dark' = themeRef.current === 'light' ? 'dark' : 'light';
+  const setAppTheme = (nextTheme: 'light' | 'dark') => {
+    if (themeRef.current === nextTheme) return;
     themeRef.current = nextTheme;
     localStorage.setItem('kevin_ai_theme', nextTheme);
     setTheme(nextTheme);
@@ -1005,14 +1342,29 @@ export default function App() {
       console.warn('Immediate theme cloud sync warning:', err);
     });
   };
+
+  const toggleTheme = () => {
+    setAppTheme(themeRef.current === 'light' ? 'dark' : 'light');
+  };
   const [showSplash, setShowSplash] = useState(() => !isDedicatedAssistantOverlay);
   const [splashFadeOut, setSplashFadeOut] = useState(false);
   const [progress, setProgress] = useState(0);
   const [showAssistantOverlay, setShowAssistantOverlay] = useState(false);
   const [activeNewsPopup, setActiveNewsPopup] = useState<DailyNewsBriefing | null>(null);
+  const [activeForexPopup, setActiveForexPopup] = useState<ForexMarketUpdate | null>(null);
   const [activeFootballPopup, setActiveFootballPopup] = useState<FootballNotification | null>(null);
   const [focusedLiveScoreMatchId, setFocusedLiveScoreMatchId] = useState<string | null>(null);
   const [voiceMenuMsgId, setVoiceMenuMsgId] = useState<string | null>(null);
+  const [translateMenuState, setTranslateMenuState] = useState<{
+    messageId: string;
+    originalText: string;
+    left: number;
+    top?: number;
+    bottom?: number;
+  } | null>(null);
+  const [translatedMessages, setTranslatedMessages] = useState<Record<string, { lang: ForexMonitorLanguage; text: string }>>({});
+  const [translatingMessageIds, setTranslatingMessageIds] = useState<Record<string, boolean>>({});
+  const inFlightTranslationsRef = useRef<Set<string>>(new Set());
   const [preferredTtsVoice, setPreferredTtsVoice] = useState<KevinTtsVoiceType>(() => {
     try {
       const saved = localStorage.getItem('izi_ai_tts_voice_v1');
@@ -1038,6 +1390,9 @@ export default function App() {
       } else if (tag.startsWith('news:')) {
         setActiveNewsPopup(null);
         openNewsChannel();
+      } else if (tag.startsWith('forex:')) {
+        setActiveForexPopup(null);
+        openForexChannel();
       }
     });
     return () => unsubClick?.();
@@ -1049,6 +1404,25 @@ export default function App() {
     window.addEventListener('click', closeMenu);
     return () => window.removeEventListener('click', closeMenu);
   }, [voiceMenuMsgId]);
+
+  useEffect(() => {
+    if (!translateMenuState) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('[data-translate-popover],[data-translate-trigger]')) {
+        return;
+      }
+      setTranslateMenuState(null);
+    };
+    const handleScrollClose = () => setTranslateMenuState(null);
+    window.addEventListener('pointerdown', handlePointerDown);
+    const chatEl = chatContainerRef.current;
+    chatEl?.addEventListener('scroll', handleScrollClose, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      chatEl?.removeEventListener('scroll', handleScrollClose);
+    };
+  }, [translateMenuState]);
 
   useEffect(() => () => {
     stopReplySpeech();
@@ -1124,7 +1498,7 @@ export default function App() {
       const numId = Number(savedId);
       if (sessions.some(s => s.id === numId)) return numId;
     }
-    const firstRegular = sessions.find(s => !isNewsChannelSession(s));
+    const firstRegular = sessions.find(s => !isSystemChannelSession(s));
     return (firstRegular || sessions[0]).id;
   });
   const currentSessionIdRef = useRef<number>(currentSessionId);
@@ -1133,7 +1507,7 @@ export default function App() {
   const [messages, setMessages] = useState<Message[]>(() => {
     const savedId = localStorage.getItem('kevin_current_session_id');
     const numId = savedId ? Number(savedId) : null;
-    const current = sessions.find(s => s.id === numId) || sessions.find(s => !isNewsChannelSession(s)) || sessions[0];
+    const current = sessions.find(s => s.id === numId) || sessions.find(s => !isSystemChannelSession(s)) || sessions[0];
     return current ? current.messages : sessions[0].messages;
   });
 
@@ -1667,6 +2041,133 @@ export default function App() {
     }
   };
 
+  const [forexSettings, setForexSettings] = useState<ForexMonitorSettings>(() => loadLocalForexSettings());
+  const [forexUnreadCount, setForexUnreadCount] = useState<number>(() => loadLocalForexUnreadCount());
+  const [isCheckingForex, setIsCheckingForex] = useState<boolean>(false);
+  const [lastForexCheckedAtMs, setLastForexCheckedAtMs] = useState<number>(() => loadLocalForexLastCheckMs());
+  const [showForexControlsExpanded, setShowForexControlsExpanded] = useState<boolean>(false);
+
+  const formatForexKigaliClock = (ms: number): string => {
+    if (!ms || !Number.isFinite(ms)) return 'Not checked yet';
+    try {
+      return new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Africa/Kigali',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).format(new Date(ms)) + ' CAT';
+    } catch {
+      return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+  };
+
+  const updateForexMonitorSettings = (
+    patch: Partial<ForexMonitorSettings>,
+    toastText?: string
+  ) => {
+    const saved = saveLocalForexSettings(patch);
+    forexSettingsRef.current = saved;
+    setForexSettings(saved);
+    void flushCurrentSettingsToCloud(saved).catch((err) => {
+      console.warn('Cloud Forex settings sync warning:', err);
+    });
+    if (toastText) {
+      showToastMessage(toastText);
+    }
+  };
+
+  const handleChangeAppLanguage = (nextLangRaw: string) => {
+    const nextLang = normalizeForexLanguage(nextLangRaw);
+    const label = getForexLanguageLabel(nextLang);
+    updateForexMonitorSettings(
+      { forexLanguage: nextLang },
+      `🌐 Ururimi rwahinduwe: ${label}`
+    );
+  };
+
+  const handleClearMessageTranslation = (messageId: string) => {
+    setTranslateMenuState(null);
+    setTranslatedMessages((prev) => {
+      if (!prev[messageId]) return prev;
+      const next = { ...prev };
+      delete next[messageId];
+      return next;
+    });
+  };
+
+  const handleTranslateMessage = async (
+    messageId: string,
+    originalText: string,
+    targetLang: ForexMonitorLanguage,
+    silent = false
+  ) => {
+    setTranslateMenuState(null);
+    const normalizedTarget = normalizeForexLanguage(targetLang);
+    const cleanSource = String(originalText || '').trim();
+    if (!cleanSource) return;
+
+    const cached = getCachedMessageTranslation(messageId, cleanSource, normalizedTarget);
+    if (cached) {
+      setTranslatedMessages((prev) => ({
+        ...prev,
+        [messageId]: { lang: normalizedTarget, text: cached },
+      }));
+      return;
+    }
+
+    const lockKey = `${messageId}:${normalizedTarget}`;
+    if (inFlightTranslationsRef.current.has(lockKey)) return;
+    inFlightTranslationsRef.current.add(lockKey);
+    setTranslatingMessageIds((prev) => ({ ...prev, [messageId]: true }));
+
+    try {
+      const { translatedText } = await translateMessageViaApi({
+        messageId,
+        text: cleanSource,
+        targetLanguage: normalizedTarget,
+      });
+      setTranslatedMessages((prev) => ({
+        ...prev,
+        [messageId]: { lang: normalizedTarget, text: translatedText },
+      }));
+    } catch (err: any) {
+      if (!silent) {
+        const rawErr = String(err?.message || '').trim();
+        const isAuthOrKeyIssue = /401|403|api key|api_key_invalid|unauthenticated|gemini api key/i.test(rawErr);
+        showToastMessage(
+          isAuthOrKeyIssue
+            ? '⚠️ Shyiramo cyangwa uvugurure Gemini API key muri Settings > IZI API Key kugira ngo translation ikore.'
+            : `⚠️ ${rawErr || 'Ntibyashobotse guhindura ubu butumwa.'}`
+        );
+      }
+    } finally {
+      inFlightTranslationsRef.current.delete(lockKey);
+      setTranslatingMessageIds((prev) => {
+        if (!prev[messageId]) return prev;
+        const next = { ...prev };
+        delete next[messageId];
+        return next;
+      });
+    }
+  };
+
+  const handleToggleForexWatchedPair = (pairId: string) => {
+    const currentPairs = normalizeForexWatchedPairs(forexSettingsRef.current.forexWatchedPairs);
+    let nextPairs: string[];
+    if (pairId === 'ALL') {
+      nextPairs = ['ALL'];
+    } else {
+      const withoutAll = currentPairs.filter((p) => p !== 'ALL');
+      if (withoutAll.includes(pairId)) {
+        const remaining = withoutAll.filter((p) => p !== pairId);
+        nextPairs = remaining.length > 0 ? remaining : ['ALL'];
+      } else {
+        nextPairs = [...withoutAll, pairId];
+      }
+    }
+    updateForexMonitorSettings({ forexWatchedPairs: nextPairs });
+  };
+
   const handleSaveNewsCustomInstructions = () => {
     const saved = saveNewsCustomInstructions(tempNewsCustomInstructions);
     newsCustomInstructionsRef.current = saved;
@@ -1797,6 +2298,28 @@ export default function App() {
     }).catch((err) => {
       console.warn('Cloud advanced setting sync warning:', err);
     });
+  };
+
+  const handleUpdateAppearanceSettings = (patch: Partial<AppearanceSettings>) => {
+    const updated = saveLocalAppearanceSettings({
+      ...appearanceSettingsRef.current,
+      ...patch,
+    });
+    appearanceSettingsRef.current = updated;
+    setAppearanceSettings(updated);
+    void flushCurrentSettingsToCloud(updated).catch((err) => {
+      console.warn('Cloud appearance settings sync warning:', err);
+    });
+  };
+
+  const handleResetAppearanceSettings = () => {
+    const resetValues = saveLocalAppearanceSettings({ ...DEFAULT_APPEARANCE_SETTINGS });
+    appearanceSettingsRef.current = resetValues;
+    setAppearanceSettings(resetValues);
+    void flushCurrentSettingsToCloud(resetValues).catch((err) => {
+      console.warn('Cloud appearance reset sync warning:', err);
+    });
+    showToastMessage('Appearance yasubijwe ku murongo wa mbere.');
   };
 
   const handleMemoryAskOrUpdate = async () => {
@@ -2038,6 +2561,12 @@ export default function App() {
   const [showAccountPopover, setShowAccountPopover] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showAdvancedSettingsModal, setShowAdvancedSettingsModal] = useState(false);
+  const [showAppearanceModal, setShowAppearanceModal] = useState(false);
+  useEffect(() => {
+    if (!showAppearanceModal) {
+      setShowAccentDropdown(false);
+    }
+  }, [showAppearanceModal]);
   const [showEmailModal, setShowEmailModal] = useState(false);
   const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
   const [showLiveScoreModal, setShowLiveScoreModal] = useState(false);
@@ -2520,6 +3049,7 @@ export default function App() {
     | 'drawer'
     | 'settings'
     | 'advancedSettings'
+    | 'appearance'
     | 'customInstructions'
     | 'newsInstructions'
     | 'aiMemory'
@@ -2544,6 +3074,7 @@ export default function App() {
       case 'drawer': setDrawerOpen(open); break;
       case 'settings': setShowSettingsModal(open); break;
       case 'advancedSettings': setShowAdvancedSettingsModal(open); break;
+      case 'appearance': setShowAppearanceModal(open); break;
       case 'customInstructions': setShowCustomInstructionsModal(open); break;
       case 'newsInstructions': setShowNewsInstructionsModal(open); break;
       case 'aiMemory': setShowAiMemoryModal(open); break;
@@ -2779,6 +3310,240 @@ export default function App() {
     }, 3200);
     return () => clearTimeout(timer);
   }, [activeNewsPopup]);
+
+  useEffect(() => {
+    if (!activeForexPopup) return;
+    const timer = setTimeout(() => {
+      setActiveForexPopup(null);
+    }, 4500);
+    return () => clearTimeout(timer);
+  }, [activeForexPopup]);
+
+  const runForexMonitorCycle = async (forceManual = false): Promise<void> => {
+    if (isDedicatedAssistantOverlay) return;
+    const activeSettings = forexSettingsRef.current;
+    if (!forceManual && !activeSettings.forexMonitorEnabled) return;
+
+    setIsCheckingForex(true);
+    try {
+      const result = await pollForexUpdatesOnce({
+        settings: activeSettings,
+        seenHashes: activeSettings.forexSeenHashes,
+        force: forceManual,
+      });
+
+      if (result.checkedAtMs) {
+        setLastForexCheckedAtMs(result.checkedAtMs);
+      }
+
+      if (result.seenHashesAdded.length > 0) {
+        const mergedHashes = sanitizeForexSeenHashes([
+          ...forexSettingsRef.current.forexSeenHashes,
+          ...result.seenHashesAdded,
+        ]);
+        const updatedSettings = saveLocalForexSettings({ forexSeenHashes: mergedHashes });
+        forexSettingsRef.current = updatedSettings;
+        setForexSettings(updatedSettings);
+        void flushCurrentSettingsToCloud({ forexSeenHashes: mergedHashes }).catch((err) => {
+          console.warn('Cloud Forex seen hashes sync warning:', err);
+        });
+      }
+
+      if (!result.updates || result.updates.length === 0) {
+        // Skip silent cycles completely: do NOT post empty updates or fire notifications
+        if (forceManual) {
+          showToastMessage(
+            result.status === 'error'
+              ? '⚠️ Unable to check Forex feeds right now. Will retry next cycle.'
+              : '💱 No new verified Forex updates since the last check.'
+          );
+        }
+        return;
+      }
+
+      const newlyPosted: ForexMarketUpdate[] = [];
+
+      for (const update of result.updates) {
+        if (!update || !update.updateId || !update.body) continue;
+        const msgId = `forex_${update.updateId}_${Date.now()}`;
+        const tagLine =
+          update.matchedTags && update.matchedTags.length > 0
+            ? `\`${update.matchedTags.map((t) => t.replace(/_/g, ' ')).join(' · ')}\` • ${update.kigaliTimestamp}\n\n`
+            : `${update.kigaliTimestamp}\n\n`;
+        const cleanBody = cleanForexMarkdownText(update.body);
+        const forexMsg: Message = {
+          id: msgId,
+          sender: 'kevin',
+          text: `### ${update.title}\n\n${tagLine}${cleanBody}`,
+          timestamp: update.kigaliTimestamp || formatForexKigaliClock(update.publishedAtMs || Date.now()),
+          status: 'delivered',
+          sources: update.sources && update.sources.length > 0 ? update.sources : undefined,
+        };
+        recordForexMessageOriginLang(msgId, activeSettings.forexLanguage);
+
+        let appended = false;
+        setSessions((prevSessions) => {
+          const existingForex = prevSessions.find(isForexChannelSession);
+          if (existingForex) {
+            const alreadyHas = existingForex.messages.some(
+              (m) => m.id === msgId || m.id.startsWith(`forex_${update.updateId}`)
+            );
+            if (alreadyHas) return prevSessions;
+            appended = true;
+            return prevSessions.map((s) =>
+              isForexChannelSession(s)
+                ? {
+                    ...s,
+                    id: FOREX_CHANNEL_SESSION_ID,
+                    title: FOREX_CHANNEL_TITLE,
+                    isForexChannel: true,
+                    messages: [...s.messages, forexMsg],
+                    timestamp: Date.now(),
+                  }
+                : s
+            );
+          }
+          appended = true;
+          return [
+            ...prevSessions,
+            {
+              id: FOREX_CHANNEL_SESSION_ID,
+              title: FOREX_CHANNEL_TITLE,
+              isForexChannel: true,
+              messages: [forexMsg],
+              timestamp: Date.now(),
+            },
+          ];
+        });
+
+        if (currentSessionIdRef.current === FOREX_CHANNEL_SESSION_ID) {
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === msgId || m.id.startsWith(`forex_${update.updateId}`))) {
+              return prev;
+            }
+            return [...prev, forexMsg];
+          });
+          setTimeout(() => {
+            if (chatContainerRef.current) {
+              chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
+            }
+          }, 140);
+        }
+
+        if (update.articleHashes && update.articleHashes.length > 0) {
+          appendStoredForexSeenHashes(update.articleHashes);
+        }
+
+        if (appended || currentSessionIdRef.current !== FOREX_CHANNEL_SESSION_ID) {
+          newlyPosted.push(update);
+        }
+      }
+
+      if (newlyPosted.length > 0) {
+        const latestUpdate = newlyPosted[newlyPosted.length - 1];
+        if (currentSessionIdRef.current !== FOREX_CHANNEL_SESSION_ID) {
+          setForexUnreadCount((prev) => saveLocalForexUnreadCount(prev + newlyPosted.length));
+        }
+        triggerForexNotification(latestUpdate);
+        setActiveForexPopup(latestUpdate);
+        if (forceManual) {
+          showToastMessage(`💱 Amakuru mashya ya Forex (${newlyPosted.length}) yageze mu kiganiro!`);
+        }
+      }
+    } finally {
+      setIsCheckingForex(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isDedicatedAssistantOverlay || !forexSettings.forexMonitorEnabled) return;
+
+    const intervalMs = clampForexIntervalMinutes(forexSettings.forexIntervalMinutes) * 60_000;
+    const bootTimer = window.setTimeout(() => {
+      void runForexMonitorCycle(false);
+    }, 2400);
+
+    const pollInterval = window.setInterval(() => {
+      void runForexMonitorCycle(false);
+    }, intervalMs);
+
+    const onOnline = () => {
+      window.setTimeout(() => {
+        void runForexMonitorCycle(false);
+      }, 1500);
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        const lastCheck = loadLocalForexLastCheckMs();
+        if (Date.now() - lastCheck >= Math.max(180_000, intervalMs * 0.6)) {
+          void runForexMonitorCycle(false);
+        }
+      }
+    };
+
+    const onForexEvent = (e: Event) => {
+      const detail = (e as CustomEvent<ForexMarketUpdate>).detail;
+      if (detail) setActiveForexPopup(detail);
+    };
+
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener(FOREX_UPDATE_EVENT, onForexEvent);
+
+    return () => {
+      window.clearTimeout(bootTimer);
+      window.clearInterval(pollInterval);
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener(FOREX_UPDATE_EVENT, onForexEvent);
+    };
+  }, [isDedicatedAssistantOverlay, forexSettings.forexMonitorEnabled, forexSettings.forexIntervalMinutes]);
+
+  useEffect(() => {
+    if (isDedicatedAssistantOverlay || currentSessionId !== FOREX_CHANNEL_SESSION_ID) return;
+    const targetLang = normalizeForexLanguage(forexSettings.forexLanguage);
+    const forexAiMessages = messages.filter((m) => m.sender === 'kevin' && m.text.trim().length > 0);
+    if (forexAiMessages.length === 0) return;
+
+    let cancelled = false;
+    const pendingToTranslate: Message[] = [];
+
+    for (const msg of forexAiMessages) {
+      const originLang = getForexMessageOriginLang(msg.id);
+      if (originLang === targetLang) {
+        if (translatedMessages[msg.id]) {
+          handleClearMessageTranslation(msg.id);
+        }
+        continue;
+      }
+
+      if (translatedMessages[msg.id]?.lang === targetLang) continue;
+
+      const cached = getCachedMessageTranslation(msg.id, msg.text, targetLang);
+      if (cached) {
+        setTranslatedMessages((prev) => ({
+          ...prev,
+          [msg.id]: { lang: targetLang, text: cached },
+        }));
+      } else {
+        pendingToTranslate.push(msg);
+      }
+    }
+
+    if (pendingToTranslate.length === 0) return;
+
+    (async () => {
+      for (const msg of pendingToTranslate) {
+        if (cancelled) break;
+        await handleTranslateMessage(msg.id, msg.text, targetLang, true);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isDedicatedAssistantOverlay, currentSessionId, forexSettings.forexLanguage, messages]);
 
   useEffect(() => {
     if (!activeFootballPopup) return;
@@ -3112,7 +3877,7 @@ export default function App() {
   };
 
   const toggleRecording = async (startingText = composerRef.current?.getText() || '') => {
-    if (currentSessionId === NEWS_CHANNEL_SESSION_ID) return;
+    if (currentSessionId === NEWS_CHANNEL_SESSION_ID || currentSessionId === FOREX_CHANNEL_SESSION_ID) return;
     if (isRecording) {
       stopRecording();
     } else {
@@ -3127,11 +3892,11 @@ export default function App() {
     }
   };
   composerToggleRecordingRef.current = (currentText: string) => {
-    if (currentSessionIdRef.current === NEWS_CHANNEL_SESSION_ID) return;
+    if (currentSessionIdRef.current === NEWS_CHANNEL_SESSION_ID || currentSessionIdRef.current === FOREX_CHANNEL_SESSION_ID) return;
     void toggleRecording(currentText);
   };
   composerOpenLiveVoiceRef.current = () => {
-    if (currentSessionIdRef.current === NEWS_CHANNEL_SESSION_ID) return;
+    if (currentSessionIdRef.current === NEWS_CHANNEL_SESSION_ID || currentSessionIdRef.current === FOREX_CHANNEL_SESSION_ID) return;
     navigateModalStep(null, 'liveVoice');
   };
 
@@ -3383,6 +4148,7 @@ export default function App() {
     if (showCustomInstructionsModal) { closeModalStep('customInstructions'); return; }
     if (showNewsInstructionsModal) { closeModalStep('newsInstructions'); return; }
     if (showAiMemoryModal) { closeModalStep('aiMemory'); return; }
+    if (showAppearanceModal) { closeModalStep('appearance'); return; }
     if (showAdvancedSettingsModal) { closeModalStep('advancedSettings'); return; }
     if (showSettingsModal) { closeModalStep('settings'); return; }
     if (showAbout) { closeModalStep('about'); return; }
@@ -3395,7 +4161,7 @@ export default function App() {
     if (attachmentPopupOpen) { setAttachmentPopupOpen(false); return; }
     if (emojiPickerOpen) { setEmojiPickerOpen(false); return; }
     if (drawerOpen) { modalReturnStackRef.current = []; setDrawerOpen(false); return; }
-    if (messages.length > 0 || currentSessionId === NEWS_CHANNEL_SESSION_ID) {
+    if (messages.length > 0 || currentSessionId === NEWS_CHANNEL_SESSION_ID || currentSessionId === FOREX_CHANNEL_SESSION_ID) {
       stopReplySpeech();
       setVoiceMenuMsgId(null);
       const currentMsgs = messages;
@@ -3411,7 +4177,7 @@ export default function App() {
         }
         return { ...s, messages: currentMsgs, title, timestamp: s.timestamp || Date.now() };
       });
-      const existingEmpty = updatedSessions.find(s => s.id !== currentSessionId && !isNewsChannelSession(s) && s.messages.length === 0);
+      const existingEmpty = updatedSessions.find(s => s.id !== currentSessionId && !isSystemChannelSession(s) && s.messages.length === 0);
       if (existingEmpty) {
         saveChatHistory(updatedSessions);
         setSessions(updatedSessions);
@@ -3620,6 +4386,10 @@ export default function App() {
   aiMemoryEnabledRef.current = aiMemoryEnabled;
   const advancedAiSettingsRef = useRef<AdvancedAiSettings>(advancedAiSettings);
   advancedAiSettingsRef.current = advancedAiSettings;
+  const appearanceSettingsRef = useRef<AppearanceSettings>(appearanceSettings);
+  appearanceSettingsRef.current = appearanceSettings;
+  const forexSettingsRef = useRef<ForexMonitorSettings>(forexSettings);
+  forexSettingsRef.current = forexSettings;
   const showSettingsModalRef = useRef(showSettingsModal);
   showSettingsModalRef.current = showSettingsModal;
   const showCustomInstructionsModalRef = useRef(showCustomInstructionsModal);
@@ -3757,6 +4527,29 @@ export default function App() {
       if (!restoredAdvanced.voiceAudioOutput) {
         stopReplySpeech();
       }
+
+      const restoredAppearance = saveLocalAppearanceSettings(normalizeAppearanceSettings(cloudSettings));
+      appearanceSettingsRef.current = restoredAppearance;
+      setAppearanceSettings(restoredAppearance);
+
+      const restoredForex = saveLocalForexSettings({
+        forexMonitorEnabled:
+          typeof cloudSettings.forexMonitorEnabled === 'boolean'
+            ? cloudSettings.forexMonitorEnabled
+            : DEFAULT_FOREX_MONITOR_SETTINGS.forexMonitorEnabled,
+        forexIntervalMinutes: clampForexIntervalMinutes(cloudSettings.forexIntervalMinutes),
+        forexWatchedPairs: normalizeForexWatchedPairs(cloudSettings.forexWatchedPairs),
+        forexLanguage: normalizeForexLanguage(cloudSettings.forexLanguage),
+        forexSeenHashes: sanitizeForexSeenHashes([
+          ...forexSettingsRef.current.forexSeenHashes,
+          ...(cloudSettings.forexSeenHashes || []),
+        ]),
+      });
+      forexSettingsRef.current = restoredForex;
+      setForexSettings(restoredForex);
+      if (!restoredForex.forexMonitorEnabled) {
+        setActiveForexPopup(null);
+      }
     } finally {
       settingsHydratedUidRef.current = uid;
       lastCloudSettingApplyTimerRef.current = window.setTimeout(() => {
@@ -3782,6 +4575,23 @@ export default function App() {
       webSearchEnabled: boolean;
       voiceAudioOutput: boolean;
       referenceRecordHistory: boolean;
+      uiFontSize: number;
+      codeFontSize: number;
+      separateLightDarkModes: boolean;
+      appearanceContrast: number;
+      accentColor: AppearanceAccentColor;
+      customAccentHex: string;
+      lightAccentColor: AppearanceAccentColor;
+      darkAccentColor: AppearanceAccentColor;
+      lightCustomAccentHex: string;
+      darkCustomAccentHex: string;
+      lightFontStyle: AppearanceFontStyle;
+      darkFontStyle: AppearanceFontStyle;
+      forexMonitorEnabled: boolean;
+      forexIntervalMinutes: number;
+      forexWatchedPairs: string[];
+      forexLanguage: ForexMonitorLanguage;
+      forexSeenHashes: string[];
     }>
   ): Promise<void> => {
     const targetUid = auth.currentUser?.uid || authUid;
@@ -3808,6 +4618,23 @@ export default function App() {
       webSearchEnabled: overrides?.webSearchEnabled ?? advancedAiSettingsRef.current.webSearchEnabled,
       voiceAudioOutput: overrides?.voiceAudioOutput ?? advancedAiSettingsRef.current.voiceAudioOutput,
       referenceRecordHistory: overrides?.referenceRecordHistory ?? advancedAiSettingsRef.current.referenceRecordHistory,
+      uiFontSize: overrides?.uiFontSize ?? appearanceSettingsRef.current.uiFontSize,
+      codeFontSize: overrides?.codeFontSize ?? appearanceSettingsRef.current.codeFontSize,
+      separateLightDarkModes: overrides?.separateLightDarkModes ?? appearanceSettingsRef.current.separateLightDarkModes,
+      appearanceContrast: overrides?.appearanceContrast ?? appearanceSettingsRef.current.appearanceContrast,
+      accentColor: overrides?.accentColor ?? appearanceSettingsRef.current.accentColor,
+      customAccentHex: overrides?.customAccentHex ?? appearanceSettingsRef.current.customAccentHex,
+      lightAccentColor: overrides?.lightAccentColor ?? appearanceSettingsRef.current.lightAccentColor,
+      darkAccentColor: overrides?.darkAccentColor ?? appearanceSettingsRef.current.darkAccentColor,
+      lightCustomAccentHex: overrides?.lightCustomAccentHex ?? appearanceSettingsRef.current.lightCustomAccentHex,
+      darkCustomAccentHex: overrides?.darkCustomAccentHex ?? appearanceSettingsRef.current.darkCustomAccentHex,
+      lightFontStyle: overrides?.lightFontStyle ?? appearanceSettingsRef.current.lightFontStyle,
+      darkFontStyle: overrides?.darkFontStyle ?? appearanceSettingsRef.current.darkFontStyle,
+      forexMonitorEnabled: overrides?.forexMonitorEnabled ?? forexSettingsRef.current.forexMonitorEnabled,
+      forexIntervalMinutes: overrides?.forexIntervalMinutes ?? forexSettingsRef.current.forexIntervalMinutes,
+      forexWatchedPairs: overrides?.forexWatchedPairs ?? forexSettingsRef.current.forexWatchedPairs,
+      forexLanguage: overrides?.forexLanguage ?? forexSettingsRef.current.forexLanguage,
+      forexSeenHashes: overrides?.forexSeenHashes ?? forexSettingsRef.current.forexSeenHashes,
     });
   };
 
@@ -3826,6 +4653,11 @@ export default function App() {
     localStorage.removeItem(AI_MEMORY_ENABLED_STORAGE_KEY);
     localStorage.removeItem(NEWS_ENABLED_STORAGE_KEY);
     localStorage.removeItem(ADVANCED_AI_SETTINGS_STORAGE_KEY);
+    localStorage.removeItem(APPEARANCE_SETTINGS_STORAGE_KEY);
+    localStorage.removeItem(FOREX_SETTINGS_STORAGE_KEY);
+    localStorage.removeItem(FOREX_SEEN_HASHES_STORAGE_KEY);
+    localStorage.removeItem(FOREX_UNREAD_COUNT_STORAGE_KEY);
+    localStorage.removeItem(FOREX_LAST_CHECK_STORAGE_KEY);
 
     activeApiKeysUidRef.current = null;
     apiKeysHydratedUidRef.current = null;
@@ -3889,6 +4721,17 @@ export default function App() {
     setAdvancedAiSettings(resetAdvanced);
     stopReplySpeech();
 
+    const resetAppearance: AppearanceSettings = { ...DEFAULT_APPEARANCE_SETTINGS };
+    appearanceSettingsRef.current = resetAppearance;
+    setAppearanceSettings(resetAppearance);
+    setShowAppearanceModal(false);
+
+    const resetForex: ForexMonitorSettings = { ...DEFAULT_FOREX_MONITOR_SETTINGS };
+    forexSettingsRef.current = resetForex;
+    setForexSettings(resetForex);
+    setForexUnreadCount(0);
+    setLastForexCheckedAtMs(0);
+
     selectedModelRef.current = 'Kevin pro';
     setSelectedModel('Kevin pro');
 
@@ -3915,6 +4758,7 @@ export default function App() {
     setCurrentSessionId(freshId);
     setMessages([]);
     setActiveNewsPopup(null);
+    setActiveForexPopup(null);
     setActiveFootballPopup(null);
     setFocusedLiveScoreMatchId(null);
   };
@@ -4005,6 +4849,14 @@ export default function App() {
                 advancedAiSettingsRef.current = defaultAdvanced;
                 setAdvancedAiSettings(defaultAdvanced);
 
+                const defaultAppearance = saveLocalAppearanceSettings({ ...DEFAULT_APPEARANCE_SETTINGS });
+                appearanceSettingsRef.current = defaultAppearance;
+                setAppearanceSettings(defaultAppearance);
+
+                const defaultForex = saveLocalForexSettings({ ...DEFAULT_FOREX_MONITOR_SETTINGS });
+                forexSettingsRef.current = defaultForex;
+                setForexSettings(defaultForex);
+
                 void saveUserSettingsToCloud(uid, {
                   displayName: defaultName,
                   customInstructions: '',
@@ -4016,6 +4868,8 @@ export default function App() {
                   aiMemoryEnabled: false,
                   newsEnabled: false,
                   ...defaultAdvanced,
+                  ...defaultAppearance,
+                  ...defaultForex,
                 }).catch((err) => {
                   console.warn('Initial switched cloud settings save warning:', err);
                 });
@@ -4036,6 +4890,8 @@ export default function App() {
                 aiMemoryEnabled: aiMemoryEnabledRef.current,
                 newsEnabled: newsEnabledRef.current,
                 ...advancedAiSettingsRef.current,
+                ...appearanceSettingsRef.current,
+                ...forexSettingsRef.current,
               }).catch((err) => {
                 console.warn('Initial cloud settings save warning:', err);
               });
@@ -4086,7 +4942,7 @@ export default function App() {
 
           let mergedSessions: ChatSession[] = [...cloudChats, ...unsyncedLocalWithMsgs];
           if (mergedSessions.length === 0) {
-            const existingEmpty = currentLocal.find((s) => !isNewsChannelSession(s) && s.messages.length === 0);
+            const existingEmpty = currentLocal.find((s) => !isSystemChannelSession(s) && s.messages.length === 0);
             mergedSessions = [
               existingEmpty || {
                 id: Date.now(),
@@ -4108,7 +4964,7 @@ export default function App() {
           const savedId = Number(localStorage.getItem('kevin_current_session_id') || 0);
           const targetSession =
             mergedSessions.find((s) => s.id === savedId) ||
-            mergedSessions.find((s) => !isNewsChannelSession(s)) ||
+            mergedSessions.find((s) => !isSystemChannelSession(s)) ||
             mergedSessions[0];
           if (targetSession) {
             setCurrentSessionId(targetSession.id);
@@ -4252,7 +5108,7 @@ export default function App() {
         const activeId = currentSessionIdRef.current;
         const updatedActive =
           merged.find((s) => s.id === activeId) ||
-          merged.find((s) => !isNewsChannelSession(s)) ||
+          merged.find((s) => !isSystemChannelSession(s)) ||
           merged[0];
         if (updatedActive) {
           if (updatedActive.id !== activeId) {
@@ -4423,6 +5279,8 @@ export default function App() {
           aiMemoryEnabled: aiMemoryEnabledRef.current,
           newsEnabled: newsEnabledRef.current,
           ...advancedAiSettingsRef.current,
+          ...appearanceSettingsRef.current,
+          ...forexSettingsRef.current,
         }).catch(() => undefined);
       }
     };
@@ -4460,6 +5318,8 @@ export default function App() {
         aiMemoryEnabled,
         newsEnabled,
         ...advancedAiSettings,
+        ...appearanceSettings,
+        ...forexSettings,
       }).catch((err) => {
         console.warn('Cloud settings sync warning:', err);
       });
@@ -4476,6 +5336,8 @@ export default function App() {
     aiMemoryEnabled,
     newsEnabled,
     advancedAiSettings,
+    appearanceSettings,
+    forexSettings,
   ]);
 
   // Sync live football favorites to Firestore when user favorites teams/matches
@@ -4500,6 +5362,8 @@ export default function App() {
         aiMemoryEnabled: aiMemoryEnabledRef.current,
         newsEnabled: newsEnabledRef.current,
         ...advancedAiSettingsRef.current,
+        ...appearanceSettingsRef.current,
+        ...forexSettingsRef.current,
       }).catch((err) => {
         console.warn('Cloud favorites sync warning:', err);
       });
@@ -4596,12 +5460,57 @@ export default function App() {
     }, 140);
   };
 
-  useEffect(() => {
-    if (currentSessionId !== NEWS_CHANNEL_SESSION_ID) return;
+  const openForexChannel = () => {
+    stopReplySpeech();
+    setVoiceMenuMsgId(null);
     setEmojiPickerOpen(false);
     setAttachmentPopupOpen(false);
     setAttachedImages([]);
     setAttachedImage(null);
+    setActiveForexPopup(null);
+    setForexUnreadCount(saveLocalForexUnreadCount(0));
+    const existingForex = latestSessionsRef.current.find(isForexChannelSession);
+    if (!existingForex) {
+      const created: ChatSession = {
+        id: FOREX_CHANNEL_SESSION_ID,
+        title: FOREX_CHANNEL_TITLE,
+        isForexChannel: true,
+        messages: [],
+        timestamp: Date.now(),
+      };
+      setSessions((prev) => [...prev, created]);
+      setCurrentSessionId(FOREX_CHANNEL_SESSION_ID);
+      setMessages([]);
+    } else {
+      if (existingForex.id !== FOREX_CHANNEL_SESSION_ID) {
+        setSessions((prev) =>
+          prev.map((s) =>
+            isForexChannelSession(s)
+              ? { ...s, id: FOREX_CHANNEL_SESSION_ID, title: FOREX_CHANNEL_TITLE, isForexChannel: true }
+              : s
+          )
+        );
+      }
+      setCurrentSessionId(FOREX_CHANNEL_SESSION_ID);
+      setMessages(existingForex.messages);
+    }
+    setDrawerOpen(false);
+    setTimeout(() => {
+      if (chatContainerRef.current) {
+        chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
+      }
+    }, 140);
+  };
+
+  useEffect(() => {
+    if (currentSessionId !== NEWS_CHANNEL_SESSION_ID && currentSessionId !== FOREX_CHANNEL_SESSION_ID) return;
+    setEmojiPickerOpen(false);
+    setAttachmentPopupOpen(false);
+    setAttachedImages([]);
+    setAttachedImage(null);
+    if (currentSessionId === FOREX_CHANNEL_SESSION_ID) {
+      setForexUnreadCount(saveLocalForexUnreadCount(0));
+    }
   }, [currentSessionId]);
 
   const GUEST_CHAT_TRASH_STORAGE_KEY = 'izi_ai_guest_chat_trash_v1';
@@ -4635,7 +5544,7 @@ export default function App() {
     const now = Date.now();
     const existing = readGuestChatTrash();
     const created: CloudChatTrashSession[] = sessionsToArchive
-      .filter((s) => !isNewsChannelSession(s) && s.messages.length > 0)
+      .filter((s) => !isSystemChannelSession(s) && s.messages.length > 0)
       .map((s, idx) => {
         const deletedAtMs = now + idx;
         const lastWithText = [...s.messages].reverse().find((m) => typeof m.text === 'string' && m.text.trim());
@@ -4776,10 +5685,10 @@ export default function App() {
       setChatTrashItems((prev) => prev.filter((item) => item.trashId !== trashItem.trashId));
       setSessions((prev) => {
         const withoutDup = prev.filter((s) => s.id !== restored!.id);
-        const nonEmptyExisting = withoutDup.filter((s) => isNewsChannelSession(s) || s.messages.length > 0 || s.isPinned);
+        const nonEmptyExisting = withoutDup.filter((s) => isSystemChannelSession(s) || s.messages.length > 0 || s.isPinned);
         const next = [restored!, ...nonEmptyExisting].sort((a, b) => {
-          if (isNewsChannelSession(a)) return 1;
-          if (isNewsChannelSession(b)) return -1;
+          if (isSystemChannelSession(a) && !isSystemChannelSession(b)) return 1;
+          if (isSystemChannelSession(b) && !isSystemChannelSession(a)) return -1;
           return (b.timestamp || b.id) - (a.timestamp || a.id);
         });
         saveChatHistory(next);
@@ -4849,7 +5758,7 @@ export default function App() {
     const currentList = latestSessionsRef.current;
     const targetSession = currentList.find((s) => s.id === id);
     const hasMessagesToTrash = Boolean(
-      targetSession && !isNewsChannelSession(targetSession) && targetSession.messages.length > 0
+      targetSession && !isSystemChannelSession(targetSession) && targetSession.messages.length > 0
     );
 
     if (chatSyncTimerRef.current !== null) {
@@ -4857,8 +5766,9 @@ export default function App() {
       chatSyncTimerRef.current = null;
     }
 
-    const regularRemaining = currentList.filter((s) => s.id !== id && !isNewsChannelSession(s));
+    const regularRemaining = currentList.filter((s) => s.id !== id && !isSystemChannelSession(s));
     const newsChan = currentList.find(isNewsChannelSession);
+    const forexChan = currentList.find(isForexChannelSession);
     let nextSessions: ChatSession[];
     let nextActiveId = currentSessionId;
     let nextActiveMessages: Message[] = messages;
@@ -4866,7 +5776,11 @@ export default function App() {
     if (regularRemaining.length === 0) {
       const newId = Date.now();
       const fresh: ChatSession = { id: newId, title: "New Chat", messages: [], timestamp: newId };
-      nextSessions = newsChan && id !== newsChan.id ? [fresh, newsChan] : [fresh];
+      nextSessions = [
+        fresh,
+        ...(newsChan && id !== newsChan.id ? [newsChan] : []),
+        ...(forexChan && id !== forexChan.id ? [forexChan] : []),
+      ];
       nextActiveId = newId;
       nextActiveMessages = [];
     } else {
@@ -4927,9 +5841,10 @@ export default function App() {
       chatSyncTimerRef.current = null;
     }
 
-    const sessionsSnapshot = latestSessionsRef.current.filter((s) => !isNewsChannelSession(s));
+    const sessionsSnapshot = latestSessionsRef.current.filter((s) => !isSystemChannelSession(s));
     const hadNonEmptyLocal = sessionsSnapshot.some((s) => s.messages.length > 0);
     const newsChan = latestSessionsRef.current.find(isNewsChannelSession);
+    const forexChan = latestSessionsRef.current.find(isForexChannelSession);
 
     try {
       const targetUid = auth.currentUser?.uid || authUid;
@@ -4961,7 +5876,11 @@ export default function App() {
         messages: [],
         timestamp,
       };
-      const nextSessions = newsChan ? [freshSession, newsChan] : [freshSession];
+      const nextSessions = [
+        freshSession,
+        ...(newsChan ? [newsChan] : []),
+        ...(forexChan ? [forexChan] : []),
+      ];
 
       setSessions(nextSessions);
       setCurrentSessionId(timestamp);
@@ -4989,7 +5908,7 @@ export default function App() {
 
   const getGroupedSessions = () => {
     const filtered = sessions.filter(s => {
-      if (isNewsChannelSession(s)) return false;
+      if (isSystemChannelSession(s)) return false;
       if (!chatSearchQuery.trim()) return true;
       const q = chatSearchQuery.toLowerCase();
       const matchTitle = s.title.toLowerCase().includes(q);
@@ -5037,26 +5956,6 @@ export default function App() {
     if (olderItems.length > 0) groups.push({ label: 'Older', items: olderItems });
 
     return { groups, totalFiltered: filtered.length };
-  };
-
-  const exportAsPdf = async (text: string, title = 'KevinAI_Document') => {
-    const url = generatePdfBlobUrl(title, text);
-    const res = await downloadDocumentFile(url, `${title}.pdf`, text, title, 'pdf');
-    if (res.success) {
-      showToastMessage("📄 PDF yabitswe muri Downloads!");
-    } else {
-      showToastMessage("⚠️ Byanze kubika PDF.");
-    }
-  };
-
-  const exportAsWord = async (text: string, title = 'KevinAI_Document') => {
-    const url = generateDocxBlobUrl(title, text);
-    const res = await downloadDocumentFile(url, `${title}.doc`, text, title, 'docx');
-    if (res.success) {
-      showToastMessage("📝 Word document yabitswe muri Downloads!");
-    } else {
-      showToastMessage("⚠️ Byanze kubika Word document.");
-    }
   };
 
   const handleWelcomeYoutubePlay = () => {
@@ -5389,8 +6288,17 @@ export default function App() {
     audioMimeType?: string,
     audioUrl?: string
   ) => {
-    if (currentSessionIdRef.current === NEWS_CHANNEL_SESSION_ID || currentSessionId === NEWS_CHANNEL_SESSION_ID) {
-      showToastMessage("Iki gice cy'amakuru kirafunze — ntushobora kohereza ubutumwa hano.");
+    if (
+      currentSessionIdRef.current === NEWS_CHANNEL_SESSION_ID ||
+      currentSessionId === NEWS_CHANNEL_SESSION_ID ||
+      currentSessionIdRef.current === FOREX_CHANNEL_SESSION_ID ||
+      currentSessionId === FOREX_CHANNEL_SESSION_ID
+    ) {
+      showToastMessage(
+        currentSessionId === FOREX_CHANNEL_SESSION_ID
+          ? "Forex Market Updates channel is automated & read-only. Start a regular chat to ask questions."
+          : "Iki gice cy'amakuru kirafunze — ntushobora kohereza ubutumwa hano."
+      );
       return;
     }
     const textToSend = overrideInput !== undefined ? overrideInput : (composerRef.current?.getText() || '');
@@ -5735,80 +6643,6 @@ export default function App() {
       }
 
       playWhatsAppSound('receive');
-      // Automatically generate and attach professional document if requested or export-oriented
-      const lowerText = textToSend.toLowerCase();
-      const isImageRequest = isImageGenerationRequest(textToSend);
-      const isDocReq = !isImageRequest && (
-        lowerText.includes('pdf') ||
-        lowerText.includes('dosiye') ||
-        lowerText.includes('inyandiko') ||
-        lowerText.includes('document') ||
-        lowerText.includes('report') ||
-        lowerText.includes('cv') ||
-        lowerText.includes('word') ||
-        lowerText.includes('docx') ||
-        lowerText.includes('doc') ||
-        lowerText.includes('txt')
-      );
-      
-        let finalSpeakableText = aiReplyText;
-      if (!driveNeedsReconnect && isDocReq && aiReplyText.trim().length > 10) {
-        let format: 'pdf' | 'docx' | 'txt' = 'pdf';
-        if (lowerText.includes('word') || lowerText.includes('docx') || lowerText.includes('doc')) format = 'docx';
-        else if (lowerText.includes('txt')) format = 'txt';
-
-        let docTitle = 'Document_Report';
-        const extractedSubject = textToSend
-          .replace(/create|generate|nkorera|make|give|on|pdf|word|docx|document|file|report|about|in/gi, '')
-          .trim()
-          .substring(0, 32)
-          .replace(/[^a-zA-Z0-9_\s]/g, '')
-          .trim()
-          .replace(/\s+/g, '_');
-          
-        if (extractedSubject.length > 2) {
-          docTitle = extractedSubject;
-        }
-
-        const docUrl = await generateDocument(docTitle, aiReplyText, format);
-        const docName = `${docTitle}.${format === 'docx' ? 'doc' : format === 'txt' ? 'txt' : 'pdf'}`;
-        const docSize = `${Math.max(1, Math.round(aiReplyText.length / 1024 * 10) / 10)} KB`;
-
-        const isKinyarwandaMsg = lowerText.includes('kinyarwanda') || lowerText.includes('nkorera') || lowerText.includes('inyandiko') || lowerText.includes('muri') || lowerText.includes('ya') || lowerText.includes('kura');
-        
-        const cleanNotification = isKinyarwandaMsg
-          ? `📄 **Dore dosiye ya ${format.toUpperCase()} wasabye iratunganye neza!**\n\nKanda kuri dosiye ya **${docName}** hano hasi kugira ngo uyimanure (download) uyisome neza.`
-          : `📄 **Here is your generated ${format.toUpperCase()} document!**\n\nClick the **${docName}** file below to download and view the complete document.`;
-
-        finalSpeakableText = cleanNotification;
-        setMessages(prev => prev.map(m => m.id === aiMessageId ? {
-          ...m,
-          text: cleanNotification,
-          document: {
-            type: format === 'docx' ? 'docx' : format === 'txt' ? 'txt' : 'pdf',
-            name: docName,
-            url: docUrl,
-            size: docSize,
-            title: docTitle,
-            content: aiReplyText,
-            format: format
-          }
-        } : m));
-        const activeDocLibUid = auth.currentUser?.uid || authUid;
-        if (activeDocLibUid) {
-          void upsertLibraryItemInCloud(activeDocLibUid, {
-            itemId: `lib_doc_${aiMessageId}`,
-            title: docTitle,
-            fileName: docName,
-            kind: 'document',
-            mimeType: format === 'pdf' ? 'application/pdf' : format === 'docx' ? 'application/msword' : 'text/plain',
-            sizeLabel: docSize,
-            folderName: 'AI Reports',
-            source: 'ai_generated',
-            textContent: aiReplyText,
-          }).catch(() => undefined);
-        }
-      }
     } catch (error: any) {
       console.error("Error:", error);
       setIsTyping(false);
@@ -5822,7 +6656,7 @@ export default function App() {
       const isApkMissingKey = errMsg.includes('APK_NO_API_KEY')
         || (isCapacitorApkRuntime() && getGeminiApiKeysArray().length === 0 && (errMsg.includes('Nta Gemini API key') || errMsg.includes('API key') || errMsg.includes('Failed to fetch')));
       const isQuotaError = errMsg.toLowerCase().includes('resource_exhausted') || errMsg.includes('Quota exceeded') || errMsg.includes('429') || errMsg.toLowerCase().includes('quota');
-      const isAuthError = errMsg.includes('API key not valid') || errMsg.includes('401') || errMsg.includes('UNAUTHENTICATED') || errMsg.includes('Secrets') || errMsg.includes('Nta Gemini API key') || errMsg.includes('Nta kevin API key');
+      const isAuthError = errMsg.includes('API key not valid') || errMsg.includes('401') || errMsg.includes('UNAUTHENTICATED') || errMsg.includes('Secrets') || errMsg.includes('Nta Gemini API key') || errMsg.includes('Nta kevin API key') || errMsg.includes('API_KEY_INVALID') || errMsg.includes('API key ntabwo yemejwe');
       const isHighDemandError = errMsg.includes('503') || errMsg.toLowerCase().includes('high demand') || errMsg.toLowerCase().includes('unavailable');
       const hasOnlyAuthFailure = isAuthError && !errMsg.toLowerCase().includes('high demand') && !errMsg.toLowerCase().includes('unavailable');
       let displayMsg = "Mbabarira, habaye ikibazo cyo kohereza ubutumwa. Ongera ugerageze.";
@@ -5890,7 +6724,12 @@ export default function App() {
   };
 
   const handleRetryMessage = async (kevinMessageId: string) => {
-    if (currentSessionIdRef.current === NEWS_CHANNEL_SESSION_ID || currentSessionId === NEWS_CHANNEL_SESSION_ID) return;
+    if (
+      currentSessionIdRef.current === NEWS_CHANNEL_SESSION_ID ||
+      currentSessionId === NEWS_CHANNEL_SESSION_ID ||
+      currentSessionIdRef.current === FOREX_CHANNEL_SESSION_ID ||
+      currentSessionId === FOREX_CHANNEL_SESSION_ID
+    ) return;
     if (isGenerating) return;
     stopReplySpeech();
     setVoiceMenuMsgId(null);
@@ -6144,7 +6983,7 @@ export default function App() {
   }
 
   return (
-    <div className="flex flex-col izi-zoom-viewport overflow-hidden izi-chat-theme-bg font-sans text-gray-900 dark:text-[#e9edef] relative">
+    <div className="flex flex-col izi-zoom-viewport izi-appearance-surface overflow-hidden izi-chat-theme-bg text-gray-900 dark:text-[#e9edef] relative">
       {/* Animated Splash Screen */}
       {showSplash && (
         <div className={`absolute inset-0 z-[100] flex flex-col items-center justify-center bg-gradient-to-br from-[#075E54] via-[#0b141a] to-[#111b21] text-white transition-opacity duration-700 ${splashFadeOut ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
@@ -6225,9 +7064,17 @@ export default function App() {
             onClick={() => setDrawerOpen(true)}
             aria-label="Open menu"
             style={{ WebkitAppRegion: 'no-drag' } as any}
-            className="pointer-events-auto p-1.5 rounded-full text-gray-800 dark:text-white hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            className="relative pointer-events-auto p-1.5 rounded-full text-gray-800 dark:text-white hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer"
           >
             <Menu className="w-6 h-6" />
+            {forexUnreadCount > 0 && (
+              <span
+                title={`${forexUnreadCount} unread Forex updates`}
+                className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-emerald-500 text-white text-[9px] font-bold flex items-center justify-center shadow"
+              >
+                {forexUnreadCount > 9 ? '9+' : forexUnreadCount}
+              </span>
+            )}
           </button>
 
           <div
@@ -6305,10 +7152,16 @@ export default function App() {
                 <div className="fixed inset-0 z-[80] bg-black/20 dark:bg-black/40 backdrop-blur-[0.5px]" onClick={() => setMenuOpen(false)} />
                 <div className="absolute top-10 right-0 bg-[#fcfcfc] dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] text-gray-800 dark:text-[#e9edef] rounded-2xl shadow-2xl p-2 w-72 sm:w-80 z-[90]">
                   <div className="pb-1.5 mb-1.5 border-b border-gray-200 dark:border-[#2f3b43]/60">
-                    <div className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200" onClick={() => { startNewChat(); setMenuOpen(false); }}>
-                      <Plus size={16} className="text-[#00FF88]" />
-                      <span>New Chat</span>
+                    <div className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center justify-between gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200" onClick={() => { startNewChat(); setMenuOpen(false); }}>
+                      <div className="flex items-center gap-2.5">
+                        <Plus size={16} className="text-[#00FF88]" />
+                        <span>New Chat</span>
+                      </div>
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-[#075E54] dark:text-[#00FF88]">
+                        NEW
+                      </span>
                     </div>
+
                     <div
                       className="px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-[#202c33] rounded-xl cursor-pointer flex items-center justify-between gap-2.5 text-xs font-semibold text-gray-700 dark:text-gray-200"
                       onClick={() => { handleToggleAdvancedAiSetting('webSearchEnabled'); }}
@@ -6627,6 +7480,62 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {/* Heads-up Pop-up Notification for Automated Verified Forex Market Updates */}
+      <AnimatePresence>
+        {activeForexPopup && (
+          <motion.div
+            initial={{ opacity: 0, y: -40, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -30, scale: 0.96 }}
+            transition={{ type: 'spring', damping: 20, stiffness: 260 }}
+            className={`fixed ${activeNewsPopup ? 'top-44' : 'top-16'} left-3 right-3 sm:left-auto sm:right-4 sm:w-96 z-50 p-3.5 rounded-2xl bg-white/95 dark:bg-[#1f2c34]/95 backdrop-blur-md border border-emerald-500/45 shadow-2xl flex items-start gap-3`}
+          >
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-500 text-white flex items-center justify-center shrink-0 shadow-md">
+              <TrendingUp size={20} />
+            </div>
+            <div className="flex-1 min-w-0 pr-1">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-[#00FF88] truncate">
+                  Forex Market Update{activeForexPopup.matchedTags?.[0] ? ` • ${activeForexPopup.matchedTags[0].replace(/_/g, ' ')}` : ''}
+                </span>
+                <span className="text-[10px] text-gray-400 shrink-0">{activeForexPopup.kigaliTimestamp}</span>
+              </div>
+              <h4 className="font-bold text-xs text-gray-900 dark:text-white truncate mt-0.5">
+                {activeForexPopup.title}
+              </h4>
+              <p className="text-[11px] text-gray-600 dark:text-[#8696a0] line-clamp-2 mt-0.5 leading-snug">
+                {activeForexPopup.preview}
+              </p>
+              <div className="flex items-center gap-2 mt-2">
+                <button
+                  type="button"
+                  onClick={() => openForexChannel()}
+                  className="px-2.5 py-1 rounded-lg bg-[#00a884] hover:bg-[#008f6f] text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-xs"
+                >
+                  <span>Open Forex Thread</span>
+                  <ChevronRight size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveForexPopup(null)}
+                  className="px-2 py-1 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 text-[11px] cursor-pointer transition-colors"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveForexPopup(null)}
+              className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 p-1 rounded-lg shrink-0 cursor-pointer"
+              aria-label="Close Forex notification"
+            >
+              <X size={15} />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Heads-up Pop-up Notification for Live Score Favorite Teams & Matches */}
       <AnimatePresence>
         {activeFootballPopup && (
@@ -6635,7 +7544,7 @@ export default function App() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -30, scale: 0.96 }}
             transition={{ type: 'spring', damping: 20, stiffness: 260 }}
-            className={`fixed ${activeNewsPopup ? 'top-44' : 'top-16'} left-3 right-3 sm:left-auto sm:right-4 sm:w-96 z-50 p-3.5 rounded-2xl bg-white/95 dark:bg-[#1f2c34]/95 backdrop-blur-md border ${
+            className={`fixed ${activeNewsPopup && activeForexPopup ? 'top-72' : activeNewsPopup || activeForexPopup ? 'top-44' : 'top-16'} left-3 right-3 sm:left-auto sm:right-4 sm:w-96 z-50 p-3.5 rounded-2xl bg-white/95 dark:bg-[#1f2c34]/95 backdrop-blur-md border ${
               activeFootballPopup.type === 'red_card'
                 ? 'border-red-500/50'
                 : 'border-[#25D366]/45 dark:border-[#00a884]/45'
@@ -6751,11 +7660,11 @@ export default function App() {
                   <div>
                     <h1 className="font-semibold text-base flex items-center leading-tight">
                       <span className="text-gray-900 dark:text-white font-bold">Izi</span>
-                      <span className="text-[#075E54] dark:text-[#00FF88] font-extrabold ml-1">AI</span>
+                      <span className="izi-accent-text font-extrabold ml-1">AI</span>
                     </h1>
                     <p className="text-[11px] text-gray-600 dark:text-[#8696a0] flex items-center gap-1.5 mt-0.5 min-h-[16px]">
                       {(isTyping || isTranscribingSTT) ? (
-                        <span className="text-[#075E54] dark:text-[#00FF88] font-medium">typing...</span>
+                        <span className="izi-accent-text font-medium">typing...</span>
                       ) : (
                         <>
                           <span className="w-1.5 h-1.5 rounded-full bg-[#25D366] inline-block"></span>
@@ -6774,10 +7683,56 @@ export default function App() {
                 </button>
               </div>
 
+              {/* Quick Icon Actions Row (Library, Trash, Clear All Chats, Settings) */}
+              <div className="grid grid-cols-4 gap-1.5 mb-2.5">
+                <button
+                  type="button"
+                  title="Library"
+                  aria-label="Library"
+                  onClick={() => { setDrawerOpen(false); navigateModalStep(null, 'library'); }}
+                  className="py-2 rounded-xl bg-white dark:bg-[#202830] border border-gray-200 dark:border-[#2f3b43] hover:bg-gray-50 dark:hover:bg-[#26323a] text-gray-700 dark:text-[#d1d7db] flex items-center justify-center gap-1 transition-colors cursor-pointer shadow-xs"
+                >
+                  <FolderOpen size={15} className="text-[#00a884] shrink-0" />
+                  <span className="text-[10px] font-semibold">{libraryItems.filter((i) => i.kind !== 'folder').length}</span>
+                </button>
+
+                <button
+                  type="button"
+                  title="Trash (15 days)"
+                  aria-label="Trash"
+                  onClick={() => { setDrawerOpen(false); openChatTrashModal(); }}
+                  className="py-2 rounded-xl bg-white dark:bg-[#202830] border border-gray-200 dark:border-[#2f3b43] hover:bg-gray-50 dark:hover:bg-[#26323a] text-gray-700 dark:text-[#d1d7db] flex items-center justify-center gap-1 transition-colors cursor-pointer shadow-xs"
+                >
+                  <RotateCcw size={15} className="text-amber-500 shrink-0" />
+                  <span className="text-[10px] font-semibold">{chatTrashItems.length}</span>
+                </button>
+
+                <button
+                  type="button"
+                  title="Clear All Chats"
+                  aria-label="Clear All Chats"
+                  onClick={() => { setDrawerOpen(false); setShowClearConfirm(true); }}
+                  className="py-2 rounded-xl bg-white dark:bg-[#202830] border border-gray-200 dark:border-[#2f3b43] hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 flex items-center justify-center gap-1 transition-colors cursor-pointer shadow-xs"
+                >
+                  <Trash2 size={15} className="shrink-0" />
+                  <span className="text-[10px] font-semibold">{sessions.filter(s => !isSystemChannelSession(s)).length}</span>
+                </button>
+
+                <button
+                  type="button"
+                  title="Settings"
+                  aria-label="Settings"
+                  onClick={() => { setDrawerOpen(false); setTempUserName(userName); navigateModalStep('drawer', 'settings'); }}
+                  className="py-2 rounded-xl bg-white dark:bg-[#202830] border border-gray-200 dark:border-[#2f3b43] hover:bg-gray-50 dark:hover:bg-[#26323a] text-gray-700 dark:text-[#d1d7db] flex items-center justify-center transition-colors cursor-pointer shadow-xs"
+                >
+                  <Settings size={15} className="text-[#00a884]" />
+                </button>
+              </div>
+
               {/* New Chat Button */}
               <button 
                 onClick={startNewChat} 
-                className="w-full bg-gradient-to-r from-[#075E54] to-[#128C7E] hover:from-[#086a5f] hover:to-[#169d8d] dark:from-[#00a884] dark:to-[#008f6f] text-white p-2.5 rounded-xl font-semibold flex items-center justify-center gap-2 shadow-sm transition-all mb-3 text-sm group cursor-pointer"
+                className="w-full izi-accent-gradient-btn p-2.5 rounded-xl font-semibold flex items-center justify-center gap-2 shadow-sm transition-all mb-3 text-sm group cursor-pointer"
               >
                 <Plus size={18} className="group-hover:rotate-90 transition-transform duration-200" /> 
                 <span>New Chat</span>
@@ -6803,29 +7758,7 @@ export default function App() {
                 )}
               </div>
 
-              {/* Library Quick Access (Files, Images & Folders) */}
-              <button
-                type="button"
-                onClick={() => navigateModalStep('drawer', 'library')}
-                className="w-full mb-3 p-2.5 rounded-xl flex items-center justify-between gap-2 text-left transition-all cursor-pointer bg-white dark:bg-[#1f2c34] hover:bg-gray-50 dark:hover:bg-[#24333d] border border-gray-200/90 dark:border-[#2f3b43] shadow-xs"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-lg bg-[#075E54]/10 dark:bg-[#00a884]/20 text-[#075E54] dark:text-[#00FF88] flex items-center justify-center shrink-0">
-                    <FolderOpen size={16} />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-gray-900 dark:text-white truncate">
-                      Library
-                    </div>
-                    <div className="text-[10px] text-gray-500 dark:text-[#8696a0] truncate">
-                      Amadosiye, Amafoto · Drive & Photos
-                    </div>
-                  </div>
-                </div>
-                <span className="text-[11px] font-semibold text-[#075E54] dark:text-[#00FF88] shrink-0">
-                  {libraryItems.filter((i) => i.kind !== 'folder').length}
-                </span>
-              </button>
+
 
               {/* Pinned Dedicated Single News Channel */}
               {(() => {
@@ -6838,12 +7771,12 @@ export default function App() {
                     onClick={openNewsChannel}
                     className={`w-full mb-3 p-2.5 rounded-xl flex items-center justify-between gap-2 text-left transition-all cursor-pointer border ${
                       isNewsActive
-                        ? 'bg-[#E1FFC7]/90 dark:bg-[#005c4b]/50 border-[#25D366]/50 dark:border-[#00a884]/60 shadow-xs'
-                        : 'bg-emerald-50/70 dark:bg-[#1f2c34]/80 hover:bg-emerald-100/70 dark:hover:bg-[#24333d] border-emerald-200/70 dark:border-[#2f3b43]'
+                        ? 'izi-accent-active-row shadow-xs'
+                        : 'bg-gray-50 dark:bg-[#1f2c34]/80 hover:bg-gray-100 dark:hover:bg-[#24333d] border-gray-200/80 dark:border-[#2f3b43]'
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#075E54] to-[#00a884] text-white flex items-center justify-center shrink-0 shadow-xs">
+                      <div className="w-8 h-8 rounded-lg izi-accent-gradient-btn flex items-center justify-center shrink-0 shadow-xs">
                         <Newspaper size={16} />
                       </div>
                       <div className="min-w-0">
@@ -6865,6 +7798,62 @@ export default function App() {
                         : 'bg-[#00a884]/15 text-[#075E54] dark:text-[#00FF88]'
                     }`}>
                       {!newsEnabled ? 'OFF' : newsCount > 0 ? newsCount : 'ON'}
+                    </span>
+                  </button>
+                );
+              })()}
+
+              {/* Pinned Dedicated Automated Forex Market Updates Channel */}
+              {(() => {
+                const forexChan = sessions.find(isForexChannelSession);
+                const forexCount = forexChan?.messages.length || 0;
+                const isForexActive = currentSessionId === FOREX_CHANNEL_SESSION_ID;
+                const activePairsLabel = forexSettings.forexWatchedPairs.includes('ALL')
+                  ? 'Majors & Macro'
+                  : forexSettings.forexWatchedPairs.slice(0, 2).join(', ');
+                return (
+                  <button
+                    type="button"
+                    onClick={openForexChannel}
+                    className={`w-full mb-3 p-2.5 rounded-xl flex items-center justify-between gap-2 text-left transition-all cursor-pointer border ${
+                      isForexActive
+                        ? 'izi-accent-active-row shadow-xs'
+                        : 'bg-gray-50 dark:bg-[#1f2c34]/80 hover:bg-gray-100 dark:hover:bg-[#24333d] border-gray-200/80 dark:border-[#2f3b43]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-emerald-600 to-teal-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+                        <TrendingUp size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-gray-900 dark:text-white truncate">
+                          Forex Market Updates
+                        </div>
+                        <div className="text-[10px] text-gray-500 dark:text-[#8696a0] truncate">
+                          {!forexSettings.forexMonitorEnabled
+                            ? 'Paused • Click to resume or configure'
+                            : forexCount > 0
+                              ? `${forexCount} updates · Every ${forexSettings.forexIntervalMinutes}m`
+                              : `Live · ${activePairsLabel} (${forexSettings.forexIntervalMinutes}m)`}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 tabular-nums ${
+                        forexUnreadCount > 0
+                          ? 'bg-emerald-500 text-white shadow-xs'
+                          : !forexSettings.forexMonitorEnabled
+                            ? 'bg-gray-200 dark:bg-[#2a3942] text-gray-500 dark:text-gray-400'
+                            : 'bg-emerald-500/15 text-emerald-700 dark:text-[#00FF88]'
+                      }`}
+                    >
+                      {forexUnreadCount > 0
+                        ? forexUnreadCount
+                        : !forexSettings.forexMonitorEnabled
+                          ? 'PAUSED'
+                          : forexCount > 0
+                            ? forexCount
+                            : 'LIVE'}
                     </span>
                   </button>
                 );
@@ -6918,9 +7907,9 @@ export default function App() {
                               key={s.id} 
                               className={`group relative flex items-center justify-between px-2.5 py-2 rounded-xl cursor-pointer transition-all duration-150 ${
                                 isActive 
-                                  ? 'bg-[#E1FFC7]/80 dark:bg-[#005c4b]/40 border border-[#25D366]/40 dark:border-[#00a884]/40 shadow-xs' 
+                                  ? 'izi-accent-active-row border shadow-xs' 
                                   : isPinned
-                                    ? 'bg-emerald-50/45 dark:bg-[#1e2a24]/60 hover:bg-emerald-100/60 dark:hover:bg-[#23332b] border border-[#075E54]/15 dark:border-[#00FF88]/15'
+                                    ? 'bg-gray-50/70 dark:bg-[#1f2428]/70 hover:bg-gray-100 dark:hover:bg-[#252a30] border border-gray-200/70 dark:border-white/10'
                                     : 'hover:bg-gray-100 dark:hover:bg-[#222222] border border-transparent'
                               }`} 
                               onClick={() => { 
@@ -6934,16 +7923,16 @@ export default function App() {
                                   size={15} 
                                   className={`shrink-0 ${
                                     isActive 
-                                      ? 'text-[#075E54] dark:text-[#00FF88]' 
+                                      ? 'izi-accent-text' 
                                       : isPinned
-                                        ? 'text-[#00a884]'
+                                        ? 'izi-accent-text opacity-80'
                                         : 'text-gray-400 dark:text-[#8696a0] group-hover:text-gray-600 dark:group-hover:text-gray-300'
                                   }`} 
                                 />
 
                                 <span className={`truncate text-xs ${
                                   isActive 
-                                    ? 'text-[#075E54] dark:text-[#e9edef] font-semibold' 
+                                    ? 'izi-accent-text font-semibold' 
                                     : isPinned
                                       ? 'text-gray-800 dark:text-gray-100 font-medium'
                                       : 'text-gray-700 dark:text-[#8696a0] group-hover:text-gray-900 dark:group-hover:text-gray-200'
@@ -7010,44 +7999,9 @@ export default function App() {
 
               {/* Bottom Quick Tools & Profile */}
               <div className="pt-3 mt-auto border-t border-gray-200 dark:border-[#282828] space-y-1.5">
-                <div 
-                  onClick={openChatTrashModal}
-                  className="flex items-center justify-between p-2 rounded-xl text-xs font-medium text-gray-700 dark:text-[#8696a0] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#222222] cursor-pointer transition-colors"
-                >
-                  <div className="flex items-center gap-2">
-                    <RotateCcw size={15} className="text-amber-500" />
-                    <span>Trash (15 days)</span>
-                  </div>
-                  <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${
-                    chatTrashItems.length > 0
-                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                      : 'text-gray-400 dark:text-gray-500'
-                  }`}>
-                    {chatTrashItems.length}
-                  </span>
-                </div>
 
-                <div 
-                  onClick={() => setShowClearConfirm(true)}
-                  className="flex items-center justify-between p-2 rounded-xl text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer transition-colors"
-                >
-                  <div className="flex items-center gap-2">
-                    <Trash2 size={15} />
-                    <span>Clear All Chats</span>
-                  </div>
-                  <span className="text-[10px] text-gray-400 dark:text-gray-500">{sessions.filter(s => !isNewsChannelSession(s)).length} chats</span>
-                </div>
 
-                <div 
-                  onClick={() => { setTempUserName(userName); navigateModalStep('drawer', 'settings'); }}
-                  className="flex items-center justify-between p-2 rounded-xl text-xs font-medium text-gray-700 dark:text-[#8696a0] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#222222] cursor-pointer transition-colors"
-                >
-                  <div className="flex items-center gap-2">
-                    <Settings size={15} className="text-[#00a884]" />
-                    <span>Settings</span>
-                  </div>
-                  <ChevronRight size={14} className="text-gray-400 dark:text-gray-500" />
-                </div>
+
 
                 <div 
                   onClick={() => navigateModalStep('drawer', 'about')}
@@ -7666,7 +8620,137 @@ export default function App() {
 
       {/* Chat Area */}
       <div className="relative flex-1 min-h-0 flex flex-col">
-      <main ref={chatContainerRef} className="flex-1 overflow-y-auto pt-14 px-4 pb-4 relative chat-scroll-area">
+      {currentSessionId === FOREX_CHANNEL_SESSION_ID && (
+        <div className="shrink-0 z-20 pt-12 sm:pt-14 px-3 sm:px-4 pb-2.5 bg-[#ECE5DD]/95 dark:bg-[#111b21]/95 backdrop-blur-md border-b border-black/10 dark:border-[#222e35] shadow-xs">
+          <div className="p-2.5 sm:p-3 rounded-2xl bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#2f3b43] space-y-2.5 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-[#00FF88] flex items-center justify-center shrink-0">
+                  <TrendingUp size={16} />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-gray-900 dark:text-white truncate flex items-center gap-1.5">
+                    <span className="truncate">
+                      {forexSettings.forexMonitorEnabled
+                        ? `Forex Monitor Active · Every ${forexSettings.forexIntervalMinutes}m`
+                        : 'Forex Monitor Paused'}
+                    </span>
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-[#00FF88] uppercase shrink-0">
+                      {forexSettings.forexLanguage}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-gray-500 dark:text-[#8696a0] truncate">
+                    Last checked: {formatForexKigaliClock(lastForexCheckedAtMs)} ·{' '}
+                    {forexSettings.forexWatchedPairs.includes('ALL')
+                      ? 'All Majors & Macro'
+                      : forexSettings.forexWatchedPairs.join(', ')}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={isCheckingForex}
+                  onClick={() => void runForexMonitorCycle(true)}
+                  title="Check approved Forex feeds now"
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-[#00FF88] text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50"
+                >
+                  <RefreshCw size={12} className={isCheckingForex ? 'animate-spin' : ''} />
+                  <span>{isCheckingForex ? 'Checking' : 'Check Now'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowForexControlsExpanded((prev) => !prev)}
+                  className="px-2.5 py-1.5 rounded-lg bg-gray-100 dark:bg-[#111b21] hover:bg-gray-200 dark:hover:bg-[#182229] text-gray-700 dark:text-gray-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                >
+                  <span>Filters</span>
+                  <ChevronDown size={12} className={showForexControlsExpanded ? 'rotate-180 transition-transform' : 'transition-transform'} />
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={forexSettings.forexMonitorEnabled}
+                  aria-label="Toggle Forex Monitoring"
+                  onClick={() =>
+                    updateForexMonitorSettings(
+                      { forexMonitorEnabled: !forexSettings.forexMonitorEnabled },
+                      !forexSettings.forexMonitorEnabled
+                        ? '💱 Forex monitoring resumed.'
+                        : '⏸️ Forex monitoring paused.'
+                    )
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                    forexSettings.forexMonitorEnabled ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#444]'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                      forexSettings.forexMonitorEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {showForexControlsExpanded && (
+              <div className="pt-2 border-t border-gray-200/80 dark:border-[#2f3b43] space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-gray-600 dark:text-[#8696a0]">
+                    Watched Pairs & Macro Filters
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label="Forex polling interval"
+                      value={forexSettings.forexIntervalMinutes}
+                      onChange={(e) => updateForexMonitorSettings({ forexIntervalMinutes: Number(e.target.value) })}
+                      className="text-[11px] font-semibold rounded-lg px-2 py-1 bg-gray-100 dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] text-gray-800 dark:text-gray-200"
+                    >
+                      {[5, 10, 15, 30, 60].map((m) => (
+                        <option key={m} value={m}>Every {m}m</option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Forex update language"
+                      value={forexSettings.forexLanguage}
+                      onChange={(e) => handleChangeAppLanguage(e.target.value)}
+                      className="text-[11px] font-semibold rounded-lg px-2 py-1 bg-gray-100 dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] text-gray-800 dark:text-gray-200"
+                    >
+                      {FOREX_LANGUAGE_OPTIONS.map((lang) => (
+                        <option key={lang.id} value={lang.id}>{lang.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {FOREX_PAIR_FILTER_OPTIONS.map((opt) => {
+                    const active = forexSettings.forexWatchedPairs.includes(opt.id);
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleToggleForexWatchedPair(opt.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-700 dark:text-[#00FF88]'
+                            : 'bg-gray-100 dark:bg-[#111b21] border-gray-200 dark:border-[#2f3b43] text-gray-600 dark:text-[#8696a0] hover:text-gray-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      <main
+        ref={chatContainerRef}
+        className={`flex-1 overflow-y-auto ${
+          currentSessionId === FOREX_CHANNEL_SESSION_ID ? 'pt-3' : 'pt-14'
+        } px-4 pb-4 relative chat-scroll-area`}
+      >
         {(messages.length === 0 || (messages.length === 1 && messages[0].sender === 'kevin' && messages[0].text.includes("Hello! I'm Izi AI"))) ? (
           currentSessionId === NEWS_CHANNEL_SESSION_ID ? (
             <div className="flex flex-col items-center justify-center min-h-[75%] text-center py-10 px-4">
@@ -7686,7 +8770,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => handleToggleNewsEnabled(true)}
-                    className="px-4 py-2 rounded-xl bg-[#00a884] hover:bg-[#075E54] text-white text-xs font-bold shadow-sm transition-colors cursor-pointer flex items-center gap-1.5"
+                    className="px-4 py-2 rounded-xl izi-accent-btn text-xs font-bold shadow-sm transition-colors cursor-pointer flex items-center gap-1.5"
                   >
                     <Newspaper size={14} />
                     <span>Enable News (Fungura Amakuru)</span>
@@ -7697,11 +8781,63 @@ export default function App() {
                   onClick={startNewChat}
                   className={`px-4 py-2 rounded-xl text-xs font-bold shadow-sm transition-colors cursor-pointer ${
                     newsEnabled
-                      ? 'bg-[#00a884] hover:bg-[#075E54] text-white'
+                      ? 'izi-accent-btn'
                       : 'bg-gray-200 dark:bg-[#2a3942] hover:bg-gray-300 dark:hover:bg-[#374248] text-gray-800 dark:text-white'
                   }`}
                 >
                   Subira mu biganiro (New Chat)
+                </button>
+              </div>
+            </div>
+          ) : currentSessionId === FOREX_CHANNEL_SESSION_ID ? (
+            <div className="flex flex-col items-center justify-center min-h-[75%] text-center py-8 px-4 max-w-xl mx-auto">
+              <div className="w-20 h-20 rounded-3xl bg-gradient-to-br from-emerald-600 to-teal-500 text-white flex items-center justify-center shadow-xl mb-5">
+                <TrendingUp size={36} />
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-black text-gray-900 dark:text-white mb-2">
+                💱 Forex Market Updates
+              </h2>
+              <p className="text-sm text-gray-600 dark:text-[#b1bcc2] max-w-md leading-relaxed">
+                {forexSettings.forexMonitorEnabled
+                  ? `Automatically monitoring FXStreet, ForexLive, DailyFX, Reuters, CNBC, and Bloomberg every ${forexSettings.forexIntervalMinutes} minutes in ${getForexLanguageLabel(forexSettings.forexLanguage)}. Verified market-moving releases post here without duplicating prior stories.`
+                  : 'Background Forex monitoring is currently paused. Use the pinned controls above or click Resume Monitoring below to receive live verified updates.'}
+              </p>
+
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateForexMonitorSettings(
+                      { forexMonitorEnabled: !forexSettings.forexMonitorEnabled },
+                      !forexSettings.forexMonitorEnabled
+                        ? '💱 Forex monitoring resumed.'
+                        : '⏸️ Forex monitoring paused.'
+                    )
+                  }
+                  className={`px-4 py-2 rounded-xl text-xs font-bold shadow-sm transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    forexSettings.forexMonitorEnabled
+                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 hover:bg-amber-500/25'
+                      : 'izi-accent-btn'
+                  }`}
+                >
+                  {forexSettings.forexMonitorEnabled ? <Pause size={14} /> : <Play size={14} />}
+                  <span>{forexSettings.forexMonitorEnabled ? 'Pause Monitoring' : 'Resume Monitoring'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isCheckingForex}
+                  onClick={() => void runForexMonitorCycle(true)}
+                  className="px-4 py-2 rounded-xl izi-accent-btn text-xs font-bold shadow-sm transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <RefreshCw size={14} className={isCheckingForex ? 'animate-spin' : ''} />
+                  <span>{isCheckingForex ? 'Checking feeds...' : 'Check Now'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={startNewChat}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-gray-200 dark:bg-[#2a3942] hover:bg-gray-300 dark:hover:bg-[#374248] text-gray-800 dark:text-white shadow-sm transition-colors cursor-pointer"
+                >
+                  Regular Chat
                 </button>
               </div>
             </div>
@@ -7828,8 +8964,8 @@ export default function App() {
                   <div
                     className={`relative max-w-[88%] sm:max-w-[82%] ${
                       message.sender === 'user'
-                        ? 'p-3.5 sm:p-4 rounded-2xl shadow-xs bg-[#DCF8C6] dark:bg-[#005c4b] rounded-tr-none text-gray-900 dark:text-[#e9edef]'
-                        : currentSessionId === NEWS_CHANNEL_SESSION_ID
+                        ? 'p-3.5 sm:p-4 rounded-2xl shadow-xs izi-user-bubble rounded-tr-none text-gray-900 dark:text-[#e9edef]'
+                        : (currentSessionId === NEWS_CHANNEL_SESSION_ID || currentSessionId === FOREX_CHANNEL_SESSION_ID)
                           ? 'p-3.5 sm:p-4 rounded-2xl shadow-xs bg-white dark:bg-[#202c33] border border-gray-200/80 dark:border-[#222e35] rounded-tl-none text-gray-900 dark:text-[#e9edef]'
                           : 'px-1 py-1 bg-transparent text-gray-900 dark:text-[#e9edef]'
                     }`}
@@ -7938,22 +9074,6 @@ export default function App() {
                           <p className="text-sm font-bold text-gray-800 dark:text-[#e9edef] truncate">{message.document.name}</p>
                           <p className="text-xs text-gray-500 dark:text-[#8696a0] uppercase">{message.document.type} • {message.document.size}</p>
                         </div>
-                        <button 
-                          onClick={async (e) => {
-                            e.stopPropagation();
-                            const doc = message.document!;
-                            const res = await downloadDocumentFile(doc.url || '', doc.name, doc.content, doc.title, doc.format);
-                            if (res.success) {
-                              showToastMessage(`✨ Inyandiko "${doc.name}" yabitswe muri Downloads!`);
-                            } else {
-                              showToastMessage(`⚠️ Byanze kubika inyandiko.`);
-                            }
-                          }}
-                          className="w-9 h-9 rounded-full bg-[#075E54] hover:bg-[#128C7E] dark:bg-[#00a884] dark:hover:bg-[#008f6f] text-white flex items-center justify-center shadow-sm cursor-pointer shrink-0"
-                          title="Download Document"
-                        >
-                          <Download size={16} />
-                        </button>
                       </div>
                     )}
                     {message.audioUrl && (
@@ -8327,117 +9447,192 @@ export default function App() {
                         )}
                       </div>
                     )}
-                    <MarkdownRenderer content={message.text} sources={message.sources} />
-                    {((message.sources && message.sources.length > 0) || (message.searchQueries && message.searchQueries.length > 0)) && (
-                      <SearchSourcesBadge sources={message.sources || []} searchQueries={message.searchQueries} />
-                    )}
-                    <div className="text-xs text-gray-500 dark:text-[#a6b4bc] flex items-center justify-end gap-2.5 mt-1.5 font-medium">
-                      <CopyButton text={message.text} />
-                      {message.sender === 'kevin' && (
+                    {(() => {
+                      const activeTranslation = message.sender === 'kevin' ? translatedMessages[message.id] : undefined;
+                      const isTranslatingThis = message.sender === 'kevin' && Boolean(translatingMessageIds[message.id]);
+                      const displayedMessageText = activeTranslation?.text || message.text;
+                      return (
                         <>
-                          <div className="inline-flex items-center">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (ttsState.messageId === message.id && ttsState.status !== 'idle') {
-                                  stopReplySpeech();
-                                  setTtsState({ messageId: null, status: 'idle', voiceType: null });
-                                  return;
-                                }
-                                handleSpeakMessage(message.id, message.text, preferredTtsVoice);
-                              }}
-                              title={
-                                ttsState.messageId === message.id && ttsState.status !== 'idle'
-                                  ? 'Hagarika gusoma'
-                                  : 'Soma ubu butumwa mu ijwi ako kanya'
-                              }
-                              className={`cursor-pointer p-0.5 rounded transition-colors flex items-center gap-1 ${
-                                ttsState.messageId === message.id && ttsState.status !== 'idle'
-                                  ? 'text-[#075E54] dark:text-[#00FF88]'
-                                  : 'hover:text-gray-800 dark:hover:text-gray-200'
-                              }`}
-                            >
-                              {ttsState.messageId === message.id && ttsState.status === 'loading' ? (
-                                <Loader2 size={13} className="animate-spin" />
-                              ) : ttsState.messageId === message.id && ttsState.status === 'playing' ? (
-                                <Square size={11} className="fill-current" />
-                              ) : (
-                                <Volume2 size={13} />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setVoiceMenuMsgId((prev) => (prev === message.id ? null : message.id));
-                              }}
-                              title="Hitamo ijwi (Umugore, Umugabo, Umwana)"
-                              className="cursor-pointer p-0.5 rounded text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 transition-colors flex items-center"
-                            >
-                              <ChevronDown size={11} />
-                            </button>
-                          </div>
-
-                          {currentSessionId !== NEWS_CHANNEL_SESSION_ID && (
-                            <button
-                              type="button"
-                              disabled={isGenerating}
-                              onClick={() => void handleRetryMessage(message.id)}
-                              title="Ongera usubize (Retry)"
-                              className={`cursor-pointer p-0.5 rounded transition-colors flex items-center ${
-                                isGenerating
-                                  ? 'opacity-40 cursor-not-allowed'
-                                  : 'hover:text-gray-800 dark:hover:text-gray-200'
-                              }`}
-                            >
-                              <RotateCcw size={12} />
-                            </button>
+                          <MarkdownRenderer content={displayedMessageText} sources={message.sources} />
+                          {((message.sources && message.sources.length > 0) || (message.searchQueries && message.searchQueries.length > 0)) && (
+                            <SearchSourcesBadge sources={message.sources || []} searchQueries={message.searchQueries} />
                           )}
-                        </>
-                      )}
-                      <span>{message.timestamp}</span>
-                      {message.sender === 'user' && (
-                        <span className={message.status === 'read' ? 'text-[#53bdeb] text-[15px] font-bold leading-none' : 'text-gray-400 dark:text-[#8696a0] text-[15px] leading-none'}>
-                          ✓✓
-                        </span>
-                      )}
-                    </div>
+                          <div className="text-xs text-gray-500 dark:text-[#a6b4bc] flex items-center justify-between gap-2 mt-1.5 font-medium">
+                            <div className="min-w-0 flex items-center gap-1.5">
+                              {isTranslatingThis ? (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-[#075E54] dark:text-[#00FF88]">
+                                  <Loader2 size={10} className="animate-spin" />
+                                  <span>Translating...</span>
+                                </span>
+                              ) : activeTranslation ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleClearMessageTranslation(message.id)}
+                                  title="Reba ubutumwa bw'umwimerere (Show original)"
+                                  className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-[#075E54] dark:text-[#00FF88] hover:bg-emerald-500/20 transition-colors cursor-pointer truncate"
+                                >
+                                  <span>{getForexLanguageLabel(activeTranslation.lang)}</span>
+                                  <span className="opacity-70">· Original</span>
+                                </button>
+                              ) : null}
+                            </div>
+                            <div className="flex items-center justify-end gap-2.5 shrink-0">
+                              <CopyButton text={displayedMessageText} />
+                              {message.sender === 'kevin' && (
+                                <>
+                                  <div className="inline-flex items-center">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (ttsState.messageId === message.id && ttsState.status !== 'idle') {
+                                          stopReplySpeech();
+                                          setTtsState({ messageId: null, status: 'idle', voiceType: null });
+                                          return;
+                                        }
+                                        handleSpeakMessage(message.id, displayedMessageText, preferredTtsVoice);
+                                      }}
+                                      title={
+                                        ttsState.messageId === message.id && ttsState.status !== 'idle'
+                                          ? 'Hagarika gusoma'
+                                          : 'Soma ubu butumwa mu ijwi ako kanya'
+                                      }
+                                      className={`cursor-pointer p-0.5 rounded transition-colors flex items-center gap-1 ${
+                                        ttsState.messageId === message.id && ttsState.status !== 'idle'
+                                          ? 'text-[#075E54] dark:text-[#00FF88]'
+                                          : 'hover:text-gray-800 dark:hover:text-gray-200'
+                                      }`}
+                                    >
+                                      {ttsState.messageId === message.id && ttsState.status === 'loading' ? (
+                                        <Loader2 size={13} className="animate-spin" />
+                                      ) : ttsState.messageId === message.id && ttsState.status === 'playing' ? (
+                                        <Square size={11} className="fill-current" />
+                                      ) : (
+                                        <Volume2 size={13} />
+                                      )}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setTranslateMenuState(null);
+                                        setVoiceMenuMsgId((prev) => (prev === message.id ? null : message.id));
+                                      }}
+                                      title="Hitamo ijwi (Umugore, Umugabo, Umwana)"
+                                      className="cursor-pointer p-0.5 rounded text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 transition-colors flex items-center"
+                                    >
+                                      <ChevronDown size={11} />
+                                    </button>
+                                  </div>
 
-                    <AnimatePresence>
-                      {message.sender === 'kevin' && voiceMenuMsgId === message.id && (
-                        <motion.div
-                          initial={{ opacity: 0, y: 6, scale: 0.95 }}
-                          animate={{ opacity: 1, y: 0, scale: 1 }}
-                          exit={{ opacity: 0, y: 6, scale: 0.95 }}
-                          transition={{ duration: 0.14 }}
-                          onClick={(e) => e.stopPropagation()}
-                          className="absolute bottom-9 left-2 z-40 w-56 rounded-2xl bg-white dark:bg-[#233138] border border-gray-200 dark:border-[#374248] shadow-xl p-1.5 text-left"
-                        >
-                          <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-gray-400 dark:text-[#8696a0]">
-                            Hitamo ijwi rigusomera
+                                  <button
+                                    type="button"
+                                    data-translate-trigger="true"
+                                    disabled={isTranslatingThis}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setVoiceMenuMsgId(null);
+                                      if (translateMenuState?.messageId === message.id) {
+                                        setTranslateMenuState(null);
+                                        return;
+                                      }
+                                      const rect = e.currentTarget.getBoundingClientRect();
+                                      const menuWidth = 196;
+                                      const menuHeight = activeTranslation ? 215 : 178;
+                                      const left = Math.min(
+                                        Math.max(12, rect.right - menuWidth),
+                                        Math.max(12, window.innerWidth - menuWidth - 12)
+                                      );
+                                      const openAbove =
+                                        rect.bottom + menuHeight > window.innerHeight - 16 &&
+                                        rect.top > menuHeight + 16;
+                                      setTranslateMenuState({
+                                        messageId: message.id,
+                                        originalText: message.text,
+                                        left,
+                                        ...(openAbove
+                                          ? { bottom: Math.max(12, window.innerHeight - rect.top + 8) }
+                                          : { top: Math.min(window.innerHeight - menuHeight - 12, rect.bottom + 8) }),
+                                      });
+                                    }}
+                                    title="Semura ubu butumwa (Translate)"
+                                    aria-label="Translate message"
+                                    className={`cursor-pointer p-0.5 rounded transition-colors flex items-center gap-1 ${
+                                      activeTranslation || translateMenuState?.messageId === message.id
+                                        ? 'text-[#075E54] dark:text-[#00FF88]'
+                                        : 'hover:text-gray-800 dark:hover:text-gray-200'
+                                    } disabled:opacity-60`}
+                                  >
+                                    {isTranslatingThis ? (
+                                      <Loader2 size={13} className="animate-spin" />
+                                    ) : (
+                                      <Languages size={13} />
+                                    )}
+                                  </button>
+
+                                  {currentSessionId !== NEWS_CHANNEL_SESSION_ID && currentSessionId !== FOREX_CHANNEL_SESSION_ID && (
+                                    <button
+                                      type="button"
+                                      disabled={isGenerating}
+                                      onClick={() => void handleRetryMessage(message.id)}
+                                      title="Ongera usubize (Retry)"
+                                      className={`cursor-pointer p-0.5 rounded transition-colors flex items-center ${
+                                        isGenerating
+                                          ? 'opacity-40 cursor-not-allowed'
+                                          : 'hover:text-gray-800 dark:hover:text-gray-200'
+                                      }`}
+                                    >
+                                      <RotateCcw size={12} />
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                              <span>{message.timestamp}</span>
+                              {message.sender === 'user' && (
+                                <span className={message.status === 'read' ? 'text-[#53bdeb] text-[15px] font-bold leading-none' : 'text-gray-400 dark:text-[#8696a0] text-[15px] leading-none'}>
+                                  ✓✓
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          {KEVIN_TTS_VOICE_OPTIONS.map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => handleSpeakMessage(message.id, message.text, opt.id)}
-                              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-gray-100 dark:hover:bg-[#182229] transition-colors cursor-pointer text-left"
-                            >
-                              <span className="text-base leading-none shrink-0">{opt.emoji}</span>
-                              <div className="min-w-0 flex-1">
-                                <p className="text-xs font-semibold text-gray-800 dark:text-[#e9edef] leading-tight">
-                                  {opt.label}
-                                </p>
-                                <p className="text-[10px] text-gray-500 dark:text-[#8696a0] truncate">
-                                  {opt.subtitle}
-                                </p>
-                              </div>
-                            </button>
-                          ))}
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
+
+                          <AnimatePresence>
+                            {message.sender === 'kevin' && voiceMenuMsgId === message.id && (
+                              <motion.div
+                                initial={{ opacity: 0, y: 6, scale: 0.95 }}
+                                animate={{ opacity: 1, y: 0, scale: 1 }}
+                                exit={{ opacity: 0, y: 6, scale: 0.95 }}
+                                transition={{ duration: 0.14 }}
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute bottom-9 left-2 z-40 w-56 rounded-2xl bg-white dark:bg-[#233138] border border-gray-200 dark:border-[#374248] shadow-xl p-1.5 text-left"
+                              >
+                                <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-gray-400 dark:text-[#8696a0]">
+                                  Hitamo ijwi rigusomera
+                                </div>
+                                {KEVIN_TTS_VOICE_OPTIONS.map((opt) => (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => handleSpeakMessage(message.id, displayedMessageText, opt.id)}
+                                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-gray-100 dark:hover:bg-[#182229] transition-colors cursor-pointer text-left"
+                                  >
+                                    <span className="text-base leading-none shrink-0">{opt.emoji}</span>
+                                    <div className="min-w-0 flex-1">
+                                      <p className="text-xs font-semibold text-gray-800 dark:text-[#e9edef] leading-tight">
+                                        {opt.label}
+                                      </p>
+                                      <p className="text-[10px] text-gray-500 dark:text-[#8696a0] truncate">
+                                        {opt.subtitle}
+                                      </p>
+                                    </div>
+                                  </button>
+                                ))}
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                        </>
+                      );
+                    })()}
                   </div>
                 </motion.div>
               ))}
@@ -8539,28 +9734,86 @@ export default function App() {
           onChange={handleGalleryFilesSelected}
         />
         <AnimatePresence>
+          {translateMenuState && (
+            <motion.div
+              data-translate-popover="true"
+              initial={{ opacity: 0, y: 4, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 4, scale: 0.96 }}
+              transition={{ duration: 0.14 }}
+              style={{
+                left: translateMenuState.left,
+                ...(translateMenuState.top !== undefined ? { top: translateMenuState.top } : {}),
+                ...(translateMenuState.bottom !== undefined ? { bottom: translateMenuState.bottom } : {}),
+              }}
+              onClick={(e) => e.stopPropagation()}
+              className="fixed z-[110] w-48 rounded-2xl bg-white dark:bg-[#233138] border border-gray-200 dark:border-[#374248] shadow-2xl p-1.5 text-left"
+            >
+              <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-gray-400 dark:text-[#8696a0]">
+                Translate to
+              </div>
+              {FOREX_LANGUAGE_OPTIONS.map((opt) => {
+                const isSelected = translatedMessages[translateMenuState.messageId]?.lang === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      void handleTranslateMessage(
+                        translateMenuState.messageId,
+                        translateMenuState.originalText,
+                        opt.id
+                      )
+                    }
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl transition-colors cursor-pointer text-left text-xs font-semibold ${
+                      isSelected
+                        ? 'bg-emerald-500/15 text-[#075E54] dark:text-[#00FF88]'
+                        : 'text-gray-800 dark:text-[#e9edef] hover:bg-gray-100 dark:hover:bg-[#182229]'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    {isSelected && <Check size={12} />}
+                  </button>
+                );
+              })}
+              {translatedMessages[translateMenuState.messageId] && (
+                <button
+                  type="button"
+                  onClick={() => handleClearMessageTranslation(translateMenuState.messageId)}
+                  className="w-full mt-1 pt-1.5 border-t border-gray-200/80 dark:border-[#374248] flex items-center justify-between px-2.5 py-1.5 rounded-xl text-xs font-semibold text-gray-600 dark:text-[#aebac1] hover:bg-gray-100 dark:hover:bg-[#182229] transition-colors cursor-pointer text-left"
+                >
+                  <span>Show Original</span>
+                  <RotateCcw size={11} />
+                </button>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <AnimatePresence>
           {toastMsg && (
             <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="fixed bottom-24 left-1/2 -translate-x-1/2 max-w-[92vw] text-center bg-gray-800 dark:bg-[#111b21] dark:border dark:border-[#222e35] text-white text-sm py-2 px-4 rounded-full shadow-lg z-[120]">
               {toastMsg}
             </motion.div>
           )}
         </AnimatePresence>
-        {currentSessionId === NEWS_CHANNEL_SESSION_ID ? (
+        {(currentSessionId === NEWS_CHANNEL_SESSION_ID || currentSessionId === FOREX_CHANNEL_SESSION_ID) ? (
           <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl bg-white/95 dark:bg-[#111b21]/95 border border-gray-200 dark:border-[#2f3b43] shadow-xs">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-7 h-7 rounded-lg bg-gray-100 dark:bg-[#202c33] text-gray-600 dark:text-[#8696a0] flex items-center justify-center shrink-0">
                 <Lock size={14} />
               </div>
               <p className="text-xs font-semibold text-gray-600 dark:text-[#8696a0] truncate">
-                Read-only news updates
+                {currentSessionId === FOREX_CHANNEL_SESSION_ID
+                  ? 'Automated verified Forex updates • No raw buy/sell signals'
+                  : 'Read-only news updates'}
               </p>
             </div>
             <button
               type="button"
               onClick={startNewChat}
-              className="shrink-0 px-3 py-1.5 rounded-xl bg-[#00a884] hover:bg-[#075E54] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+              className="shrink-0 px-3 py-1.5 rounded-xl izi-accent-btn text-xs font-bold shadow-xs transition-colors cursor-pointer"
             >
-              Baza Izi AI
+              {currentSessionId === FOREX_CHANNEL_SESSION_ID ? 'Ask Izi AI' : 'Baza Izi AI'}
             </button>
           </div>
         ) : (
@@ -10083,6 +11336,43 @@ export default function App() {
                   </div>
                 </div>
 
+                {/* Clickable Appearance Settings Entry */}
+                <div
+                  onClick={() => navigateModalStep('settings', 'appearance')}
+                  className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#111b21] cursor-pointer transition-colors"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Palette size={16} className="text-sky-500" />
+                    <span>Appearance</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-gray-400 dark:text-gray-500 tabular-nums">
+                      {appearanceSettings.uiFontSize}px · {appearanceSettings.codeFontSize}px
+                    </span>
+                    <ChevronRight size={15} className="text-gray-400" />
+                  </div>
+                </div>
+
+                {/* App & Forex Language Selector */}
+                <div className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] bg-gray-50/70 dark:bg-[#111b21]/60 border border-gray-200/70 dark:border-[#2f3b43]/70">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Globe size={16} className="text-emerald-500 shrink-0" />
+                    <span className="truncate">Ururimi (App & Forex)</span>
+                  </div>
+                  <select
+                    aria-label="App & Forex Language"
+                    value={forexSettings.forexLanguage}
+                    onChange={(e) => handleChangeAppLanguage(e.target.value)}
+                    className="text-[11px] font-semibold rounded-lg px-2 py-1 bg-white dark:bg-[#202c33] border border-gray-300 dark:border-[#3a4750] text-gray-800 dark:text-gray-200 cursor-pointer focus:outline-none focus:border-[#00a884]"
+                  >
+                    {FOREX_LANGUAGE_OPTIONS.map((lang) => (
+                      <option key={lang.id} value={lang.id}>
+                        {lang.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 <div
                   onClick={() => openApiKeyModal('settings')}
                   className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#111b21] cursor-pointer transition-colors"
@@ -10303,12 +11593,12 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* 4. ChatGPT Voice / Audio Output */}
+                {/* 4. Izi AI Voice / Audio Output */}
                 <div className="flex items-center justify-between gap-3 py-1">
                   <div className="flex items-start gap-2.5 min-w-0">
                     <Volume2 size={16} className="text-emerald-500 shrink-0 mt-0.5" />
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">ChatGPT Voice / Audio Output</div>
+                      <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">Izi AI Voice / Audio Output</div>
                       <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
                         Kuvugana na AI mu ijwi cyangwa kumva ibisubizo mu ijwi.
                       </div>
@@ -10318,7 +11608,7 @@ export default function App() {
                     type="button"
                     role="switch"
                     aria-checked={advancedAiSettings.voiceAudioOutput}
-                    aria-label="ChatGPT Voice / Audio Output"
+                    aria-label="Izi AI Voice / Audio Output"
                     onClick={() => handleToggleAdvancedAiSetting('voiceAudioOutput')}
                     className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
                       advancedAiSettings.voiceAudioOutput ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
@@ -10359,6 +11649,550 @@ export default function App() {
                       }`}
                     />
                   </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Appearance Settings Sub-Modal */}
+      <AnimatePresence>
+        {showAppearanceModal && (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => closeModalStep('appearance')}>
+            <motion.div
+              initial={{ scale: 0.94, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.94, opacity: 0 }}
+              className="bg-white dark:bg-[#14171a] border border-gray-200 dark:border-[#2a2f35] shadow-2xl rounded-2xl p-5 sm:p-6 w-full max-w-lg max-h-[88vh] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Top Header */}
+              <div className="flex items-center justify-between pb-3.5 border-b border-gray-200 dark:border-[#262b31] shrink-0">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => closeModalStep('appearance')}
+                    aria-label="Back to Settings"
+                    className="p-1.5 text-gray-500 hover:text-gray-900 dark:text-[#9aa0a6] dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-white/5 transition-colors cursor-pointer"
+                  >
+                    <ChevronRight size={17} className="rotate-180" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => closeModalStep('appearance')}
+                    className="flex items-center gap-1.5 text-[15px] font-semibold text-gray-900 dark:text-[#e9edef] cursor-pointer"
+                  >
+                    <span>Appearance</span>
+                    <ChevronDown size={15} className="text-gray-400 dark:text-[#8696a0]" />
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleResetAppearanceSettings}
+                    className="px-2.5 py-1 rounded-lg text-xs font-medium text-gray-600 hover:text-gray-900 dark:text-[#aeb5bc] dark:hover:text-white hover:bg-gray-100 dark:hover:bg-white/5 transition-colors cursor-pointer"
+                  >
+                    Reset to default
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => closeModalStep('appearance')}
+                    aria-label="Close Appearance"
+                    className="p-1.5 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-white/5 transition-colors cursor-pointer"
+                  >
+                    <X size={17} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Appearance Controls */}
+              <div className="divide-y divide-gray-200 dark:divide-[#262b31] overflow-y-auto flex-1 pr-0.5">
+                {/* 1. Accent Color Selector */}
+                {(() => {
+                  const activeAccent: AppearanceAccentColor = appearanceSettings.separateLightDarkModes
+                    ? (theme === 'dark' ? appearanceSettings.darkAccentColor : appearanceSettings.lightAccentColor)
+                    : appearanceSettings.accentColor;
+                  const activeCustomHex = appearanceSettings.separateLightDarkModes
+                    ? (theme === 'dark' ? appearanceSettings.darkCustomAccentHex : appearanceSettings.lightCustomAccentHex)
+                    : appearanceSettings.customAccentHex;
+                  const activeLabel = APPEARANCE_ACCENT_META[activeAccent]?.label || 'Default';
+                  const activeDotHex =
+                    activeAccent === 'custom'
+                      ? activeCustomHex
+                      : APPEARANCE_ACCENT_META[activeAccent]?.hex || '#00a884';
+
+                  const handleSelectPrimaryAccent = (nextAccent: AppearanceAccentColor) => {
+                    if (appearanceSettings.separateLightDarkModes) {
+                      if (theme === 'dark') {
+                        handleUpdateAppearanceSettings({
+                          darkAccentColor: nextAccent,
+                          accentColor: nextAccent,
+                        });
+                      } else {
+                        handleUpdateAppearanceSettings({
+                          lightAccentColor: nextAccent,
+                          accentColor: nextAccent,
+                        });
+                      }
+                    } else {
+                      handleUpdateAppearanceSettings({ accentColor: nextAccent });
+                    }
+                    setShowAccentDropdown(false);
+                  };
+
+                  const handleUpdatePrimaryCustomHex = (rawHex: string) => {
+                    const cleanHex = sanitizeHexColor(rawHex, activeCustomHex);
+                    setCustomHexDraft(cleanHex);
+                    if (appearanceSettings.separateLightDarkModes) {
+                      if (theme === 'dark') {
+                        handleUpdateAppearanceSettings({
+                          darkAccentColor: 'custom',
+                          accentColor: 'custom',
+                          darkCustomAccentHex: cleanHex,
+                          customAccentHex: cleanHex,
+                        });
+                      } else {
+                        handleUpdateAppearanceSettings({
+                          lightAccentColor: 'custom',
+                          accentColor: 'custom',
+                          lightCustomAccentHex: cleanHex,
+                          customAccentHex: cleanHex,
+                        });
+                      }
+                    } else {
+                      handleUpdateAppearanceSettings({
+                        accentColor: 'custom',
+                        customAccentHex: cleanHex,
+                      });
+                    }
+                  };
+
+                  return (
+                    <div className="py-4 space-y-3">
+                      <div className="flex items-center justify-between gap-4">
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-semibold text-gray-900 dark:text-[#e9edef]">
+                            Accent
+                          </div>
+                          <p className="text-xs text-gray-500 dark:text-[#8696a0] mt-0.5">
+                            Set the color for highlights and selected controls
+                          </p>
+                        </div>
+
+                        <div className="relative shrink-0" ref={accentDropdownRef}>
+                          <button
+                            type="button"
+                            aria-haspopup="listbox"
+                            aria-expanded={showAccentDropdown}
+                            onClick={() => setShowAccentDropdown((prev) => !prev)}
+                            className="inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 bg-gray-100 dark:bg-[#1b1f24] border border-gray-300 dark:border-[#343a42] hover:bg-gray-200/80 dark:hover:bg-[#242a31] text-xs font-medium text-gray-900 dark:text-[#e9edef] transition-colors cursor-pointer"
+                          >
+                            <span
+                              className="w-3 h-3 rounded-full shrink-0 ring-1 ring-black/15 dark:ring-white/25"
+                              style={{ backgroundColor: activeDotHex }}
+                            />
+                            <span>{activeLabel}</span>
+                            <ChevronDown
+                              size={14}
+                              className={`text-gray-500 dark:text-[#9aa0a6] transition-transform duration-150 ${
+                                showAccentDropdown ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+
+                          {showAccentDropdown && (
+                            <div
+                              role="listbox"
+                              aria-label="Accent color options"
+                              className="absolute right-0 mt-1.5 w-44 rounded-xl bg-white dark:bg-[#1d2227] border border-gray-200 dark:border-[#343a42] shadow-2xl py-1 z-[80]"
+                            >
+                              {APPEARANCE_ACCENT_ORDER.map((colorKey) => {
+                                const meta = APPEARANCE_ACCENT_META[colorKey];
+                                const isSelected = activeAccent === colorKey;
+                                return (
+                                  <button
+                                    key={colorKey}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={isSelected}
+                                    onClick={() => handleSelectPrimaryAccent(colorKey)}
+                                    className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                                      isSelected
+                                        ? 'bg-gray-100 dark:bg-[#2a3139] text-gray-900 dark:text-white font-semibold'
+                                        : 'text-gray-700 dark:text-[#d1d7db] hover:bg-gray-50 dark:hover:bg-[#252b32]'
+                                    }`}
+                                  >
+                                    <span className="flex items-center gap-2.5 min-w-0">
+                                      {colorKey === 'custom' ? (
+                                        <span
+                                          className="w-3 h-3 rounded-full shrink-0 ring-1 ring-black/15 dark:ring-white/25"
+                                          style={{
+                                            background:
+                                              'conic-gradient(#ef4444, #f59e0b, #22c55e, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
+                                          }}
+                                        />
+                                      ) : (
+                                        <span
+                                          className="w-3 h-3 rounded-full shrink-0 ring-1 ring-black/15 dark:ring-white/25"
+                                          style={{ backgroundColor: meta.hex }}
+                                        />
+                                      )}
+                                      <span className="truncate">{meta.label}</span>
+                                    </span>
+                                    {isSelected && <Check size={13} className="izi-accent-text shrink-0" />}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {activeAccent === 'custom' && (
+                        <div className="flex items-center justify-between gap-3 rounded-xl bg-gray-50 dark:bg-[#1b1f24] border border-gray-200 dark:border-[#2c333c] px-3 py-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Palette size={14} className="text-gray-500 dark:text-[#9aa0a6] shrink-0" />
+                            <span className="text-xs font-medium text-gray-700 dark:text-[#d1d7db] truncate">
+                              Custom color
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <input
+                              type="color"
+                              aria-label="Pick custom accent color"
+                              value={activeCustomHex}
+                              onChange={(e) => handleUpdatePrimaryCustomHex(e.target.value)}
+                              className="w-7 h-7 rounded-md border border-gray-300 dark:border-[#383e47] bg-transparent cursor-pointer p-0.5"
+                            />
+                            <input
+                              type="text"
+                              aria-label="Custom accent hex code"
+                              value={customHexDraft}
+                              maxLength={7}
+                              placeholder="#3b82f6"
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setCustomHexDraft(val);
+                                if (/^#[0-9a-fA-F]{6}$/.test(val.trim())) {
+                                  handleUpdatePrimaryCustomHex(val.trim());
+                                }
+                              }}
+                              onBlur={() => setCustomHexDraft(activeCustomHex)}
+                              className="w-20 px-2 py-1 rounded-lg bg-white dark:bg-[#23272d] border border-gray-300 dark:border-[#383e47] text-xs font-mono text-gray-900 dark:text-white focus:outline-none focus:border-[#3b82f6]"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* 2. UI font size */}
+                <div className="flex items-center justify-between gap-4 py-4">
+                  <div className="min-w-0">
+                    <label htmlFor="izi-ui-font-size-input" className="block text-[13px] font-semibold text-gray-900 dark:text-[#e9edef]">
+                      UI font size
+                    </label>
+                    <p className="text-xs text-gray-500 dark:text-[#8696a0] mt-0.5">
+                      Adjust the base size used for Izi AI
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      id="izi-ui-font-size-input"
+                      type="number"
+                      min={11}
+                      max={20}
+                      step={1}
+                      value={uiFontDraft}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setUiFontDraft(raw);
+                        if (raw.trim() !== '') {
+                          const parsed = Number(raw);
+                          if (Number.isFinite(parsed) && parsed >= 11 && parsed <= 20) {
+                            handleUpdateAppearanceSettings({ uiFontSize: Math.round(parsed) });
+                          }
+                        }
+                      }}
+                      onBlur={() => {
+                        const parsed = Number(uiFontDraft);
+                        const next = Number.isFinite(parsed)
+                          ? Math.min(20, Math.max(11, Math.round(parsed)))
+                          : appearanceSettings.uiFontSize;
+                        setUiFontDraft(String(next));
+                        if (next !== appearanceSettings.uiFontSize) {
+                          handleUpdateAppearanceSettings({ uiFontSize: next });
+                        }
+                      }}
+                      className="w-16 px-2.5 py-1.5 rounded-lg bg-gray-100 dark:bg-[#23272d] text-gray-900 dark:text-white border border-gray-300 dark:border-[#383e47] focus:border-[#3b82f6] focus:ring-1 focus:ring-[#3b82f6] focus:outline-none text-xs font-medium tabular-nums text-left transition-colors"
+                    />
+                    <span className="text-xs text-gray-500 dark:text-[#9aa0a6]">px</span>
+                  </div>
+                </div>
+
+                {/* 2. Code font size */}
+                <div className="flex items-center justify-between gap-4 py-4">
+                  <div className="min-w-0">
+                    <label htmlFor="izi-code-font-size-input" className="block text-[13px] font-semibold text-gray-900 dark:text-[#e9edef]">
+                      Code font size
+                    </label>
+                    <p className="text-xs text-gray-500 dark:text-[#8696a0] mt-0.5">
+                      Adjust the base size used for code across chats and diffs
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      id="izi-code-font-size-input"
+                      type="number"
+                      min={10}
+                      max={20}
+                      step={1}
+                      value={codeFontDraft}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setCodeFontDraft(raw);
+                        if (raw.trim() !== '') {
+                          const parsed = Number(raw);
+                          if (Number.isFinite(parsed) && parsed >= 10 && parsed <= 20) {
+                            handleUpdateAppearanceSettings({ codeFontSize: Math.round(parsed) });
+                          }
+                        }
+                      }}
+                      onBlur={() => {
+                        const parsed = Number(codeFontDraft);
+                        const next = Number.isFinite(parsed)
+                          ? Math.min(20, Math.max(10, Math.round(parsed)))
+                          : appearanceSettings.codeFontSize;
+                        setCodeFontDraft(String(next));
+                        if (next !== appearanceSettings.codeFontSize) {
+                          handleUpdateAppearanceSettings({ codeFontSize: next });
+                        }
+                      }}
+                      className="w-16 px-2.5 py-1.5 rounded-lg bg-gray-100 dark:bg-[#23272d] text-gray-900 dark:text-white border border-gray-300 dark:border-[#383e47] focus:border-[#3b82f6] focus:ring-1 focus:ring-[#3b82f6] focus:outline-none text-xs font-medium tabular-nums text-left transition-colors"
+                    />
+                    <span className="text-xs text-gray-500 dark:text-[#9aa0a6]">px</span>
+                  </div>
+                </div>
+
+                {/* 3. Separate light and dark modes */}
+                <div className="py-4 space-y-3.5">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-semibold text-gray-900 dark:text-[#e9edef]">
+                        Separate light and dark modes
+                      </div>
+                      <p className="text-xs text-gray-500 dark:text-[#8696a0] mt-0.5">
+                        Choose a theme, colors, and font styles separately
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={appearanceSettings.separateLightDarkModes}
+                      aria-label="Separate light and dark modes"
+                      onClick={() =>
+                        handleUpdateAppearanceSettings({
+                          separateLightDarkModes: !appearanceSettings.separateLightDarkModes,
+                        })
+                      }
+                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                        appearanceSettings.separateLightDarkModes
+                          ? 'izi-accent-switch-on'
+                          : 'bg-gray-300 dark:bg-[#383e47]'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                          appearanceSettings.separateLightDarkModes ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {appearanceSettings.separateLightDarkModes && (
+                    <div className="pt-2 space-y-3 border-t border-gray-100 dark:border-[#23282e]">
+                      {/* Active Theme Mode Switch */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <span className="block text-xs font-medium text-gray-700 dark:text-[#e9edef]">Active theme</span>
+                          <span className="block text-[11px] text-gray-500 dark:text-[#8696a0]">Switch Light or Dark to preview &amp; apply its style</span>
+                        </div>
+                        <div className="inline-flex rounded-lg bg-gray-100 dark:bg-[#23272d] p-0.5 border border-gray-200 dark:border-[#323841] shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setAppTheme('light')}
+                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                              theme === 'light'
+                                ? 'bg-white text-gray-900 shadow-2xs'
+                                : 'text-gray-500 dark:text-[#9aa0a6] hover:text-gray-800 dark:hover:text-white'
+                            }`}
+                          >
+                            <Sun size={12} />
+                            <span>Light</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAppTheme('dark')}
+                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                              theme === 'dark'
+                                ? 'bg-[#323841] text-white shadow-2xs'
+                                : 'text-gray-500 dark:text-[#9aa0a6] hover:text-gray-800 dark:hover:text-white'
+                            }`}
+                          >
+                            <Moon size={12} />
+                            <span>Dark</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Light & Dark Independent Accent + Font Controls */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {(['light', 'dark'] as const).map((modeKey) => {
+                          const accentField = modeKey === 'light' ? 'lightAccentColor' : 'darkAccentColor';
+                          const customHexField = modeKey === 'light' ? 'lightCustomAccentHex' : 'darkCustomAccentHex';
+                          const fontField = modeKey === 'light' ? 'lightFontStyle' : 'darkFontStyle';
+                          const selectedAccent = appearanceSettings[accentField];
+                          const selectedCustomHex = appearanceSettings[customHexField];
+                          const selectedFont = appearanceSettings[fontField];
+                          const isModeActive = theme === modeKey;
+                          return (
+                            <div
+                              key={modeKey}
+                              className={`p-2.5 rounded-xl border space-y-2.5 transition-colors ${
+                                isModeActive
+                                  ? 'izi-accent-active-row'
+                                  : 'bg-gray-50 dark:bg-[#1b1f24] border-gray-200 dark:border-[#2a3038]'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setAppTheme(modeKey)}
+                                className="w-full flex items-center justify-between cursor-pointer text-left"
+                              >
+                                <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-700 dark:text-[#e9edef] flex items-center gap-1.5">
+                                  {modeKey === 'light' ? <Sun size={12} className="text-amber-500" /> : <Moon size={12} className="text-indigo-400" />}
+                                  {modeKey === 'light' ? 'Light mode' : 'Dark mode'}
+                                </span>
+                                {isModeActive && (
+                                  <span className="text-[10px] font-semibold izi-accent-text">Active</span>
+                                )}
+                              </button>
+
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[11px] text-gray-500 dark:text-[#8696a0] shrink-0">Color</span>
+                                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                    {APPEARANCE_ACCENT_ORDER.map((colorKey) => {
+                                      const meta = APPEARANCE_ACCENT_META[colorKey];
+                                      const isSelected = selectedAccent === colorKey;
+                                      const dotStyle =
+                                        colorKey === 'custom'
+                                          ? {
+                                              background:
+                                                'conic-gradient(#ef4444, #f59e0b, #22c55e, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
+                                            }
+                                          : { backgroundColor: meta.hex };
+                                      return (
+                                        <button
+                                          key={colorKey}
+                                          type="button"
+                                          title={meta.label}
+                                          aria-label={`${modeKey} color ${meta.label}`}
+                                          style={dotStyle}
+                                          onClick={() => handleUpdateAppearanceSettings({ [accentField]: colorKey })}
+                                          className={`w-3.5 h-3.5 rounded-full ring-1 ring-black/15 dark:ring-white/25 cursor-pointer transition-transform ${
+                                            isSelected
+                                              ? 'ring-2 ring-offset-1 ring-gray-900 dark:ring-white dark:ring-offset-[#1b1f24] scale-115'
+                                              : 'opacity-80 hover:opacity-100'
+                                          }`}
+                                        />
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                {selectedAccent === 'custom' && (
+                                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                                    <span className="text-[10px] text-gray-500 dark:text-[#8696a0]">Custom</span>
+                                    <div className="flex items-center gap-1.5">
+                                      <input
+                                        type="color"
+                                        aria-label={`${modeKey} custom color`}
+                                        value={selectedCustomHex}
+                                        onChange={(e) =>
+                                          handleUpdateAppearanceSettings({
+                                            [accentField]: 'custom',
+                                            [customHexField]: sanitizeHexColor(e.target.value, selectedCustomHex),
+                                          })
+                                        }
+                                        className="w-5 h-5 rounded border border-gray-300 dark:border-[#383e47] bg-transparent cursor-pointer p-0"
+                                      />
+                                      <span className="text-[10px] font-mono text-gray-600 dark:text-[#aeb5bc]">
+                                        {selectedCustomHex}
+                                      </span>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] text-gray-500 dark:text-[#8696a0]">Font</span>
+                                <div className="flex items-center gap-1">
+                                  {(['sans', 'serif', 'mono', 'rounded'] as AppearanceFontStyle[]).map((fontKey) => (
+                                    <button
+                                      key={fontKey}
+                                      type="button"
+                                      onClick={() => handleUpdateAppearanceSettings({ [fontField]: fontKey })}
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-medium capitalize cursor-pointer transition-colors ${
+                                        selectedFont === fontKey
+                                          ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                                          : 'bg-white dark:bg-[#252a31] text-gray-600 dark:text-[#aeb5bc] border border-gray-200 dark:border-[#323841]'
+                                      }`}
+                                    >
+                                      {fontKey}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 4. Contrast */}
+                <div className="flex items-center justify-between gap-4 py-4">
+                  <div className="min-w-0">
+                    <label htmlFor="izi-contrast-slider" className="block text-[13px] font-semibold text-gray-900 dark:text-[#e9edef]">
+                      Contrast
+                    </label>
+                    <p className="text-xs text-gray-500 dark:text-[#8696a0] mt-0.5">
+                      Adjust how strongly text and controls stand out from the background
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0 w-40 sm:w-44">
+                    <input
+                      id="izi-contrast-slider"
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={appearanceSettings.appearanceContrast}
+                      onChange={(e) =>
+                        handleUpdateAppearanceSettings({
+                          appearanceContrast: Number(e.target.value),
+                        })
+                      }
+                      className="w-full h-1 bg-gray-300 dark:bg-[#383e47] rounded-lg appearance-none cursor-pointer izi-accent-range"
+                    />
+                    <span className="w-7 text-right text-xs font-medium text-gray-700 dark:text-[#e9edef] tabular-nums">
+                      {appearanceSettings.appearanceContrast}
+                    </span>
+                  </div>
                 </div>
               </div>
             </motion.div>

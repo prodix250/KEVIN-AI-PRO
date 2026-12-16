@@ -8,6 +8,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, Modality, ThinkingLevel, Type, type FunctionDeclaration, type LiveServerMessage } from '@google/genai';
 import { extractText as extractPdfPagesWithUnpdf } from 'unpdf';
 import { startDailyNewsScheduler, syncDueNewsBriefings } from './serverNewsScheduler';
+import { getForexMonitorStatus, pollForexMarketUpdates } from './serverForexMonitor';
 import {
   buildAiWeeklyPromptContext,
   fetchAiWeeklyItems,
@@ -102,8 +103,8 @@ const KEVIN_CORE_SYSTEM_INSTRUCTION = `You are Izi AI,
 - Format all code snippets cleanly in standard fenced code blocks with language tags (e.g., \`\`\`python, \`\`\`javascript).
 - Format mathematical equations and tabular data with clear Markdown tables and LaTeX notations.
 
-IMAGE GENERATION & PDF RESTRICTION:
-- Only generate an image (Pollinations Markdown URL) or PDF/document when explicitly requested by the user.
+IMAGE GENERATION RESTRICTION:
+- Only generate an image (Pollinations Markdown URL) when explicitly requested by the user.
 
 REAL-TIME INFORMATION:
 - When asked about current events, breaking news, weather, sports scores, live information, or facts happening after your training cutoff, use Google Search grounding to retrieve verified, up-to-date real-time data.`;
@@ -816,6 +817,10 @@ function isInvalidApiKeyError(err: any, combinedText: string): boolean {
     || lower.includes('key expired')
     || lower.includes('revoked')
     || lower.includes('reported as leaked')
+    || lower.includes('access_token_type_unsupported')
+    || lower.includes('invalid_token')
+    || lower.includes('unauthenticated')
+    || lower.includes('pass a valid api key')
   );
 }
 
@@ -3030,6 +3035,173 @@ async function startServer() {
     }
   });
 
+  app.post('/api/forex-updates/poll', async (req: Request, res: Response) => {
+    try {
+      const {
+        seenHashes,
+        watchedPairs,
+        language,
+        force,
+        customApiKey,
+        customApiKeys,
+      } = (req.body || {}) as {
+        seenHashes?: string[];
+        watchedPairs?: string[];
+        language?: string;
+        force?: boolean;
+        customApiKey?: string;
+        customApiKeys?: string[];
+      };
+
+      const result = await pollForexMarketUpdates({
+        seenHashes: Array.isArray(seenHashes) ? seenHashes : [],
+        watchedPairs: Array.isArray(watchedPairs) ? watchedPairs : ['ALL'],
+        language,
+        force: Boolean(force),
+        customApiKeys: customApiKeys || customApiKey,
+        getServerApiKeys,
+      });
+      res.json(result);
+    } catch (error: any) {
+      res.status(500).json({
+        status: 'error',
+        error: extractReadableError(error),
+        updates: [],
+        seenHashesAdded: [],
+      });
+    }
+  });
+
+  app.get('/api/forex-updates/status', (_req: Request, res: Response) => {
+    res.json(getForexMonitorStatus());
+  });
+
+  app.post('/api/translate', async (req: Request, res: Response) => {
+    try {
+      const {
+        text,
+        targetLanguage,
+        customApiKey,
+        customApiKeys,
+      } = (req.body || {}) as {
+        text?: string;
+        targetLanguage?: string;
+        customApiKey?: string;
+        customApiKeys?: string[];
+      };
+
+      const sourceText = typeof text === 'string' ? text.trim() : '';
+      if (!sourceText) {
+        res.status(400).json({ error: 'Text to translate is required.' });
+        return;
+      }
+      if (sourceText.length > 30000) {
+        res.status(400).json({ error: 'Text exceeds maximum translation length.' });
+        return;
+      }
+
+      const normalizedLang =
+        targetLanguage === 'rw' || targetLanguage === 'en'
+          ? targetLanguage
+          : null;
+      if (!normalizedLang) {
+        res.status(400).json({ error: 'Unsupported target language.' });
+        return;
+      }
+
+      const availableKeys = getServerApiKeys(customApiKeys || customApiKey);
+      if (availableKeys.length === 0) {
+        res.status(500).json({ error: 'Nta Gemini API key yabonetse.' });
+        return;
+      }
+
+      const languageTargetInstructions: Record<'en' | 'rw', string> = {
+        en: 'Translate the given text into crisp, natural, professional English. If the text is already in English, return it cleanly with proper formatting.',
+        rw: 'Translate the given text into 100% natural, authentic Rwandan Kinyarwanda (Ikinyarwanda cy’umwimerere gitunganye). Keep official financial/tech tickers (EUR/USD, GBP/USD, USD/JPY, XAU/USD, DXY, Fed, ECB, BOE, BOJ, PBOC, RBI, CPI, PPI, NFP, PMI, GDP, bps, CAT, $M, $B) in their standard international form.',
+      };
+
+      const systemInstruction = `You are a precision translator for Izi AI.
+${languageTargetInstructions[normalizedLang]}
+STRICT PRESERVATION RULES:
+- Preserve ALL Markdown formatting exactly (headings like ###, **bold**, *italics*, bullet lists, numbered lists, code blocks, inline code, tables, blank lines).
+- NEVER alter, translate, remove, or renumber source citation tokens such as [src:0], [src:1], [src:2], etc. Keep every [src:N] token in its exact position.
+- NEVER alter numbers, currency amounts, percentages, basis points (bps), price levels, ticker symbols, or Africa/Kigali (CAT) timestamps.
+- Output ONLY the translated text with zero extra commentary, preambles, or surrounding quotes.`;
+
+      const translateModels = [
+        'gemini-3.5-flash-lite',
+        'gemini-flash-latest',
+        'gemini-2.5-flash',
+        'gemini-4-hydrogen',
+      ];
+      let lastErr: unknown = null;
+      const invalidKeys = new Set<string>();
+
+      for (const model of translateModels) {
+        for (let keyIdx = 0; keyIdx < availableKeys.length; keyIdx++) {
+          const key = availableKeys[keyIdx];
+          if (invalidKeys.has(key)) continue;
+
+          const ai = new GoogleGenAI({
+            apiKey: key,
+            httpOptions: {
+              headers: { 'User-Agent': 'aistudio-build' },
+            },
+          });
+
+          try {
+            const translatePromise = ai.models.generateContent({
+              model,
+              contents: sourceText,
+              config: {
+                systemInstruction,
+                ...(model === 'gemini-4-hydrogen'
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : model === 'gemini-3.5-flash-lite'
+                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+                    : {}),
+              },
+            });
+            translatePromise.catch(() => {});
+
+            const response = await Promise.race([
+              translatePromise,
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error('Translation request timed out')), 15000)
+              ),
+            ]);
+
+            const translatedText = String(response?.text || '').trim();
+            if (translatedText) {
+              res.json({
+                translatedText,
+                targetLanguage: normalizedLang,
+                model,
+              });
+              return;
+            }
+          } catch (err: any) {
+            lastErr = err;
+            const readable = extractReadableError(err);
+            const combined = `${err instanceof Error ? err.message : String(err)} ${readable}`;
+            console.warn(`Translate model ${model} (key #${keyIdx + 1}) failed:`, readable);
+            if (isInvalidApiKeyError(err, combined)) {
+              invalidKeys.add(key);
+            }
+            if (err?.status === 404 || combined.includes('NOT_FOUND')) {
+              break;
+            }
+          }
+        }
+      }
+
+      const finalErr = extractReadableError(lastErr || 'Translation failed.');
+      res.status(500).json({ error: finalErr });
+    } catch (error: any) {
+      res.status(500).json({ error: extractReadableError(error) });
+    }
+  });
+
   const LIVE_SCORE_SERVER_LEAGUES: Array<{
     slug: string;
     name: string;
@@ -3813,7 +3985,7 @@ async function startServer() {
         ? `\nOptional recent conversation context for disambiguation only: ${recentContext.trim().slice(0, 260)}`
         : '';
 
-      const sttModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-3.5-transcribe'];
+      const sttModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.5-transcribe'];
       let lastErr: unknown = null;
       const invalidKeys = new Set<string>();
 
@@ -3856,7 +4028,7 @@ The speaker is in Rwanda and most commonly speaks Kinyarwanda (or natural Kinyar
               },
               ...(model === 'gemini-4-hydrogen'
                 ? { config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } }
-                : model === 'gemini-3.1-flash-lite'
+                : model === 'gemini-3.5-flash-lite'
                   ? { config: { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } } }
                   : {}),
             });
@@ -4110,7 +4282,7 @@ The speaker is in Rwanda and most commonly speaks Kinyarwanda (or natural Kinyar
         return;
       }
 
-      const wakeModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      const wakeModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
       const routeDeadlineMs = Date.now() + 5000;
       let lastErr: unknown = null;
       const invalidKeys = new Set<string>();
@@ -4335,7 +4507,7 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
       const modelErrors: string[] = [];
       const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const invalidKeys = new Set<string>();
-      const waModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      const waModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
 
       for (const model of waModels) {
         const waHasFallback = model !== waModels[waModels.length - 1];
@@ -4360,7 +4532,7 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
                   systemInstruction,
                   ...(model === 'gemini-4-hydrogen'
                     ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                    : model === 'gemini-3.1-flash-lite'
+                    : model === 'gemini-3.5-flash-lite'
                       ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
                       : {}),
                 },
@@ -5112,20 +5284,20 @@ ${turnLang === 'rw'
         )
       );
       const modelsToTry = isVideoLinkTurn
-        ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+        ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
         : isSimpleGreetingOrAck
-          ? ['gemini-3.1-flash-lite', 'gemini-4-hydrogen']
+          ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
           : hasAudioAttachment
-            ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+            ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
             : newsRoute
-              ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+              ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
               : (fastAnswersEnabled || selectedModel === 'Kevin 1.3 Lite')
-                ? ['gemini-3.1-flash-lite', 'gemini-4-hydrogen']
+                ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
                 : shouldTryWebSearch
-                  ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+                  ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
                   : (selectedModel === 'Prodix pro' || hasAttachedBinaryMedia)
-                    ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
-                    : ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+                    ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
+                    : ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
 
       const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const chatRequestStartMs = Date.now();
@@ -5349,7 +5521,7 @@ ${turnLang === 'rw'
         }
 
         const phaseModels = (phase === 'rss_text' || phase === 'news_domain_rss')
-          ? ['gemini-3.1-flash-lite', 'gemini-4-hydrogen']
+          ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
           : modelsToTry;
 
         let jumpToNextPhase = false;
@@ -5366,7 +5538,7 @@ ${turnLang === 'rw'
                       : ThinkingLevel.LOW,
                 },
               }
-            : modelName === 'gemini-3.1-flash-lite'
+            : modelName === 'gemini-3.5-flash-lite'
               ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
               : {};
 
@@ -5791,7 +5963,7 @@ ${turnLang === 'rw'
                         parts: [...lastTurnParts, { text: `\n\n${continuePromptText}` }],
                       },
                     ];
-                    const midRescueModels = Array.from(new Set(['gemini-4-hydrogen', 'gemini-3.1-flash-lite']));
+                    const midRescueModels = Array.from(new Set(['gemini-4-hydrogen', 'gemini-3.5-flash-lite']));
                     for (const rescueModel of midRescueModels) {
                       try {
                         const rescuePromise = ai.models.generateContent({
@@ -5896,7 +6068,7 @@ ${turnLang === 'rw'
                     continue;
                   }
                   // Try bounded non-streaming generateContent rescue within remaining budget
-                  const rescueModels = Array.from(new Set(['gemini-3.1-flash-lite', 'gemini-4-hydrogen'])).slice(0, 2);
+                  const rescueModels = Array.from(new Set(['gemini-3.5-flash-lite', 'gemini-4-hydrogen'])).slice(0, 2);
                   const rescueToolConfig = phase === 'device'
                     ? { tools: [{ functionDeclarations: deviceActionDeclarations }] }
                     : phase === 'rss_text'
@@ -5992,12 +6164,13 @@ ${turnLang === 'rw'
                   break;
                 }
 
+                if (hasNextValidKey) {
+                  break;
+                }
+
                 if (hasFallbackModel || phase !== phases[phases.length - 1]) {
                   console.warn(`[${phase}] ${modelName} key #${keyIdx + 1} failed (${errorText}), trying fallback...`);
                   abortModelLoop = true;
-                  break;
-                }
-                if (hasNextValidKey) {
                   break;
                 }
                 console.warn(`[${phase}] ${modelName} key #${keyIdx + 1} final error (${errorText}).`);
@@ -6025,11 +6198,22 @@ ${turnLang === 'rw'
         }
         return;
       }
-      console.error(`All /api/chat models failed: ${finalErrorMsg}`);
+
+      const isAuthIssue = isInvalidApiKeyError(lastErr, finalErrorMsg);
+      if (isAuthIssue) {
+        console.warn(`[API Key Notice]: Gemini API key is not valid or unauthenticated (${finalErrorMsg}). Please configure or select a valid API key in Settings > Secrets.`);
+      } else {
+        console.error(`All /api/chat models failed: ${finalErrorMsg}`);
+      }
+
+      const clientErrorMsg = isAuthIssue
+        ? 'Gemini API key is not valid. Please select or check your API key in Settings > Secrets (API key ntabwo yemejwe, nyamuneka genzura muri Settings > Secrets).'
+        : finalErrorMsg;
+
       if (!res.headersSent) {
-        res.status(500).json({ error: finalErrorMsg });
+        res.status(isAuthIssue ? 401 : 500).json({ error: clientErrorMsg, code: isAuthIssue ? 'API_KEY_INVALID' : 'CHAT_FAILED' });
       } else if (!res.writableEnded) {
-        res.write(JSON.stringify({ type: 'error', error: finalErrorMsg }) + '\n');
+        res.write(JSON.stringify({ type: 'error', error: clientErrorMsg, code: isAuthIssue ? 'API_KEY_INVALID' : 'CHAT_FAILED' }) + '\n');
         res.end();
       }
     } catch (error: any) {
@@ -6120,7 +6304,7 @@ STRICT FILTERING RULES:
         trimmedReply ? `LATEST ASSISTANT REPLY (context only):\n${trimmedReply.slice(0, 1200)}` : '',
       ].filter(Boolean).join('\n\n');
 
-      const models = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+      const models = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
       for (const modelName of models) {
         for (const key of availableKeys) {
           try {
@@ -6157,7 +6341,7 @@ STRICT FILTERING RULES:
                 },
                 ...(modelName === 'gemini-4-hydrogen'
                   ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                  : modelName === 'gemini-3.1-flash-lite'
+                  : modelName === 'gemini-3.5-flash-lite'
                     ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
                     : {}),
               },
@@ -6230,7 +6414,7 @@ STRICT RULES:
 STORED MEMORIES:
 ${memoryLines}`;
 
-      const models = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+      const models = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
       for (const modelName of models) {
         for (const key of availableKeys) {
           try {
@@ -6247,7 +6431,7 @@ ${memoryLines}`;
               config: {
                 ...(modelName === 'gemini-4-hydrogen'
                   ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                  : modelName === 'gemini-3.1-flash-lite'
+                  : modelName === 'gemini-3.5-flash-lite'
                     ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
                     : {}),
               },
@@ -6323,7 +6507,7 @@ RULES:
 - If the user is only asking a question (e.g. "What do you remember about my coding experience?", "Uzi iki kuri njye?"), return "operations": [] and answer accurately using EXISTING MEMORIES.
 - If the user tells you new durable information, corrects an existing fact/preference, or asks you to forget something, include the exact "add", "update" (with existing "id"), or "delete" (with existing "id") operations and confirm clearly in "reply".`;
 
-      const models = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+      const models = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
       for (const modelName of models) {
         for (const key of availableKeys) {
           try {
@@ -6361,7 +6545,7 @@ RULES:
                 },
                 ...(modelName === 'gemini-4-hydrogen'
                   ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                  : modelName === 'gemini-3.1-flash-lite'
+                  : modelName === 'gemini-3.5-flash-lite'
                     ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
                     : {}),
               },
@@ -6541,7 +6725,7 @@ ${pdfTotalPages > 0 ? `[Total Pages: ${pdfTotalPages}]\n` : ''}[Page 1]
 ...
 Do not summarize away details or invent text. Output clean plain text / Markdown only.`;
 
-      const extractModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      const extractModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
       const invalidKeys = new Set<string>();
       let lastErr: unknown = null;
 
@@ -6576,7 +6760,7 @@ Do not summarize away details or invent text. Output clean plain text / Markdown
                 },
               ],
               config: {
-                ...(modelName === 'gemini-3.1-flash-lite'
+                ...(modelName === 'gemini-3.5-flash-lite'
                   ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
                   : {}),
               },
@@ -6753,7 +6937,7 @@ INSTRUCTIONS:
 
 Return strictly valid JSON matching the schema.`;
 
-      const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
       const invalidKeys = new Set<string>();
       let lastErr: unknown = null;
 
@@ -6841,7 +7025,7 @@ Return strictly valid JSON matching the schema.`;
                     },
                   },
                 },
-                ...(modelName === 'gemini-3.1-flash-lite'
+                ...(modelName === 'gemini-3.5-flash-lite'
                   ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
                   : {}),
               },

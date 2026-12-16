@@ -47,7 +47,7 @@ import {
   processLibraryItemIndexing,
   runLibraryBackfillIndexing,
 } from '../services/libraryIndexingService';
-import { LIBRARY_FILE_ACCEPT_STRING } from '../services/documentService';
+import { LIBRARY_FILE_ACCEPT_STRING } from '../services/fileExtractionService';
 
 interface LibraryModalProps {
   isOpen: boolean;

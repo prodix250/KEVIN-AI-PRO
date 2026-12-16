@@ -151,6 +151,23 @@ service cloud.firestore {
                'webSearchEnabled',
                'voiceAudioOutput',
                'referenceRecordHistory',
+               'uiFontSize',
+               'codeFontSize',
+               'separateLightDarkModes',
+               'appearanceContrast',
+               'accentColor',
+               'customAccentHex',
+               'lightAccentColor',
+               'darkAccentColor',
+               'lightCustomAccentHex',
+               'darkCustomAccentHex',
+               'lightFontStyle',
+               'darkFontStyle',
+               'forexMonitorEnabled',
+               'forexIntervalMinutes',
+               'forexWatchedPairs',
+               'forexLanguage',
+               'forexSeenHashes',
                'createdAt',
                'updatedAt'
              ]) &&
@@ -192,13 +209,30 @@ service cloud.firestore {
              (!('webSearchEnabled' in data) || data.webSearchEnabled is bool) &&
              (!('voiceAudioOutput' in data) || data.voiceAudioOutput is bool) &&
              (!('referenceRecordHistory' in data) || data.referenceRecordHistory is bool) &&
+             (!('uiFontSize' in data) || (data.uiFontSize is number && data.uiFontSize >= 11 && data.uiFontSize <= 20)) &&
+             (!('codeFontSize' in data) || (data.codeFontSize is number && data.codeFontSize >= 10 && data.codeFontSize <= 20)) &&
+             (!('separateLightDarkModes' in data) || data.separateLightDarkModes is bool) &&
+             (!('appearanceContrast' in data) || (data.appearanceContrast is number && data.appearanceContrast >= 0 && data.appearanceContrast <= 100)) &&
+             (!('accentColor' in data) || (data.accentColor is string && data.accentColor.size() <= 24 && data.accentColor in ['default', 'blue', 'green', 'yellow', 'pink', 'orange', 'purple', 'white', 'custom', 'emerald', 'violet', 'amber', 'rose'])) &&
+             (!('customAccentHex' in data) || (data.customAccentHex is string && data.customAccentHex.size() <= 16 && data.customAccentHex.matches('^#[0-9a-fA-F]{6}$'))) &&
+             (!('lightAccentColor' in data) || (data.lightAccentColor is string && data.lightAccentColor.size() <= 24 && data.lightAccentColor in ['default', 'blue', 'green', 'yellow', 'pink', 'orange', 'purple', 'white', 'custom', 'emerald', 'violet', 'amber', 'rose'])) &&
+             (!('darkAccentColor' in data) || (data.darkAccentColor is string && data.darkAccentColor.size() <= 24 && data.darkAccentColor in ['default', 'blue', 'green', 'yellow', 'pink', 'orange', 'purple', 'white', 'custom', 'emerald', 'violet', 'amber', 'rose'])) &&
+             (!('lightCustomAccentHex' in data) || (data.lightCustomAccentHex is string && data.lightCustomAccentHex.size() <= 16 && data.lightCustomAccentHex.matches('^#[0-9a-fA-F]{6}$'))) &&
+             (!('darkCustomAccentHex' in data) || (data.darkCustomAccentHex is string && data.darkCustomAccentHex.size() <= 16 && data.darkCustomAccentHex.matches('^#[0-9a-fA-F]{6}$'))) &&
+             (!('lightFontStyle' in data) || (data.lightFontStyle is string && data.lightFontStyle.size() <= 24 && data.lightFontStyle in ['sans', 'serif', 'mono', 'rounded'])) &&
+             (!('darkFontStyle' in data) || (data.darkFontStyle is string && data.darkFontStyle.size() <= 24 && data.darkFontStyle in ['sans', 'serif', 'mono', 'rounded'])) &&
+             (!('forexMonitorEnabled' in data) || data.forexMonitorEnabled is bool) &&
+             (!('forexIntervalMinutes' in data) || (data.forexIntervalMinutes is number && data.forexIntervalMinutes >= 5 && data.forexIntervalMinutes <= 60)) &&
+             (!('forexWatchedPairs' in data) || (data.forexWatchedPairs is list && data.forexWatchedPairs.size() <= 24 && (data.forexWatchedPairs.size() == 0 || (data.forexWatchedPairs[0] is string && data.forexWatchedPairs[0].size() <= 32)))) &&
+             (!('forexLanguage' in data) || (data.forexLanguage is string && data.forexLanguage in ['en', 'rw', 'fr', 'sw'])) &&
+             (!('forexSeenHashes' in data) || (data.forexSeenHashes is list && data.forexSeenHashes.size() <= 200 && (data.forexSeenHashes.size() == 0 || (data.forexSeenHashes[0] is string && data.forexSeenHashes[0].size() <= 128)))) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
 
     function isValidChatSession(data, chatId) {
       return data.keys().hasAll(['chatId', 'userId', 'title', 'timestamp', 'isNewsChannel', 'createdAt', 'updatedAt']) &&
-             data.keys().hasOnly(['chatId', 'userId', 'title', 'timestamp', 'isNewsChannel', 'isPinned', 'pinnedAt', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['chatId', 'userId', 'title', 'timestamp', 'isNewsChannel', 'isForexChannel', 'isPinned', 'pinnedAt', 'createdAt', 'updatedAt']) &&
              data.chatId is string &&
              isValidId(data.chatId) &&
              data.chatId == chatId &&
@@ -210,6 +244,7 @@ service cloud.firestore {
              data.timestamp is number &&
              data.timestamp >= 0 &&
              data.isNewsChannel is bool &&
+             (!('isForexChannel' in data) || data.isForexChannel is bool) &&
              (!('isPinned' in data) || data.isPinned is bool) &&
              (!('pinnedAt' in data) || (data.pinnedAt is number && data.pinnedAt >= 0)) &&
              data.createdAt is timestamp &&
@@ -1017,6 +1052,23 @@ service cloud.firestore {
           'webSearchEnabled',
           'voiceAudioOutput',
           'referenceRecordHistory',
+          'uiFontSize',
+          'codeFontSize',
+          'separateLightDarkModes',
+          'appearanceContrast',
+          'accentColor',
+          'customAccentHex',
+          'lightAccentColor',
+          'darkAccentColor',
+          'lightCustomAccentHex',
+          'darkCustomAccentHex',
+          'lightFontStyle',
+          'darkFontStyle',
+          'forexMonitorEnabled',
+          'forexIntervalMinutes',
+          'forexWatchedPairs',
+          'forexLanguage',
+          'forexSeenHashes',
           'updatedAt'
         ]);
 
@@ -1078,7 +1130,7 @@ service cloud.firestore {
         incoming().chatId == existing().chatId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'timestamp', 'isNewsChannel', 'isPinned', 'pinnedAt', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'timestamp', 'isNewsChannel', 'isForexChannel', 'isPinned', 'pinnedAt', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(chatId) && existing().userId == request.auth.uid;
 

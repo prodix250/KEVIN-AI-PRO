@@ -202,6 +202,91 @@
           "type": "boolean",
           "description": "Whether referencing past chat/voice record history is enabled by the user (defaults to true)."
         },
+        "uiFontSize": {
+          "type": "number",
+          "description": "Preferred base UI font size in pixels (11 to 20, defaults to 13)."
+        },
+        "codeFontSize": {
+          "type": "number",
+          "description": "Preferred code block font size in pixels (10 to 20, defaults to 12)."
+        },
+        "separateLightDarkModes": {
+          "type": "boolean",
+          "description": "Whether theme colors and font styles are configured separately for light and dark modes (defaults to false)."
+        },
+        "appearanceContrast": {
+          "type": "number",
+          "description": "UI contrast slider value from 0 to 100 (defaults to 71)."
+        },
+        "accentColor": {
+          "type": "string",
+          "description": "Primary accent color preset for highlights and selected controls.",
+          "enum": ["default", "blue", "green", "yellow", "pink", "orange", "purple", "white", "custom", "emerald", "violet", "amber", "rose"],
+          "maxLength": 24
+        },
+        "customAccentHex": {
+          "type": "string",
+          "description": "Custom hex color (#RRGGBB) when accentColor is set to custom.",
+          "maxLength": 16
+        },
+        "lightAccentColor": {
+          "type": "string",
+          "description": "Accent color preset for light mode.",
+          "enum": ["default", "blue", "green", "yellow", "pink", "orange", "purple", "white", "custom", "emerald", "violet", "amber", "rose"],
+          "maxLength": 24
+        },
+        "darkAccentColor": {
+          "type": "string",
+          "description": "Accent color preset for dark mode.",
+          "enum": ["default", "blue", "green", "yellow", "pink", "orange", "purple", "white", "custom", "emerald", "violet", "amber", "rose"],
+          "maxLength": 24
+        },
+        "lightCustomAccentHex": {
+          "type": "string",
+          "description": "Custom hex color (#RRGGBB) for light mode when lightAccentColor is custom.",
+          "maxLength": 16
+        },
+        "darkCustomAccentHex": {
+          "type": "string",
+          "description": "Custom hex color (#RRGGBB) for dark mode when darkAccentColor is custom.",
+          "maxLength": 16
+        },
+        "lightFontStyle": {
+          "type": "string",
+          "description": "Font style preset for light mode.",
+          "enum": ["sans", "serif", "mono", "rounded"],
+          "maxLength": 24
+        },
+        "darkFontStyle": {
+          "type": "string",
+          "description": "Font style preset for dark mode.",
+          "enum": ["sans", "serif", "mono", "rounded"],
+          "maxLength": 24
+        },
+        "forexMonitorEnabled": {
+          "type": "boolean",
+          "description": "Whether automated background Forex market monitoring is active (defaults to true)."
+        },
+        "forexIntervalMinutes": {
+          "type": "number",
+          "description": "Polling interval in minutes for automated Forex updates (5 to 60, defaults to 10)."
+        },
+        "forexWatchedPairs": {
+          "type": "array",
+          "description": "Selected Forex pairs or macro filters to monitor.",
+          "items": { "type": "string" }
+        },
+        "forexLanguage": {
+          "type": "string",
+          "description": "Preferred language for automated Forex market updates.",
+          "enum": ["en", "rw", "fr", "sw"],
+          "maxLength": 8
+        },
+        "forexSeenHashes": {
+          "type": "array",
+          "description": "Persisted article URL/title deduplication hashes for Forex updates.",
+          "items": { "type": "string" }
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -263,6 +348,10 @@
         "isNewsChannel": {
           "type": "boolean",
           "description": "Whether this session is the user's dedicated daily news channel."
+        },
+        "isForexChannel": {
+          "type": "boolean",
+          "description": "Whether this session is the user's dedicated automated Forex market updates channel."
         },
         "isPinned": {
           "type": "boolean",

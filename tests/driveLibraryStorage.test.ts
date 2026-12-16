@@ -22,7 +22,7 @@ import {
   getLibraryFileDownloadUrl,
   uploadLibraryFileToPrimaryStorage,
 } from '../src/services/storageProviderService';
-import { validateDocumentFile } from '../src/services/documentService';
+import { validateDocumentFile } from '../src/services/fileExtractionService';
 import { toLibraryMetadataItem, type LibraryItem } from '../src/services/libraryService';
 import {
   chunkDocumentContent,

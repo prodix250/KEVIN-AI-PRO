@@ -3,10 +3,104 @@
 @import "katex/dist/katex.min.css";
 @import "highlight.js/styles/vs2015.css";
 
+:root {
+  --izi-ui-font-size: 13px;
+  --izi-code-font-size: 12px;
+  --izi-ui-contrast: 1;
+  --izi-accent-color: #00a884;
+  --izi-accent-dark: #075E54;
+  --izi-accent-bright: #00FF88;
+  --izi-accent-text: #075E54;
+  --izi-accent-btn-bg: #075E54;
+  --izi-accent-btn-hover: #064e46;
+  --izi-accent-btn-text: #ffffff;
+  --izi-accent-btn-border: transparent;
+  --izi-accent-soft-bg: rgba(0, 168, 132, 0.14);
+  --izi-user-bubble-bg: #DCF8C6;
+  --izi-user-bubble-border: rgba(37, 211, 102, 0.25);
+  --izi-active-item-bg: rgba(225, 255, 199, 0.85);
+  --izi-active-item-border: rgba(37, 211, 102, 0.45);
+  --izi-font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.dark {
+  --izi-accent-text: var(--izi-accent-bright);
+  --izi-accent-btn-bg: var(--izi-accent-color);
+  --izi-accent-btn-hover: var(--izi-accent-dark);
+  --izi-user-bubble-bg: #005c4b;
+  --izi-user-bubble-border: rgba(0, 168, 132, 0.35);
+  --izi-active-item-bg: rgba(0, 92, 75, 0.48);
+  --izi-active-item-border: rgba(0, 168, 132, 0.5);
+}
+
 html,
 body {
   margin: 0;
   padding: 0;
+}
+
+.izi-appearance-surface {
+  font-family: var(--izi-font-family);
+  filter: contrast(var(--izi-ui-contrast, 1));
+}
+
+.izi-user-bubble {
+  background-color: var(--izi-user-bubble-bg);
+  border: 1px solid var(--izi-user-bubble-border);
+}
+
+.izi-accent-btn {
+  background-color: var(--izi-accent-btn-bg);
+  color: var(--izi-accent-btn-text, #ffffff);
+  border: 1px solid var(--izi-accent-btn-border, transparent);
+}
+
+.izi-accent-btn:hover {
+  background-color: var(--izi-accent-btn-hover);
+}
+
+.izi-accent-gradient-btn {
+  background: linear-gradient(90deg, var(--izi-accent-dark), var(--izi-accent-color));
+  color: var(--izi-accent-btn-text, #ffffff);
+  border: 1px solid var(--izi-accent-btn-border, transparent);
+}
+
+.izi-accent-gradient-btn:hover {
+  filter: brightness(1.06);
+}
+
+.izi-accent-text {
+  color: var(--izi-accent-text);
+}
+
+.izi-accent-soft {
+  background-color: var(--izi-accent-soft-bg);
+  color: var(--izi-accent-text);
+}
+
+.izi-accent-active-row {
+  background-color: var(--izi-active-item-bg);
+  border-color: var(--izi-active-item-border);
+}
+
+.izi-accent-switch-on {
+  background-color: var(--izi-accent-color);
+}
+
+.izi-accent-range {
+  accent-color: var(--izi-accent-color);
+}
+
+.izi-ui-scaled-text {
+  font-size: var(--izi-ui-font-size, 13px);
+}
+
+.markdown-content,
+.markdown-content p,
+.markdown-content div:not(.katex-display):not(.katex),
+.markdown-content li,
+.markdown-content blockquote {
+  font-size: calc(var(--izi-ui-font-size, 13px) + 2px);
 }
 
 .izi-zoom-viewport {
@@ -48,6 +142,12 @@ pre {
   overflow-x: hidden !important;
   tab-size: 2 !important;
   -moz-tab-size: 2 !important;
+}
+
+.izi-code-block-pre,
+.izi-code-block-pre code,
+pre code.hljs {
+  font-size: var(--izi-code-font-size, 12px) !important;
 }
 
 pre code.hljs {

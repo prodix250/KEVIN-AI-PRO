@@ -139,7 +139,7 @@ const ChatComposerInput = forwardRef<ChatComposerHandle, ChatComposerInputProps>
                 <button
                   type="button"
                   aria-label="Send message"
-                  className="pointer-events-auto z-[50] shrink-0 w-9 h-9 rounded-full bg-[#075E54] dark:bg-[#00a884] hover:opacity-95 text-white flex items-center justify-center cursor-pointer shadow-sm transform transition-transform hover:scale-105 touch-manipulation relative"
+                  className="pointer-events-auto z-[50] shrink-0 w-9 h-9 rounded-full izi-accent-btn hover:opacity-95 flex items-center justify-center cursor-pointer shadow-sm transform transition-transform hover:scale-105 touch-manipulation relative"
                   onClick={(event) => {
                     event.preventDefault();
                     event.stopPropagation();

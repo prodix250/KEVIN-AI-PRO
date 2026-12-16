@@ -340,7 +340,7 @@ const CodeBlock = ({ language, codeString, children, ...rest }: { language: stri
         </button>
       </div>
 
-      <pre className="p-3 sm:p-3.5 text-[12px] sm:text-[13px] font-mono text-gray-100 dark:text-[#e9edef] leading-relaxed whitespace-pre-wrap break-words overflow-hidden">
+      <pre className="izi-code-block-pre p-3 sm:p-3.5 font-mono text-gray-100 dark:text-[#e9edef] leading-relaxed whitespace-pre-wrap break-words overflow-hidden">
         <code className={language ? `language-${language}` : ''} {...rest}>
           {children}
         </code>
@@ -435,7 +435,7 @@ const MarkdownRenderer = ({ content, sources = [] }: MarkdownRendererProps) => {
   };
 
   return (
-    <div className="markdown-content text-[15px] sm:text-[16px] leading-relaxed break-words">
+    <div className="markdown-content leading-relaxed break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex, rehypeHighlight]}
@@ -472,7 +472,7 @@ const MarkdownRenderer = ({ content, sources = [] }: MarkdownRendererProps) => {
           },
           blockquote({ children }) {
             return (
-              <blockquote className="border-l-4 border-[#075E54] dark:border-[#00a884] bg-black/5 dark:bg-[#182229]/80 pl-3.5 pr-3 py-2 my-2.5 rounded-r-xl text-gray-800 dark:text-gray-200 italic text-[14.5px] sm:text-[15.5px]">
+              <blockquote className="border-l-4 border-[var(--izi-accent-color)] bg-black/5 dark:bg-[#182229]/80 pl-3.5 pr-3 py-2 my-2.5 rounded-r-xl text-gray-800 dark:text-gray-200 italic">
                 {children}
               </blockquote>
             );
@@ -499,7 +499,7 @@ const MarkdownRenderer = ({ content, sources = [] }: MarkdownRendererProps) => {
             );
           },
           thead({ children }) {
-            return <thead className="bg-[#075E54] dark:bg-[#005c4b] text-white">{children}</thead>;
+            return <thead className="bg-[var(--izi-accent-btn-bg)] text-white">{children}</thead>;
           },
           tbody({ children }) {
             return <tbody className="divide-y divide-gray-200 dark:divide-[#222e35] bg-white/40 dark:bg-[#182229]/40">{children}</tbody>;
@@ -560,7 +560,7 @@ const MarkdownRenderer = ({ content, sources = [] }: MarkdownRendererProps) => {
                 href={href}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-[#075E54] dark:text-[#00a884] font-medium hover:underline break-all"
+                className="izi-accent-text font-medium hover:underline break-all"
               >
                 {children}
               </a>
@@ -570,7 +570,7 @@ const MarkdownRenderer = ({ content, sources = [] }: MarkdownRendererProps) => {
             const { matchedSources } = processParagraph(children);
             const cleanedChildren = cleanChildren(children);
             return (
-              <div className="mb-2.5 last:mb-0 leading-relaxed text-[15px] sm:text-[16px]">
+              <div className="mb-2.5 last:mb-0 leading-relaxed">
                 {cleanedChildren}
                 {matchedSources.length > 0 && renderInlineSourcePills(matchedSources)}
               </div>

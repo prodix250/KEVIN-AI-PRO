@@ -18,10 +18,60 @@ import { auth, db, handleFirestoreError, OperationType } from './firebaseClient'
 import type { AgentPermissions, GeminiKeysPool, GroundingSource } from './geminiService';
 import type { FavoritesState } from './footballNotificationService';
 import { clearMemoryServiceCache } from './memoryService';
+import {
+  DEFAULT_FOREX_MONITOR_SETTINGS,
+  type ForexMonitorSettings,
+  clampForexIntervalMinutes,
+  normalizeForexLanguage,
+  normalizeForexWatchedPairs,
+  sanitizeForexSeenHashes,
+} from './forexUpdatesConfig';
 
 export type SelectedModelId = 'Kevin pro' | 'Prodix pro' | 'Kevin 1.3 Lite';
 
-export interface UserCloudSettings {
+export type AppearanceAccentColor =
+  | 'default'
+  | 'blue'
+  | 'green'
+  | 'yellow'
+  | 'pink'
+  | 'orange'
+  | 'purple'
+  | 'white'
+  | 'custom';
+export type AppearanceFontStyle = 'sans' | 'serif' | 'mono' | 'rounded';
+
+export interface AppearanceSettings {
+  uiFontSize: number;
+  codeFontSize: number;
+  separateLightDarkModes: boolean;
+  appearanceContrast: number;
+  accentColor: AppearanceAccentColor;
+  customAccentHex: string;
+  lightAccentColor: AppearanceAccentColor;
+  darkAccentColor: AppearanceAccentColor;
+  lightCustomAccentHex: string;
+  darkCustomAccentHex: string;
+  lightFontStyle: AppearanceFontStyle;
+  darkFontStyle: AppearanceFontStyle;
+}
+
+export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
+  uiFontSize: 13,
+  codeFontSize: 12,
+  separateLightDarkModes: false,
+  appearanceContrast: 71,
+  accentColor: 'default',
+  customAccentHex: '#3b82f6',
+  lightAccentColor: 'default',
+  darkAccentColor: 'default',
+  lightCustomAccentHex: '#3b82f6',
+  darkCustomAccentHex: '#3b82f6',
+  lightFontStyle: 'sans',
+  darkFontStyle: 'sans',
+};
+
+export interface UserCloudSettings extends AppearanceSettings, ForexMonitorSettings {
   displayName: string;
   customInstructions: string;
   newsCustomInstructions: string;
@@ -71,6 +121,7 @@ export interface CloudChatSession {
   messages: CloudChatMessage[];
   timestamp: number;
   isNewsChannel?: boolean;
+  isForexChannel?: boolean;
   isPinned?: boolean;
   pinnedAt?: number;
 }
@@ -94,7 +145,90 @@ export interface CloudChatTrashSession {
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const ALLOWED_MODELS: SelectedModelId[] = ['Kevin pro', 'Prodix pro', 'Kevin 1.3 Lite'];
+const ALLOWED_ACCENT_COLORS: AppearanceAccentColor[] = [
+  'default',
+  'blue',
+  'green',
+  'yellow',
+  'pink',
+  'orange',
+  'purple',
+  'white',
+  'custom',
+];
+const LEGACY_ACCENT_ALIASES: Record<string, AppearanceAccentColor> = {
+  emerald: 'default',
+  violet: 'purple',
+  amber: 'yellow',
+  rose: 'pink',
+};
+const ALLOWED_FONT_STYLES: AppearanceFontStyle[] = ['sans', 'serif', 'mono', 'rounded'];
+const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
 const MAX_BATCH_OPS = 400;
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(num)));
+}
+
+function normalizeAccentColor(value: unknown, fallback: AppearanceAccentColor): AppearanceAccentColor {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim().toLowerCase();
+  if (ALLOWED_ACCENT_COLORS.includes(trimmed as AppearanceAccentColor)) {
+    return trimmed as AppearanceAccentColor;
+  }
+  if (trimmed in LEGACY_ACCENT_ALIASES) {
+    return LEGACY_ACCENT_ALIASES[trimmed];
+  }
+  return fallback;
+}
+
+export function sanitizeHexColor(value: unknown, fallback = '#3b82f6'): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  const normalized = trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+  if (HEX_COLOR_REGEX.test(normalized)) {
+    return normalized.toLowerCase();
+  }
+  return fallback;
+}
+
+export function normalizeAppearanceSettings(input: Partial<AppearanceSettings>): AppearanceSettings {
+  const accentColor = normalizeAccentColor(input.accentColor, DEFAULT_APPEARANCE_SETTINGS.accentColor);
+  const customAccentHex = sanitizeHexColor(input.customAccentHex, DEFAULT_APPEARANCE_SETTINGS.customAccentHex);
+  const lightAccentColor = normalizeAccentColor(input.lightAccentColor, DEFAULT_APPEARANCE_SETTINGS.lightAccentColor);
+  const darkAccentColor = normalizeAccentColor(input.darkAccentColor, DEFAULT_APPEARANCE_SETTINGS.darkAccentColor);
+  const lightCustomAccentHex = sanitizeHexColor(
+    input.lightCustomAccentHex ?? input.customAccentHex,
+    DEFAULT_APPEARANCE_SETTINGS.lightCustomAccentHex
+  );
+  const darkCustomAccentHex = sanitizeHexColor(
+    input.darkCustomAccentHex ?? input.customAccentHex,
+    DEFAULT_APPEARANCE_SETTINGS.darkCustomAccentHex
+  );
+  const lightFontStyle = ALLOWED_FONT_STYLES.includes(input.lightFontStyle as AppearanceFontStyle)
+    ? (input.lightFontStyle as AppearanceFontStyle)
+    : DEFAULT_APPEARANCE_SETTINGS.lightFontStyle;
+  const darkFontStyle = ALLOWED_FONT_STYLES.includes(input.darkFontStyle as AppearanceFontStyle)
+    ? (input.darkFontStyle as AppearanceFontStyle)
+    : DEFAULT_APPEARANCE_SETTINGS.darkFontStyle;
+
+  return {
+    uiFontSize: clampInt(input.uiFontSize, 11, 20, DEFAULT_APPEARANCE_SETTINGS.uiFontSize),
+    codeFontSize: clampInt(input.codeFontSize, 10, 20, DEFAULT_APPEARANCE_SETTINGS.codeFontSize),
+    separateLightDarkModes: input.separateLightDarkModes === true,
+    appearanceContrast: clampInt(input.appearanceContrast, 0, 100, DEFAULT_APPEARANCE_SETTINGS.appearanceContrast),
+    accentColor,
+    customAccentHex,
+    lightAccentColor,
+    darkAccentColor,
+    lightCustomAccentHex,
+    darkCustomAccentHex,
+    lightFontStyle,
+    darkFontStyle,
+  };
+}
 
 export function toSafeFirestoreId(raw: string | number): string {
   const cleaned = String(raw || '')
@@ -116,6 +250,7 @@ export function normalizeCloudSettings(input: Partial<UserCloudSettings>): UserC
   const model = ALLOWED_MODELS.includes(input.selectedModel as SelectedModelId)
     ? (input.selectedModel as SelectedModelId)
     : 'Kevin pro';
+  const appearance = normalizeAppearanceSettings(input);
   return {
     displayName: String(input.displayName || '').trim().slice(0, 100),
     customInstructions: String(input.customInstructions || '').slice(0, 4000),
@@ -138,6 +273,15 @@ export function normalizeCloudSettings(input: Partial<UserCloudSettings>): UserC
     webSearchEnabled: input.webSearchEnabled !== false,
     voiceAudioOutput: input.voiceAudioOutput === true,
     referenceRecordHistory: input.referenceRecordHistory !== false,
+    ...appearance,
+    forexMonitorEnabled:
+      typeof input.forexMonitorEnabled === 'boolean'
+        ? input.forexMonitorEnabled
+        : DEFAULT_FOREX_MONITOR_SETTINGS.forexMonitorEnabled,
+    forexIntervalMinutes: clampForexIntervalMinutes(input.forexIntervalMinutes),
+    forexWatchedPairs: normalizeForexWatchedPairs(input.forexWatchedPairs),
+    forexLanguage: normalizeForexLanguage(input.forexLanguage),
+    forexSeenHashes: sanitizeForexSeenHashes(input.forexSeenHashes),
   };
 }
 
@@ -226,6 +370,23 @@ export async function saveUserSettingsToCloud(
     webSearchEnabled: settings.webSearchEnabled,
     voiceAudioOutput: settings.voiceAudioOutput,
     referenceRecordHistory: settings.referenceRecordHistory,
+    uiFontSize: settings.uiFontSize,
+    codeFontSize: settings.codeFontSize,
+    separateLightDarkModes: settings.separateLightDarkModes,
+    appearanceContrast: settings.appearanceContrast,
+    accentColor: settings.accentColor,
+    customAccentHex: settings.customAccentHex,
+    lightAccentColor: settings.lightAccentColor,
+    darkAccentColor: settings.darkAccentColor,
+    lightCustomAccentHex: settings.lightCustomAccentHex,
+    darkCustomAccentHex: settings.darkCustomAccentHex,
+    lightFontStyle: settings.lightFontStyle,
+    darkFontStyle: settings.darkFontStyle,
+    forexMonitorEnabled: settings.forexMonitorEnabled,
+    forexIntervalMinutes: settings.forexIntervalMinutes,
+    forexWatchedPairs: settings.forexWatchedPairs,
+    forexLanguage: settings.forexLanguage,
+    forexSeenHashes: settings.forexSeenHashes,
   });
 
   const nextSig = JSON.stringify(normalized);
@@ -473,6 +634,7 @@ export async function fetchUserChatsFromCloud(uid: string): Promise<CloudChatSes
         title?: string;
         timestamp?: number;
         isNewsChannel?: boolean;
+        isForexChannel?: boolean;
         isPinned?: boolean;
         pinnedAt?: number;
       };
@@ -482,12 +644,20 @@ export async function fetchUserChatsFromCloud(uid: string): Promise<CloudChatSes
       const title = String(cData.title || 'New Chat');
       const timestamp = Number(cData.timestamp || sessionId);
       const isNewsChannel = Boolean(cData.isNewsChannel);
+      const isForexChannel = Boolean(cData.isForexChannel);
       const isPinned = Boolean(cData.isPinned);
       const pinnedAt = isPinned ? Math.max(0, Number(cData.pinnedAt || 0)) : 0;
 
       syncedChatSignatures.set(
         chatIdStr,
-        JSON.stringify({ title: title.slice(0, 200), timestamp: Math.max(0, timestamp), isNewsChannel, isPinned, pinnedAt })
+        JSON.stringify({
+          title: title.slice(0, 200),
+          timestamp: Math.max(0, timestamp),
+          isNewsChannel,
+          isForexChannel,
+          isPinned,
+          pinnedAt,
+        })
       );
 
       const msgsPath = `chats/${chatIdStr}/messages`;
@@ -554,6 +724,7 @@ export async function fetchUserChatsFromCloud(uid: string): Promise<CloudChatSes
         messages,
         timestamp,
         ...(isNewsChannel ? { isNewsChannel: true } : {}),
+        ...(isForexChannel ? { isForexChannel: true } : {}),
         ...(isPinned ? { isPinned: true, pinnedAt } : {}),
       };
     })
@@ -615,12 +786,14 @@ export async function syncChatSessionsToCloud(
     const safeTitle = String(session.title || 'New Chat').slice(0, 200);
     const safeTimestamp = Math.max(0, Number(session.timestamp || session.id) || Date.now());
     const isNewsChannel = Boolean(session.isNewsChannel);
+    const isForexChannel = Boolean(session.isForexChannel);
     const isPinned = Boolean(session.isPinned);
     const safePinnedAt = isPinned ? Math.max(0, Number(session.pinnedAt) || safeTimestamp) : 0;
     const chatSig = JSON.stringify({
       title: safeTitle,
       timestamp: safeTimestamp,
       isNewsChannel,
+      isForexChannel,
       isPinned,
       pinnedAt: safePinnedAt,
     });
@@ -636,6 +809,7 @@ export async function syncChatSessionsToCloud(
           title: safeTitle,
           timestamp: safeTimestamp,
           isNewsChannel,
+          ...(isForexChannel ? { isForexChannel: true } : {}),
           isPinned,
           pinnedAt: safePinnedAt,
           createdAt: serverTimestamp(),
@@ -651,6 +825,7 @@ export async function syncChatSessionsToCloud(
           title: safeTitle,
           timestamp: safeTimestamp,
           isNewsChannel,
+          ...(isForexChannel ? { isForexChannel: true } : {}),
           isPinned,
           pinnedAt: safePinnedAt,
           updatedAt: serverTimestamp(),
@@ -764,7 +939,7 @@ export async function archiveChatSessionsToTrashInCloud(
   ensureCacheForUid(uid);
 
   const nonEmptySessions = sessionsToArchive.filter(
-    (s) => !s.isNewsChannel && Array.isArray(s.messages) && s.messages.length > 0
+    (s) => !s.isNewsChannel && !s.isForexChannel && Array.isArray(s.messages) && s.messages.length > 0
   );
   if (nonEmptySessions.length === 0) return [];
 
@@ -1141,9 +1316,9 @@ export async function deleteChatSessionFromCloud(
     const candidateMessages =
       snapSession && snapSession.messages.length >= cloudMsgs.length ? snapSession.messages : cloudMsgs;
 
-    if (candidateMessages.length > 0 && !snapSession?.isNewsChannel) {
+    if (candidateMessages.length > 0 && !snapSession?.isNewsChannel && !snapSession?.isForexChannel) {
       const cData = (chatSnap?.exists() ? chatSnap.data() : {}) as Record<string, any>;
-      if (!cData.isNewsChannel) {
+      if (!cData.isNewsChannel && !cData.isForexChannel) {
         const archiveSession: CloudChatSession = {
           id: snapSession?.id ?? (Number(chatId) || Date.now()),
           title: snapSession?.title || String(cData.title || 'Chat'),
@@ -1201,8 +1376,8 @@ export async function clearAllUserChatsInCloud(
   }
 
   const nonNewsChatDocs = chatsSnap.docs.filter((cDoc) => {
-    const cData = cDoc.data() as { isNewsChannel?: boolean };
-    return !cData.isNewsChannel;
+    const cData = cDoc.data() as { isNewsChannel?: boolean; isForexChannel?: boolean };
+    return !cData.isNewsChannel && !cData.isForexChannel;
   });
 
   // Fetch all message subcollections in parallel for fast clear & trash archival
@@ -1229,7 +1404,7 @@ export async function clearAllUserChatsInCloud(
     const sessionsById = new Map<string, CloudChatSession>();
 
     for (const local of options?.localSessions || []) {
-      if (local.isNewsChannel || local.messages.length === 0) continue;
+      if (local.isNewsChannel || local.isForexChannel || local.messages.length === 0) continue;
       sessionsById.set(toSafeFirestoreId(local.id), local);
     }
 
@@ -1286,9 +1461,9 @@ export async function clearAllUserChatsInCloud(
     await commitBatchedOps(chatDeleteOps, OperationType.DELETE, 'chats');
   }
 
-  // Also purge local signatures for any non-news sessions that were cleared
+  // Also purge local signatures for any non-news, non-forex sessions that were cleared
   for (const local of options?.localSessions || []) {
-    if (local.isNewsChannel) continue;
+    if (local.isNewsChannel || local.isForexChannel) continue;
     const chatIdStr = toSafeFirestoreId(local.id);
     syncedChatSignatures.delete(chatIdStr);
     for (const msg of local.messages || []) {
@@ -1394,15 +1569,17 @@ export function subscribeToUserChatsInCloud(
             title?: string;
             timestamp?: number;
             isNewsChannel?: boolean;
+            isForexChannel?: boolean;
             isPinned?: boolean;
             pinnedAt?: number;
           };
           const title = String(cData.title || 'New Chat').slice(0, 200);
           const timestamp = Math.max(0, Number(cData.timestamp || chatDoc.id) || 0);
           const isNewsChannel = Boolean(cData.isNewsChannel);
+          const isForexChannel = Boolean(cData.isForexChannel);
           const isPinned = Boolean(cData.isPinned);
           const pinnedAt = isPinned ? Math.max(0, Number(cData.pinnedAt || 0)) : 0;
-          const sig = JSON.stringify({ title, timestamp, isNewsChannel, isPinned, pinnedAt });
+          const sig = JSON.stringify({ title, timestamp, isNewsChannel, isForexChannel, isPinned, pinnedAt });
           return syncedChatSignatures.get(chatDoc.id) !== sig;
         });
 

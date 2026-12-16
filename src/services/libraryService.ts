@@ -35,7 +35,7 @@ import {
   inferMimeTypeFromFileName,
   validateDocumentFile,
   validatePdfHeader,
-} from './documentService';
+} from './fileExtractionService';
 import {
   type AttachmentItem,
   cleanBase64,

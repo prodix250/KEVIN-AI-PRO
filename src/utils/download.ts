@@ -1,6 +1,5 @@
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
-import { generateDocument } from '../services/documentService';
 
 /**
  * Draws the signature watermark onto the image canvas:
@@ -259,70 +258,6 @@ export async function downloadAIImage(imageUrl: string, filename = `kevin_ai_${D
     link.click();
     document.body.removeChild(link);
     return { success: true };
-  }
-}
-
-/**
- * Downloads generated document (PDF, Word, or TXT) using Capacitor Filesystem on native Android
- * or Blob URL / anchor download on web.
- */
-export async function downloadDocumentFile(url: string, filename: string, content?: string, title?: string, format?: 'pdf' | 'docx' | 'txt'): Promise<{ success: boolean; path?: string; error?: any }> {
-  try {
-    let activeUrl = url;
-    if ((!activeUrl || !activeUrl.startsWith('blob:')) && content && format) {
-      activeUrl = await generateDocument(title || filename.replace(/\.[^/.]+$/, ''), content, format);
-    }
-
-    if (Capacitor.isNativePlatform()) {
-      const response = await fetch(activeUrl);
-      const blob = await response.blob();
-      const reader = new FileReader();
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        reader.onloadend = () => {
-          const res = reader.result as string;
-          resolve(res.includes(',') ? res.split(',')[1] : res);
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-      });
-
-      try {
-        const result = await Filesystem.writeFile({
-          path: `Download/${filename}`,
-          data: base64Data,
-          directory: Directory.ExternalStorage,
-          recursive: true
-        });
-        return { success: true, path: result.uri };
-      } catch (err) {
-        console.warn('ExternalStorage save failed, falling back to Documents:', err);
-        const docResult = await Filesystem.writeFile({
-          path: filename,
-          data: base64Data,
-          directory: Directory.Documents,
-          recursive: true
-        });
-        return { success: true, path: docResult.uri };
-      }
-    } else {
-      const link = document.createElement('a');
-      link.href = activeUrl;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      return { success: true };
-    }
-  } catch (error) {
-    console.error('Error downloading document file:', error);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    link.target = '_blank';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    return { success: false, error };
   }
 }
 
