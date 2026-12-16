@@ -24488,7 +24488,7 @@ registerPlugin("SystemBars", {
   web: () => new SystemBarsPluginWeb()
 });
 const App$1 = registerPlugin("App", {
-  web: () => __vitePreload(() => import("./web-C1GLjJ0h.js"), true ? [] : void 0, import.meta.url).then((m) => new m.AppWeb())
+  web: () => __vitePreload(() => import("./web-OKE33NCy.js"), true ? [] : void 0, import.meta.url).then((m) => new m.AppWeb())
 });
 var CameraSource;
 (function(CameraSource2) {
@@ -175776,7 +175776,7 @@ var Encoding;
   Encoding2["UTF16"] = "utf16";
 })(Encoding || (Encoding = {}));
 const Filesystem = registerPlugin("Filesystem", {
-  web: () => __vitePreload(() => import("./web-0URDvYD-.js"), true ? [] : void 0, import.meta.url).then((m) => new m.FilesystemWeb())
+  web: () => __vitePreload(() => import("./web-UJiuMmdJ.js"), true ? [] : void 0, import.meta.url).then((m) => new m.FilesystemWeb())
 });
 f2();
 async function loadImageElement(src) {
@@ -176263,7 +176263,7 @@ var Weekday;
   Weekday2[Weekday2["Saturday"] = 7] = "Saturday";
 })(Weekday || (Weekday = {}));
 const LocalNotifications = registerPlugin("LocalNotifications", {
-  web: () => __vitePreload(() => import("./web-Cpy00ZYp.js"), true ? [] : void 0, import.meta.url).then((m) => new m.LocalNotificationsWeb())
+  web: () => __vitePreload(() => import("./web-CM8_Aqke.js"), true ? [] : void 0, import.meta.url).then((m) => new m.LocalNotificationsWeb())
 });
 const FOREX_SETTINGS_STORAGE_KEY = "izi_ai_forex_settings_v1";
 const FOREX_SEEN_HASHES_STORAGE_KEY = "izi_ai_forex_seen_hashes_v1";
@@ -181530,27 +181530,6 @@ ${tagLine}${cleanBody}`,
     };
   }, [isDedicatedAssistantOverlay]);
   reactExports.useEffect(() => {
-    if (isDedicatedAssistantOverlay || !forexSettings.forexMonitorEnabled) return;
-    const intervalMs = clampForexIntervalMinutes(forexSettings.forexIntervalMinutes) * 6e4;
-    const bootTimer = window.setTimeout(() => {
-      void runForexMonitorCycle(false);
-    }, 1800);
-    const pollInterval = window.setInterval(() => {
-      void runForexMonitorCycle(false);
-    }, intervalMs);
-    const onOnline = () => {
-      window.setTimeout(() => {
-        void runForexMonitorCycle("online");
-      }, 450);
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        const lastCheck = loadLocalForexLastCheckMs();
-        if (Date.now() - lastCheck >= Math.max(12e4, intervalMs * 0.5)) {
-          void runForexMonitorCycle("online");
-        }
-      }
-    };
     const onForexEvent = (e2) => {
       const detail = e2.detail;
       if (detail) {
@@ -181560,17 +181539,11 @@ ${tagLine}${cleanBody}`,
         }
       }
     };
-    window.addEventListener("online", onOnline);
-    document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener(FOREX_UPDATE_EVENT, onForexEvent);
     return () => {
-      window.clearTimeout(bootTimer);
-      window.clearInterval(pollInterval);
-      window.removeEventListener("online", onOnline);
-      document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener(FOREX_UPDATE_EVENT, onForexEvent);
     };
-  }, [isDedicatedAssistantOverlay, forexSettings.forexMonitorEnabled, forexSettings.forexIntervalMinutes]);
+  }, [isDedicatedAssistantOverlay]);
   reactExports.useEffect(() => {
     if (isDedicatedAssistantOverlay || currentSessionId !== FOREX_CHANNEL_SESSION_ID) return;
     void refreshLiveGoldSpot(true);

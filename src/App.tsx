@@ -3809,32 +3809,8 @@ export default function App() {
   }, [isDedicatedAssistantOverlay]);
 
   useEffect(() => {
-    if (isDedicatedAssistantOverlay || !forexSettings.forexMonitorEnabled) return;
-
-    const intervalMs = clampForexIntervalMinutes(forexSettings.forexIntervalMinutes) * 60_000;
-    const bootTimer = window.setTimeout(() => {
-      void runForexMonitorCycle(false);
-    }, 1800);
-
-    const pollInterval = window.setInterval(() => {
-      void runForexMonitorCycle(false);
-    }, intervalMs);
-
-    const onOnline = () => {
-      window.setTimeout(() => {
-        void runForexMonitorCycle('online');
-      }, 450);
-    };
-
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        const lastCheck = loadLocalForexLastCheckMs();
-        if (Date.now() - lastCheck >= Math.max(120_000, intervalMs * 0.5)) {
-          void runForexMonitorCycle('online');
-        }
-      }
-    };
-
+    // Background auto-polling timer removed completely to prevent Firestore database reads.
+    // Forex updates now run strictly on-demand / manual via "Check Now" or user prompts.
     const onForexEvent = (e: Event) => {
       const detail = (e as CustomEvent<ForexMarketUpdate>).detail;
       if (detail) {
@@ -3845,18 +3821,12 @@ export default function App() {
       }
     };
 
-    window.addEventListener('online', onOnline);
-    document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener(FOREX_UPDATE_EVENT, onForexEvent);
 
     return () => {
-      window.clearTimeout(bootTimer);
-      window.clearInterval(pollInterval);
-      window.removeEventListener('online', onOnline);
-      document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener(FOREX_UPDATE_EVENT, onForexEvent);
     };
-  }, [isDedicatedAssistantOverlay, forexSettings.forexMonitorEnabled, forexSettings.forexIntervalMinutes]);
+  }, [isDedicatedAssistantOverlay]);
 
   useEffect(() => {
     if (isDedicatedAssistantOverlay || currentSessionId !== FOREX_CHANNEL_SESSION_ID) return;
