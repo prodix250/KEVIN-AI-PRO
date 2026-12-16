@@ -2928,7 +2928,7 @@ export async function sendMessageToGemini(
   audioBase64?: string,
   audioMimeType?: string,
   onSources?: (sources: GroundingSource[], searchQueries?: string[]) => void,
-  options?: { skipMemoryExtraction?: boolean; forceWebSearch?: boolean }
+  options?: { skipMemoryExtraction?: boolean; forceWebSearch?: boolean; channelContext?: 'forex' | 'news' }
 ): Promise<string> {
   const advancedSettings = getAdvancedAiSettings();
   const effectiveHistory = advancedSettings.referenceRecordHistory ? history : [];
@@ -2980,10 +2980,23 @@ export async function sendMessageToGemini(
     };
   });
 
-  // Ensure Gemini REST API turn rules: start with 'user' and strictly alternate user / model
+  // Ensure Gemini REST API turn rules: start with 'user' and strictly alternate user / model.
+  // In channel threads (Forex / News), leading model briefings posted before any user message
+  // would otherwise be dropped by the user-first turn rule, so capture the latest ones separately.
   const contents: any[] = [];
+  const droppedLeadingChannelBriefings: string[] = [];
   for (const turn of rawContents) {
     if (contents.length === 0 && turn.role !== 'user') {
+      if (options?.channelContext) {
+        const briefText = (Array.isArray(turn.parts) ? turn.parts : [])
+          .map((p: any) => (typeof p?.text === 'string' ? p.text : ''))
+          .join(' ')
+          .replace(/\s*\[{1,2}src:\s*[\d,\s]+\]{1,2}/gi, '')
+          .trim();
+        if (briefText) {
+          droppedLeadingChannelBriefings.push(briefText.slice(0, 900));
+        }
+      }
       continue;
     }
     const prev = contents[contents.length - 1];
@@ -2993,6 +3006,9 @@ export async function sendMessageToGemini(
       contents.push(turn);
     }
   }
+  const channelThreadContext = options?.channelContext && droppedLeadingChannelBriefings.length > 0
+    ? droppedLeadingChannelBriefings.slice(-3).join('\n\n---\n\n').slice(0, 2600)
+    : '';
 
   const attachmentList: Array<AttachmentItem | Blob> = attachments
     ? (Array.isArray(attachments) ? attachments : [attachments])
@@ -3201,6 +3217,8 @@ export async function sendMessageToGemini(
           savedContacts: effectiveContacts,
           advancedSettings,
           forceWebSearch: options?.forceWebSearch,
+          channelContext: options?.channelContext,
+          channelThreadContext: channelThreadContext || undefined,
           recentSources: recentConversationSources,
         }),
         signal: controller.signal,

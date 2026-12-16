@@ -64,6 +64,8 @@ public class MainActivity extends BridgeActivity {
                         dispatchInAppWakeWord(intent.getStringExtra(KevinWakeWordService.EXTRA_WAKE_COMMAND));
                     } else if (DailyNewsManager.ACTION_NEWS_BRIEFING_DELIVERED.equals(action)) {
                         dispatchNewsBriefingDelivered(intent.getStringExtra(DailyNewsManager.EXTRA_BRIEFING_JSON));
+                    } else if (ForexBackgroundManager.ACTION_FOREX_UPDATE_DELIVERED.equals(action)) {
+                        dispatchForexUpdateDelivered(intent.getStringExtra(ForexBackgroundManager.EXTRA_FOREX_JSON));
                     }
                 }
             };
@@ -229,6 +231,7 @@ public class MainActivity extends BridgeActivity {
         filter.addAction(KevinNotificationListenerService.ACTION_WHATSAPP_REPLIED);
         filter.addAction(KevinWakeWordService.ACTION_WAKE_WORD_IN_APP);
         filter.addAction(DailyNewsManager.ACTION_NEWS_BRIEFING_DELIVERED);
+        filter.addAction(ForexBackgroundManager.ACTION_FOREX_UPDATE_DELIVERED);
         ContextCompat.registerReceiver(
                 this,
                 screenCaptureReceiver,
@@ -238,8 +241,10 @@ public class MainActivity extends BridgeActivity {
 
         KevinWakeWordService.syncWithPreferences(this);
         DailyNewsManager.init(this);
+        ForexBackgroundManager.init(this);
         handleNewsIntent(getIntent());
         handleLiveScoreIntent(getIntent());
+        handleForexIntent(getIntent());
     }
 
     @Override
@@ -248,6 +253,7 @@ public class MainActivity extends BridgeActivity {
         setIntent(intent);
         handleNewsIntent(intent);
         handleLiveScoreIntent(intent);
+        handleForexIntent(intent);
     }
 
     @Override
@@ -256,7 +262,9 @@ public class MainActivity extends BridgeActivity {
         KevinWakeWordService.setMainVisible(true);
         KevinWakeWordService.syncWithPreferences(this);
         DailyNewsManager.checkAndDeliverNewsAsync(this);
+        ForexBackgroundManager.checkAndDeliverForexAsync(this);
         dispatchPendingNativeBriefings();
+        dispatchPendingNativeForexUpdates();
     }
 
     @Override
@@ -471,6 +479,59 @@ public class MainActivity extends BridgeActivity {
                 getBridge().getWebView().post(() ->
                         getBridge().getWebView().evaluateJavascript(
                                 "try{var _arr=JSON.parse(" + quoted + ");window.__kevinPendingNativeBriefings=Array.isArray(_arr)?_arr:[_arr];window.dispatchEvent(new CustomEvent('kevinNewsBriefingNativeReceived',{detail:_arr}));}catch(e){}",
+                                null
+                        )
+                );
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void handleForexIntent(Intent intent) {
+        if (intent == null) return;
+        boolean fromForex = intent.getBooleanExtra("from_forex_update", false);
+        String updateId = intent.getStringExtra("from_forex_update_id");
+        String forexJson = intent.getStringExtra("from_forex_json");
+        if (forexJson != null && !forexJson.isEmpty()) {
+            dispatchForexUpdateDelivered(forexJson);
+        }
+        if (!fromForex && (updateId == null || updateId.isEmpty())) return;
+        if (getBridge() == null || getBridge().getWebView() == null) return;
+        try {
+            String safeId = updateId != null ? updateId : "";
+            String quotedId = JSONObject.quote(safeId);
+            getBridge().getWebView().post(() ->
+                    getBridge().getWebView().evaluateJavascript(
+                            "try{window.__kevinPendingForexUpdateId=" + quotedId
+                                    + ";window.dispatchEvent(new CustomEvent('kevinForexNotificationTapped',{detail:{updateId:"
+                                    + quotedId + "}}));}catch(e){}",
+                            null
+                    )
+            );
+        } catch (Exception ignored) {}
+    }
+
+    private void dispatchForexUpdateDelivered(String forexJson) {
+        if (getBridge() == null || getBridge().getWebView() == null || forexJson == null || forexJson.isEmpty()) return;
+        try {
+            String quoted = JSONObject.quote(forexJson);
+            getBridge().getWebView().post(() ->
+                    getBridge().getWebView().evaluateJavascript(
+                            "try{var _f=JSON.parse(" + quoted + ");if(!Array.isArray(window.__kevinPendingNativeForexUpdates)){window.__kevinPendingNativeForexUpdates=[];}window.__kevinPendingNativeForexUpdates.push(_f);window.dispatchEvent(new CustomEvent('kevinForexNativeReceived',{detail:_f}));}catch(e){}",
+                            null
+                    )
+            );
+        } catch (Exception ignored) {}
+    }
+
+    private void dispatchPendingNativeForexUpdates() {
+        if (getBridge() == null || getBridge().getWebView() == null) return;
+        try {
+            String pending = KevinAgentPrefs.peekPendingForexUpdatesJson(this);
+            if (pending != null && !pending.isEmpty() && !pending.equals("[]")) {
+                String quoted = JSONObject.quote(pending);
+                getBridge().getWebView().post(() ->
+                        getBridge().getWebView().evaluateJavascript(
+                                "try{var _arr=JSON.parse(" + quoted + ");window.__kevinPendingNativeForexUpdates=Array.isArray(_arr)?_arr:[_arr];window.dispatchEvent(new CustomEvent('kevinForexNativeReceived',{detail:_arr}));}catch(e){}",
                                 null
                         )
                 );

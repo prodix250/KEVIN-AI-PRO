@@ -31,11 +31,18 @@ public class DailyNewsAlarmReceiver extends BroadcastReceiver {
 
         final PowerManager.WakeLock finalLock = wakeLock;
         try {
-            // Check due news and deliver
-            DailyNewsManager.checkAndDeliverNewsAsync(context);
+            if (ForexBackgroundManager.ACTION_CHECK_FOREX_UPDATES.equals(action)) {
+                ForexBackgroundManager.checkAndDeliverForexAsync(context);
+                ForexBackgroundManager.scheduleNextCheck(context);
+            } else {
+                // Check due news and deliver
+                DailyNewsManager.checkAndDeliverNewsAsync(context);
+                DailyNewsManager.scheduleNextAlarms(context);
 
-            // Re-schedule next alarm
-            DailyNewsManager.scheduleNextAlarms(context);
+                // Also check due Forex updates in background on boot/network/scheduled tick
+                ForexBackgroundManager.checkAndDeliverForexAsync(context);
+                ForexBackgroundManager.scheduleNextCheck(context);
+            }
         } finally {
             if (finalLock != null) {
                 new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {

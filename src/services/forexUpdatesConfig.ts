@@ -34,10 +34,10 @@ export interface ForexPairFilterOption {
 
 export const FOREX_PAIR_FILTER_OPTIONS: ForexPairFilterOption[] = [
   { id: 'ALL', label: 'All Majors & Macro', shortLabel: 'All' },
+  { id: 'XAU/USD', label: 'XAU/USD (Gold Spot)', shortLabel: 'XAU/USD Gold' },
   { id: 'EUR/USD', label: 'EUR/USD', shortLabel: 'EUR/USD' },
   { id: 'GBP/USD', label: 'GBP/USD', shortLabel: 'GBP/USD' },
   { id: 'USD/JPY', label: 'USD/JPY', shortLabel: 'USD/JPY' },
-  { id: 'XAU/USD', label: 'XAU/USD (Gold)', shortLabel: 'XAU/USD' },
   { id: 'DXY', label: 'DXY (Dollar Index)', shortLabel: 'DXY' },
   { id: 'CENTRAL_BANKS', label: 'Central Banks (Fed/ECB/BOE/BOJ/PBOC/RBI)', shortLabel: 'Central Banks' },
   { id: 'MACRO', label: 'Macro & Yields (CPI/PPI/NFP/PMI/GDP)', shortLabel: 'Macro & Yields' },
@@ -64,6 +64,20 @@ export const DEFAULT_FOREX_MONITOR_SETTINGS: ForexMonitorSettings = {
   forexSeenHashes: [],
 };
 
+export interface XauUsdSpotQuote {
+  symbol: 'XAU/USD';
+  priceUsd: number;
+  changeUsd?: number;
+  changePercent?: number;
+  dayHighUsd?: number;
+  dayLowUsd?: number;
+  trend: 'bullish' | 'bearish' | 'neutral';
+  asOfKigali: string;
+  fetchedAtMs: number;
+  sourceName: string;
+  sourceUrl: string;
+}
+
 export interface ForexMarketSource {
   title: string;
   url: string;
@@ -81,6 +95,7 @@ export interface ForexMarketUpdate {
   matchedTags: string[];
   articleHashes: string[];
   sources: ForexMarketSource[];
+  goldSpot?: XauUsdSpotQuote | null;
 }
 
 export function normalizeForexWatchedPairs(raw: unknown): string[] {

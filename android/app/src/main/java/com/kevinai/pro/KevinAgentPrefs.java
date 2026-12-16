@@ -35,6 +35,14 @@ public final class KevinAgentPrefs {
     private static final String KEY_DELIVERED_NEWS_SLOTS_JSON = "delivered_news_slots_json";
     private static final String KEY_PENDING_NEWS_BRIEFINGS_JSON = "pending_news_briefings_json";
     private static final String KEY_NEWS_CUSTOM_INSTRUCTIONS = "news_custom_instructions";
+    private static final String KEY_FOREX_MONITOR_ENABLED = "forex_monitor_enabled";
+    private static final String KEY_FOREX_INTERVAL_MINUTES = "forex_interval_minutes";
+    private static final String KEY_FOREX_WATCHED_PAIRS_JSON = "forex_watched_pairs_json";
+    private static final String KEY_FOREX_LANGUAGE = "forex_language";
+    private static final String KEY_FOREX_SEEN_HASHES_JSON = "forex_seen_hashes_json";
+    private static final String KEY_FOREX_NOTIFIED_IDS_JSON = "forex_notified_ids_json";
+    private static final String KEY_FOREX_PENDING_UPDATES_JSON = "forex_pending_updates_json";
+    private static final String KEY_FOREX_LAST_CHECK_MS = "forex_last_check_ms";
 
     private KevinAgentPrefs() {}
 
@@ -686,5 +694,193 @@ public final class KevinAgentPrefs {
         if (context == null) return "";
         String val = prefs(context).getString(KEY_NEWS_CUSTOM_INSTRUCTIONS, "");
         return val != null ? val.trim() : "";
+    }
+
+    public static synchronized void setForexMonitorConfig(
+            Context context,
+            boolean enabled,
+            int intervalMinutes,
+            String watchedPairsJson,
+            String language,
+            String seenHashesJson
+    ) {
+        if (context == null) return;
+        int safeInterval = Math.max(5, Math.min(120, intervalMinutes));
+        prefs(context).edit()
+                .putBoolean(KEY_FOREX_MONITOR_ENABLED, enabled)
+                .putInt(KEY_FOREX_INTERVAL_MINUTES, safeInterval)
+                .putString(KEY_FOREX_WATCHED_PAIRS_JSON, !TextUtils.isEmpty(watchedPairsJson) ? watchedPairsJson : "[\"ALL\"]")
+                .putString(KEY_FOREX_LANGUAGE, !TextUtils.isEmpty(language) ? language : "en")
+                .apply();
+        if (!TextUtils.isEmpty(seenHashesJson)) {
+            appendForexSeenHashesJson(context, seenHashesJson);
+        }
+    }
+
+    public static synchronized boolean isForexMonitorEnabled(Context context) {
+        if (context == null) return true;
+        return prefs(context).getBoolean(KEY_FOREX_MONITOR_ENABLED, true);
+    }
+
+    public static synchronized int getForexIntervalMinutes(Context context) {
+        if (context == null) return 10;
+        int v = prefs(context).getInt(KEY_FOREX_INTERVAL_MINUTES, 10);
+        return Math.max(5, Math.min(120, v));
+    }
+
+    public static synchronized String getForexWatchedPairsJson(Context context) {
+        if (context == null) return "[\"ALL\"]";
+        return prefs(context).getString(KEY_FOREX_WATCHED_PAIRS_JSON, "[\"ALL\"]");
+    }
+
+    public static synchronized String getForexLanguage(Context context) {
+        if (context == null) return "en";
+        return prefs(context).getString(KEY_FOREX_LANGUAGE, "en");
+    }
+
+    public static synchronized long getForexLastCheckMs(Context context) {
+        if (context == null) return 0L;
+        return prefs(context).getLong(KEY_FOREX_LAST_CHECK_MS, 0L);
+    }
+
+    public static synchronized void setForexLastCheckMs(Context context, long tsMs) {
+        if (context == null || tsMs <= 0L) return;
+        prefs(context).edit().putLong(KEY_FOREX_LAST_CHECK_MS, tsMs).apply();
+    }
+
+    public static synchronized String getForexSeenHashesJson(Context context) {
+        if (context == null) return "[]";
+        return prefs(context).getString(KEY_FOREX_SEEN_HASHES_JSON, "[]");
+    }
+
+    public static synchronized void appendForexSeenHashesJson(Context context, String hashesJson) {
+        if (context == null || TextUtils.isEmpty(hashesJson)) return;
+        try {
+            org.json.JSONArray existing = new org.json.JSONArray(prefs(context).getString(KEY_FOREX_SEEN_HASHES_JSON, "[]"));
+            org.json.JSONArray incoming = new org.json.JSONArray(hashesJson);
+            java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<>();
+            for (int i = 0; i < existing.length(); i++) {
+                String h = existing.optString(i, "").trim();
+                if (!TextUtils.isEmpty(h)) set.add(h);
+            }
+            for (int i = 0; i < incoming.length(); i++) {
+                String h = incoming.optString(i, "").trim();
+                if (!TextUtils.isEmpty(h)) set.add(h);
+            }
+            org.json.JSONArray out = new org.json.JSONArray();
+            int skip = Math.max(0, set.size() - 400);
+            int idx = 0;
+            for (String h : set) {
+                if (idx++ >= skip) out.put(h);
+            }
+            prefs(context).edit().putString(KEY_FOREX_SEEN_HASHES_JSON, out.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static synchronized boolean isForexUpdateNotified(Context context, String updateId, String articleHashesJson) {
+        if (context == null) return false;
+        try {
+            org.json.JSONArray existing = new org.json.JSONArray(prefs(context).getString(KEY_FOREX_NOTIFIED_IDS_JSON, "[]"));
+            java.util.Set<String> set = new java.util.HashSet<>();
+            for (int i = 0; i < existing.length(); i++) {
+                String k = existing.optString(i, "").trim();
+                if (!TextUtils.isEmpty(k)) set.add(k);
+            }
+            if (!TextUtils.isEmpty(updateId) && set.contains("id:" + updateId)) {
+                return true;
+            }
+            if (!TextUtils.isEmpty(articleHashesJson)) {
+                org.json.JSONArray hashes = new org.json.JSONArray(articleHashesJson);
+                if (hashes.length() > 0) {
+                    boolean allSeen = true;
+                    for (int i = 0; i < hashes.length(); i++) {
+                        String h = hashes.optString(i, "").trim();
+                        if (!TextUtils.isEmpty(h) && !set.contains("h:" + h)) {
+                            allSeen = false;
+                            break;
+                        }
+                    }
+                    if (allSeen) return true;
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    public static synchronized void markForexUpdateNotified(Context context, String updateId, String articleHashesJson) {
+        if (context == null) return;
+        try {
+            org.json.JSONArray existing = new org.json.JSONArray(prefs(context).getString(KEY_FOREX_NOTIFIED_IDS_JSON, "[]"));
+            java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<>();
+            for (int i = 0; i < existing.length(); i++) {
+                String k = existing.optString(i, "").trim();
+                if (!TextUtils.isEmpty(k)) set.add(k);
+            }
+            if (!TextUtils.isEmpty(updateId)) {
+                set.add("id:" + updateId.trim());
+            }
+            if (!TextUtils.isEmpty(articleHashesJson)) {
+                org.json.JSONArray hashes = new org.json.JSONArray(articleHashesJson);
+                for (int i = 0; i < hashes.length(); i++) {
+                    String h = hashes.optString(i, "").trim();
+                    if (!TextUtils.isEmpty(h)) set.add("h:" + h);
+                }
+            }
+            org.json.JSONArray out = new org.json.JSONArray();
+            int skip = Math.max(0, set.size() - 500);
+            int idx = 0;
+            for (String k : set) {
+                if (idx++ >= skip) out.put(k);
+            }
+            prefs(context).edit().putString(KEY_FOREX_NOTIFIED_IDS_JSON, out.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static synchronized void addPendingForexUpdate(Context context, org.json.JSONObject updateObj) {
+        if (context == null || updateObj == null) return;
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(prefs(context).getString(KEY_FOREX_PENDING_UPDATES_JSON, "[]"));
+            String updateId = updateObj.optString("updateId", "");
+            boolean exists = false;
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject item = arr.optJSONObject(i);
+                if (item != null && updateId.equals(item.optString("updateId", ""))) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                arr.put(updateObj);
+                prefs(context).edit().putString(KEY_FOREX_PENDING_UPDATES_JSON, arr.toString()).apply();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public static synchronized String consumePendingForexUpdatesJson(Context context) {
+        if (context == null) return "[]";
+        try {
+            String raw = prefs(context).getString(KEY_FOREX_PENDING_UPDATES_JSON, "[]");
+            if (!TextUtils.isEmpty(raw) && !raw.equals("[]")) {
+                prefs(context).edit().putString(KEY_FOREX_PENDING_UPDATES_JSON, "[]").apply();
+            }
+            return raw;
+        } catch (Exception ignored) {
+            return "[]";
+        }
+    }
+
+    public static synchronized String peekPendingForexUpdatesJson(Context context) {
+        if (context == null) return "[]";
+        return prefs(context).getString(KEY_FOREX_PENDING_UPDATES_JSON, "[]");
+    }
+
+    public static synchronized void clearForexData(Context context) {
+        if (context == null) return;
+        prefs(context).edit()
+                .putString(KEY_FOREX_SEEN_HASHES_JSON, "[]")
+                .putString(KEY_FOREX_NOTIFIED_IDS_JSON, "[]")
+                .putString(KEY_FOREX_PENDING_UPDATES_JSON, "[]")
+                .putLong(KEY_FOREX_LAST_CHECK_MS, 0L)
+                .apply();
     }
 }

@@ -60,6 +60,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -71,6 +72,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class KevinAgentBridge {
 
@@ -79,6 +84,9 @@ public class KevinAgentBridge {
     private final Activity activity;
     private final WebView webView;
     private final Handler bridgeHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService nativeHttpExecutor = Executors.newCachedThreadPool();
+    private final ConcurrentHashMap<String, AtomicBoolean> activeNativeHttpCancels = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, HttpURLConnection> activeNativeHttpConns = new ConcurrentHashMap<>();
     private Equalizer systemEqualizer;
     private BassBoost systemBassBoost;
     private Virtualizer systemVirtualizer;
@@ -408,6 +416,70 @@ public class KevinAgentBridge {
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    @JavascriptInterface
+    public boolean showForexNotification(String title, String preview, String updateId) {
+        try {
+            return ForexBackgroundManager.showHeadsUpForexNotification(activity, title, preview, updateId, "");
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public void syncForexMonitorConfig(
+            boolean enabled,
+            int intervalMinutes,
+            String watchedPairsJson,
+            String language,
+            String seenHashesJson
+    ) {
+        try {
+            KevinAgentPrefs.setForexMonitorConfig(
+                    activity,
+                    enabled,
+                    intervalMinutes,
+                    watchedPairsJson,
+                    language,
+                    seenHashesJson
+            );
+            if (enabled) {
+                ForexBackgroundManager.scheduleNextCheck(activity);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    @JavascriptInterface
+    public void markForexUpdateNotified(String updateId, String articleHashesJson) {
+        try {
+            KevinAgentPrefs.markForexUpdateNotified(activity, updateId, articleHashesJson);
+        } catch (Throwable ignored) {}
+    }
+
+    @JavascriptInterface
+    public boolean isForexUpdateNotified(String updateId, String articleHashesJson) {
+        try {
+            return KevinAgentPrefs.isForexUpdateNotified(activity, updateId, articleHashesJson);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public String consumePendingForexUpdatesJson() {
+        try {
+            return KevinAgentPrefs.consumePendingForexUpdatesJson(activity);
+        } catch (Throwable t) {
+            return "[]";
+        }
+    }
+
+    @JavascriptInterface
+    public void clearForexData() {
+        try {
+            KevinAgentPrefs.clearForexData(activity);
+        } catch (Throwable ignored) {}
     }
 
     @JavascriptInterface
@@ -3046,5 +3118,212 @@ public class KevinAgentBridge {
             } catch (InterruptedException ignored) {}
         }
         return result[0] != null ? result[0] : "";
+    }
+
+    private void dispatchNativeHttpEvent(JSONObject payload) {
+        if (webView == null || payload == null) return;
+        try {
+            String quoted = JSONObject.quote(payload.toString());
+            webView.post(() ->
+                    webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('kevinNativeHttpEvent', { detail: JSON.parse(" + quoted + ") }))",
+                            null
+                    )
+            );
+        } catch (Throwable ignored) {}
+    }
+
+    private static String readAllFromStream(InputStream stream) {
+        if (stream == null) return "";
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            char[] buf = new char[4096];
+            int n;
+            while ((n = reader.read(buf)) != -1) {
+                sb.append(buf, 0, n);
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    @JavascriptInterface
+    public void cancelNativeHttpRequest(String requestId) {
+        if (TextUtils.isEmpty(requestId)) return;
+        AtomicBoolean cancelled = activeNativeHttpCancels.get(requestId);
+        if (cancelled != null) {
+            cancelled.set(true);
+        }
+        HttpURLConnection conn = activeNativeHttpConns.remove(requestId);
+        if (conn != null) {
+            nativeHttpExecutor.execute(() -> {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {}
+            });
+        }
+    }
+
+    @JavascriptInterface
+    public void startNativeHttpStream(String requestId, String urlStr, String method, String jsonBody, int timeoutMs) {
+        if (TextUtils.isEmpty(requestId) || TextUtils.isEmpty(urlStr)) return;
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        activeNativeHttpCancels.put(requestId, cancelled);
+        final int safeReadTimeout = Math.max(8000, Math.min(120000, timeoutMs > 0 ? timeoutMs : 45000));
+        final int safeConnectTimeout = Math.min(20000, safeReadTimeout);
+
+        nativeHttpExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(urlStr);
+                conn = (HttpURLConnection) url.openConnection();
+                activeNativeHttpConns.put(requestId, conn);
+                String safeMethod = !TextUtils.isEmpty(method) ? method.toUpperCase(Locale.ROOT) : "POST";
+                conn.setRequestMethod(safeMethod);
+                conn.setConnectTimeout(safeConnectTimeout);
+                conn.setReadTimeout(safeReadTimeout);
+                conn.setInstanceFollowRedirects(true);
+                conn.setRequestProperty("Accept", "application/x-ndjson, application/json, */*");
+                conn.setRequestProperty("Accept-Encoding", "identity");
+                conn.setRequestProperty("User-Agent", "IziAI-Android-Bridge/1.0");
+                if (!"GET".equals(safeMethod) && !"HEAD".equals(safeMethod) && jsonBody != null) {
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    conn.setDoOutput(true);
+                    byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+                    conn.setFixedLengthStreamingMode(bytes.length);
+                    try (OutputStream os = conn.getOutputStream()) {
+                        os.write(bytes);
+                    }
+                }
+
+                if (cancelled.get()) return;
+
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    JSONObject openEvt = new JSONObject();
+                    openEvt.put("requestId", requestId);
+                    openEvt.put("kind", "open");
+                    openEvt.put("status", code);
+                    dispatchNativeHttpEvent(openEvt);
+
+                    try (BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8), 2048)) {
+                        String line;
+                        while (!cancelled.get() && (line = reader.readLine()) != null) {
+                            if (line.trim().isEmpty()) continue;
+                            JSONObject lineEvt = new JSONObject();
+                            lineEvt.put("requestId", requestId);
+                            lineEvt.put("kind", "line");
+                            lineEvt.put("line", line);
+                            dispatchNativeHttpEvent(lineEvt);
+                        }
+                    }
+
+                    if (!cancelled.get()) {
+                        JSONObject endEvt = new JSONObject();
+                        endEvt.put("requestId", requestId);
+                        endEvt.put("kind", "end");
+                        endEvt.put("status", code);
+                        dispatchNativeHttpEvent(endEvt);
+                    }
+                } else {
+                    String errBody = readAllFromStream(conn.getErrorStream());
+                    if (TextUtils.isEmpty(errBody)) {
+                        errBody = readAllFromStream(conn.getInputStream());
+                    }
+                    JSONObject errEvt = new JSONObject();
+                    errEvt.put("requestId", requestId);
+                    errEvt.put("kind", "error");
+                    errEvt.put("status", code);
+                    errEvt.put("error", !TextUtils.isEmpty(errBody) ? errBody : ("HTTP " + code));
+                    dispatchNativeHttpEvent(errEvt);
+                }
+            } catch (Throwable t) {
+                if (!cancelled.get()) {
+                    try {
+                        JSONObject errEvt = new JSONObject();
+                        errEvt.put("requestId", requestId);
+                        errEvt.put("kind", "error");
+                        errEvt.put("status", 0);
+                        String msg = t.getMessage();
+                        errEvt.put("error", !TextUtils.isEmpty(msg) ? msg : t.getClass().getSimpleName());
+                        dispatchNativeHttpEvent(errEvt);
+                    } catch (Throwable ignored) {}
+                }
+            } finally {
+                activeNativeHttpCancels.remove(requestId);
+                activeNativeHttpConns.remove(requestId);
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void startNativeHttpRequest(String requestId, String urlStr, String method, String jsonBody, int timeoutMs) {
+        if (TextUtils.isEmpty(requestId) || TextUtils.isEmpty(urlStr)) return;
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        activeNativeHttpCancels.put(requestId, cancelled);
+        final int safeReadTimeout = Math.max(5000, Math.min(90000, timeoutMs > 0 ? timeoutMs : 30000));
+        final int safeConnectTimeout = Math.min(20000, safeReadTimeout);
+
+        nativeHttpExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(urlStr);
+                conn = (HttpURLConnection) url.openConnection();
+                activeNativeHttpConns.put(requestId, conn);
+                String safeMethod = !TextUtils.isEmpty(method) ? method.toUpperCase(Locale.ROOT) : "POST";
+                conn.setRequestMethod(safeMethod);
+                conn.setConnectTimeout(safeConnectTimeout);
+                conn.setReadTimeout(safeReadTimeout);
+                conn.setInstanceFollowRedirects(true);
+                conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+                conn.setRequestProperty("User-Agent", "IziAI-Android-Bridge/1.0");
+                if (!"GET".equals(safeMethod) && !"HEAD".equals(safeMethod) && jsonBody != null) {
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    conn.setDoOutput(true);
+                    byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+                    conn.setFixedLengthStreamingMode(bytes.length);
+                    try (OutputStream os = conn.getOutputStream()) {
+                        os.write(bytes);
+                    }
+                }
+
+                if (cancelled.get()) return;
+
+                int code = conn.getResponseCode();
+                InputStream stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+                if (stream == null && code >= 400) stream = conn.getInputStream();
+                String body = readAllFromStream(stream);
+
+                JSONObject resEvt = new JSONObject();
+                resEvt.put("requestId", requestId);
+                resEvt.put("kind", "response");
+                resEvt.put("status", code);
+                resEvt.put("body", body != null ? body : "");
+                dispatchNativeHttpEvent(resEvt);
+            } catch (Throwable t) {
+                if (!cancelled.get()) {
+                    try {
+                        JSONObject errEvt = new JSONObject();
+                        errEvt.put("requestId", requestId);
+                        errEvt.put("kind", "error");
+                        errEvt.put("status", 0);
+                        String msg = t.getMessage();
+                        errEvt.put("error", !TextUtils.isEmpty(msg) ? msg : t.getClass().getSimpleName());
+                        dispatchNativeHttpEvent(errEvt);
+                    } catch (Throwable ignored) {}
+                }
+            } finally {
+                activeNativeHttpCancels.remove(requestId);
+                activeNativeHttpConns.remove(requestId);
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
+            }
+        });
     }
 }

@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 contextBridge.exposeInMainWorld('IziDesktopBridge', {
   isElectron: true,
@@ -10,9 +10,16 @@ contextBridge.exposeInMainWorld('IziDesktopBridge', {
   isFullScreen: () => ipcRenderer.invoke('izi-window-is-fullscreen'),
   isMaximized: () => ipcRenderer.invoke('izi-window-is-maximized'),
   setTheme: (theme) => ipcRenderer.send('izi-set-theme', theme === 'dark' ? 'dark' : 'light'),
-  setZoomFactor: (factor) => ipcRenderer.send('izi-set-zoom-factor', Number(factor) || 1),
+  setZoomFactor: (factor) => {
+    const clamped = Math.max(0.25, Math.min(3.0, Number(factor) || 1));
+    try {
+      webFrame?.setZoomFactor?.(clamped);
+    } catch {}
+    ipcRenderer.send('izi-set-zoom-factor', clamped);
+  },
   getZoomFactor: () => ipcRenderer.invoke('izi-get-zoom-factor'),
   showNotification: (payload) => ipcRenderer.send('izi-show-notification', payload || {}),
+  setBadgeCount: (count) => ipcRenderer.send('izi-set-badge-count', Number(count) || 0),
   onFullScreenChange: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const handler = (_event, isFs) => callback(Boolean(isFs));

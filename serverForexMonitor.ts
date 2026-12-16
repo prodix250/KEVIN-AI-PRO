@@ -9,6 +9,7 @@ import {
   ForexMarketSource,
   ForexMarketUpdate,
   ForexMonitorLanguage,
+  XauUsdSpotQuote,
   normalizeForexLanguage,
   normalizeForexWatchedPairs,
   sanitizeForexSeenHashes,
@@ -38,10 +39,13 @@ const FOREX_SEEN_DISK_PATH = path.join(os.tmpdir(), 'izi-ai-forex-seen-v1.json')
 const MAX_PERSISTED_SEEN = 1500;
 const SEEN_RETENTION_MS = 45 * 60 * 1000;
 const ARTICLE_MAX_AGE_MS = 24 * 3600 * 1000;
-const SOURCE_TIMEOUT_MS = 5500;
+const SOURCE_TIMEOUT_MS = 4000;
+const GOLD_CACHE_TTL_MS = 20_000;
 
 const serverSeenHashes = new Map<string, number>();
 let seenStoreLoaded = false;
+let cachedGoldSpotQuote: XauUsdSpotQuote | null = null;
+let cachedGoldSpotFetchedAtMs = 0;
 
 const FOREX_MODELS_TO_TRY = [
   'gemini-4-hydrogen',
@@ -69,7 +73,10 @@ const PAIR_TAG_RULES: Array<{ tag: string; regex: RegExp }> = [
   { tag: 'EUR/USD', regex: /\b(?:eur\/?usd|eurusd|euro[-\s]dollar)\b/i },
   { tag: 'GBP/USD', regex: /\b(?:gbp\/?usd|gbpusd|cable|pound[-\s]dollar|sterling)\b/i },
   { tag: 'USD/JPY', regex: /\b(?:usd\/?jpy|usdjpy|dollar[-\s]yen|japanese\s+yen)\b/i },
-  { tag: 'XAU/USD', regex: /\b(?:xau\/?usd|xauusd|spot\s+gold|gold\s+price|bullion)\b/i },
+  {
+    tag: 'XAU/USD',
+    regex: /\b(?:xau\/?usd|xauusd|spot\s+gold|gold\s+price|gold\s+(?:rises?|falls?|drops?|slips?|climbs?|surges?|edges?|holds?|steady|retreats?|gains?|losses?|trades?|ticks?|jumps?|sinks?|rebounds?)|bullion)\b/i,
+  },
   { tag: 'DXY', regex: /\b(?:dxy|us\s+dollar\s+index|dollar\s+index|greenback)\b/i },
   {
     tag: 'CENTRAL_BANKS',
@@ -320,10 +327,13 @@ const FOREX_FEED_SPECS: ForexFeedSpec[] = [
   { url: 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258', fallbackDomain: 'cnbc.com', fallbackName: 'CNBC' },
   { url: 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=15839135', fallbackDomain: 'cnbc.com', fallbackName: 'CNBC' },
   { url: 'https://www.investing.com/rss/forex.rss', fallbackDomain: 'fxstreet.com', fallbackName: 'Investing FX' },
-  { url: 'https://feeds.finance.yahoo.com/rss/2.0/headline?s=EURUSD=X,GBPUSD=X,USDJPY=X,DX-Y.NYB', fallbackDomain: 'forexlive.com', fallbackName: 'Forex Feed' },
-  // Site-scoped feeds strictly constrained to the approved domains
+  { url: 'https://feeds.finance.yahoo.com/rss/2.0/headline?s=GC=F,EURUSD=X,GBPUSD=X,USDJPY=X,DX-Y.NYB', fallbackDomain: 'forexlive.com', fallbackName: 'Forex Feed' },
+  // Site-scoped feeds strictly constrained to the approved domains (including XAU/USD Gold spot news)
   {
     url: 'https://news.google.com/rss/search?q=(site:fxstreet.com+OR+site:forexlive.com+OR+site:dailyfx.com)+when:1d&hl=en&gl=US&ceid=US:en',
+  },
+  {
+    url: 'https://news.google.com/rss/search?q=(site:fxstreet.com+OR+site:forexlive.com+OR+site:reuters.com+OR+site:cnbc.com)+(XAU/USD+OR+%22spot+gold%22+OR+%22gold+price%22+OR+bullion)+when:1d&hl=en&gl=US&ceid=US:en',
   },
   {
     url: 'https://news.google.com/rss/search?q=(site:reuters.com+OR+site:cnbc.com+OR+site:bloomberg.com)+(forex+OR+EUR/USD+OR+GBP/USD+OR+USD/JPY+OR+XAU/USD+OR+DXY+OR+Fed+OR+ECB+OR+BOE+OR+BOJ+OR+PBOC+OR+RBI+OR+CPI+OR+PPI+OR+NFP+OR+PMI+OR+GDP+OR+%22bond+yields%22)+when:1d&hl=en&gl=US&ceid=US:en',
@@ -435,7 +445,7 @@ async function fetchDirectXmlFeed(spec: ForexFeedSpec): Promise<RawForexArticle[
 
 async function fetchRssViaJsonProxy(spec: ForexFeedSpec): Promise<RawForexArticle[]> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 7000);
+  const timer = setTimeout(() => controller.abort(), 4200);
   try {
     const proxyUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(spec.url)}`;
     const res = await fetch(proxyUrl, {
@@ -534,7 +544,204 @@ async function fetchForexFeedBatch(spec: ForexFeedSpec): Promise<RawForexArticle
   if (direct.length > 0) {
     return direct;
   }
+  if (spec.url.includes('news.google.com')) {
+    return [];
+  }
   return fetchRssViaJsonProxy(spec);
+}
+
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 3500): Promise<T | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+      },
+    });
+    if (!res.ok) return null;
+    return (await res.json().catch(() => null)) as T | null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function getLiveGoldXauUsdSpotQuote(force = false): Promise<XauUsdSpotQuote | null> {
+  const now = Date.now();
+  if (!force && cachedGoldSpotQuote && now - cachedGoldSpotFetchedAtMs < GOLD_CACHE_TTL_MS) {
+    return cachedGoldSpotQuote;
+  }
+
+  const [spotRes, comexRes] = await Promise.all([
+    fetchJsonWithTimeout<{
+      price?: number;
+      symbol?: string;
+      updatedAt?: string;
+    }>('https://api.gold-api.com/price/XAU', 3500),
+    fetchJsonWithTimeout<{
+      chart?: {
+        result?: Array<{
+          meta?: {
+            regularMarketPrice?: number;
+            fulldayChange?: number;
+            fulldayChangePercent?: number;
+            regularMarketChangePercent?: number;
+            chartPreviousClose?: number;
+            previousClose?: number;
+            regularMarketDayHigh?: number;
+            regularMarketDayLow?: number;
+          };
+        }>;
+      };
+    }>('https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=5m&range=1d', 3500),
+  ]);
+
+  const spotPrice =
+    typeof spotRes?.price === 'number' && Number.isFinite(spotRes.price) && spotRes.price > 500
+      ? Number(spotRes.price.toFixed(2))
+      : null;
+
+  const meta = comexRes?.chart?.result?.[0]?.meta;
+  const comexPrice =
+    typeof meta?.regularMarketPrice === 'number' && Number.isFinite(meta.regularMarketPrice) && meta.regularMarketPrice > 500
+      ? Number(meta.regularMarketPrice.toFixed(2))
+      : null;
+
+  const finalPrice = spotPrice ?? comexPrice;
+  if (!finalPrice) {
+    return cachedGoldSpotQuote;
+  }
+
+  const rawChangePct =
+    typeof meta?.fulldayChangePercent === 'number' && Number.isFinite(meta.fulldayChangePercent)
+      ? Number(meta.fulldayChangePercent.toFixed(2))
+      : typeof meta?.regularMarketChangePercent === 'number' && Number.isFinite(meta.regularMarketChangePercent)
+        ? Number(meta.regularMarketChangePercent.toFixed(2))
+        : undefined;
+
+  const rawChangeUsd =
+    typeof meta?.fulldayChange === 'number' && Number.isFinite(meta.fulldayChange)
+      ? Number(meta.fulldayChange.toFixed(2))
+      : undefined;
+
+  const dayHighUsd =
+    typeof meta?.regularMarketDayHigh === 'number' && Number.isFinite(meta.regularMarketDayHigh) && meta.regularMarketDayHigh > 500
+      ? Number(meta.regularMarketDayHigh.toFixed(2))
+      : undefined;
+
+  const dayLowUsd =
+    typeof meta?.regularMarketDayLow === 'number' && Number.isFinite(meta.regularMarketDayLow) && meta.regularMarketDayLow > 500
+      ? Number(meta.regularMarketDayLow.toFixed(2))
+      : undefined;
+
+  const trend: XauUsdSpotQuote['trend'] =
+    typeof rawChangePct === 'number'
+      ? rawChangePct >= 0.15
+        ? 'bullish'
+        : rawChangePct <= -0.15
+          ? 'bearish'
+          : 'neutral'
+      : 'neutral';
+
+  const quote: XauUsdSpotQuote = {
+    symbol: 'XAU/USD',
+    priceUsd: finalPrice,
+    ...(typeof rawChangeUsd === 'number' ? { changeUsd: rawChangeUsd } : {}),
+    ...(typeof rawChangePct === 'number' ? { changePercent: rawChangePct } : {}),
+    ...(typeof dayHighUsd === 'number' ? { dayHighUsd } : {}),
+    ...(typeof dayLowUsd === 'number' ? { dayLowUsd } : {}),
+    trend,
+    asOfKigali: formatKigaliDateTimeLabel(now),
+    fetchedAtMs: now,
+    sourceName: spotPrice ? 'Gold-API Spot (XAU/USD)' : 'Yahoo Finance COMEX Gold',
+    sourceUrl: spotPrice
+      ? 'https://www.fxstreet.com/rates-charts/xauusd'
+      : 'https://finance.yahoo.com/quote/GC=F/',
+  };
+
+  cachedGoldSpotQuote = quote;
+  cachedGoldSpotFetchedAtMs = now;
+  return quote;
+}
+
+function buildGoldSpotAiInsight(
+  gold: XauUsdSpotQuote,
+  articles: RawForexArticle[],
+  lang: ForexMonitorLanguage
+): string {
+  const isRw = lang === 'rw';
+  const pct = gold.changePercent;
+  const hasDxyOrFedCue = articles.some((a) =>
+    a.matchedTags.includes('DXY') || a.matchedTags.includes('CENTRAL_BANKS') || a.matchedTags.includes('MACRO')
+  );
+  const priceStr = `$${gold.priceUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  if (isRw) {
+    if (gold.trend === 'bullish' && typeof pct === 'number') {
+      return `Zahabu (XAU/USD) iri kuzamuka (+${pct.toFixed(2)}%) ikagera kuri ${priceStr}, ibigaragaza ubushake bw'abaguzi mu gihe isoko rihangayikishijwe n'imibare ya Macro${hasDxyOrFedCue ? ' hamwe n\'icyerekezo cya USD/Fed' : ''}; abashoramari bakwiye gucunga neza intera za resistance na Stop-Loss.`;
+    }
+    if (gold.trend === 'bearish' && typeof pct === 'number') {
+      return `Zahabu (XAU/USD) iri ku gitutu cyo kugabanyuka (${pct.toFixed(2)}%) kuri ${priceStr}${hasDxyOrFedCue ? ' bitewe n\'imbaraga z\'Idolari (DXY) cyangwa ibipimo bya Fed' : ''}; abashoramari barasabwa kwitondera intera ya support y'umunsi (${gold.dayLowUsd ? `$${gold.dayLowUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'day low'}) mbere yo gufata icyemezo.`;
+    }
+    return `Zahabu (XAU/USD) iri guhagarara hafi ya ${priceStr} itegereje icyerekezo gishya kivuye ku Idolari (DXY) n'amabanki nkuru; abashoramari bakwiye gutegereza breakout yemejwe no kurinda positions zabo.`;
+  }
+
+  if (gold.trend === 'bullish' && typeof pct === 'number') {
+    return `Gold (XAU/USD) is trading higher (+${pct.toFixed(2)}%) at ${priceStr}, reflecting safe-haven and dip-buying demand${hasDxyOrFedCue ? ' alongside USD/Fed rate sensitivity' : ''}; watch intraday resistance and protect gains with disciplined Stop-Loss placement.`;
+  }
+  if (gold.trend === 'bearish' && typeof pct === 'number') {
+    return `Gold (XAU/USD) is under selling pressure (${pct.toFixed(2)}%) near ${priceStr}${hasDxyOrFedCue ? ' as Dollar/yield catalysts weigh on bullion' : ''}; monitor key intraday support${gold.dayLowUsd ? ` around $${gold.dayLowUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''} before entering fresh trades.`;
+  }
+  return `Gold (XAU/USD) is consolidating near ${priceStr} ahead of fresh DXY and macro catalysts; wait for confirmed directional volume and keep strict risk management.`;
+}
+
+function buildGoldSpotSectionMarkdown(
+  gold: XauUsdSpotQuote,
+  sourceIdx: number,
+  articles: RawForexArticle[],
+  lang: ForexMonitorLanguage
+): string {
+  const isRw = lang === 'rw';
+  const priceStr = `$${gold.priceUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const arrow = gold.trend === 'bullish' ? '▲ Bullish' : gold.trend === 'bearish' ? '▼ Bearish' : '• Neutral';
+  const pctStr =
+    typeof gold.changePercent === 'number'
+      ? `${gold.changePercent > 0 ? '+' : ''}${gold.changePercent.toFixed(2)}%`
+      : '';
+  const chgUsdStr =
+    typeof gold.changeUsd === 'number'
+      ? `${gold.changeUsd > 0 ? '+' : gold.changeUsd < 0 ? '-' : ''}$${Math.abs(gold.changeUsd).toFixed(2)}`
+      : '';
+  const rangeStr =
+    typeof gold.dayLowUsd === 'number' && typeof gold.dayHighUsd === 'number'
+      ? isRw
+        ? `Range y'umunsi: $${gold.dayLowUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} – $${gold.dayHighUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+        : `Day range: $${gold.dayLowUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} – $${gold.dayHighUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      : '';
+
+  const detailParts = [
+    arrow,
+    [chgUsdStr, pctStr].filter(Boolean).join(' / '),
+    rangeStr,
+    gold.asOfKigali,
+  ].filter(Boolean);
+
+  const headline = isRw
+    ? `#### 🪙 **Zahabu (XAU/USD) Spot Live — ${priceStr}/oz**`
+    : `#### 🪙 **Gold (XAU/USD) Spot Live — ${priceStr}/oz**`;
+
+  const bodyLine = isRw
+    ? `Igiciro cya **XAU/USD** ku isoko muri aka kanya ni **${priceStr}** (${detailParts.join(' • ')}) [src:${sourceIdx}]`
+    : `Live **XAU/USD** spot price is **${priceStr}** (${detailParts.join(' • ')}) [src:${sourceIdx}]`;
+
+  const insightHeader = isRw ? 'Isesenguzi rya Izi AI' : 'Izi AI Market Insight';
+  const insightText = buildGoldSpotAiInsight(gold, articles, lang);
+
+  return `${headline}\n\n${bodyLine}\n\n> 💡 **${insightHeader}:** ${insightText}`;
 }
 
 function buildLanguageInstruction(lang: ForexMonitorLanguage): string {
@@ -546,48 +753,76 @@ function buildLanguageInstruction(lang: ForexMonitorLanguage): string {
   }
 }
 
+function detectSpecificPairsLabel(art: RawForexArticle): string {
+  const pairTags = (art.matchedTags || []).filter(
+    (t) => t !== 'FX' && t !== 'CENTRAL_BANKS' && t !== 'MACRO'
+  );
+  if (pairTags.length > 0) return pairTags.slice(0, 2).join(' na ');
+  const combined = `${art.title} ${art.description}`.toUpperCase();
+  if (combined.includes('EUR/USD') || combined.includes('EURUSD')) return 'EUR/USD';
+  if (combined.includes('GBP/USD') || combined.includes('GBPUSD')) return 'GBP/USD';
+  if (combined.includes('USD/JPY') || combined.includes('USDJPY')) return 'USD/JPY';
+  if (combined.includes('XAU/USD') || combined.includes('XAUUSD') || combined.includes('GOLD')) return 'XAU/USD';
+  if (combined.includes('DXY') || combined.includes('DOLLAR')) return 'DXY (USD)';
+  return 'ama pairs akomeye ya Forex';
+}
+
 function generateRuleBasedForexInsight(art: RawForexArticle, lang: ForexMonitorLanguage): string {
   const isRw = lang === 'rw';
   const tags = art.matchedTags || [];
+  const pairLabel = detectSpecificPairsLabel(art);
+  const textLower = `${art.title} ${art.description}`.toLowerCase();
+  const hasBearishCue = /\b(fall|falls|fell|drop|drops|dropped|slip|slips|slipped|decline|declines|declined|down|weak|weaker|loss|losses|sink|sinks|slide|slides|bearish|pressure|low|lows)\b/.test(textLower);
+  const hasBullishCue = /\b(rise|rises|rose|gain|gains|rally|rallies|rallied|climb|climbs|climbed|surge|surges|surged|jump|jumps|high|higher|strong|stronger|bullish|rebound|bounce)\b/.test(textLower);
 
   if (tags.includes('EUR/USD')) {
-    return isRw
-      ? 'Ibi birerekana ko EUR/USD ishobora guhura n\'ihindagurika rikomeye ry\'ibiciro (volatility); abashoramari barasabwa gucungira hafi urwego rw\'ibiciro rwa support na resistance hamwe n\'icyerekezo cy\'amabanki nkuru (ECB na Fed).'
-      : 'This suggests EUR/USD is vulnerable to elevated intraday volatility; traders should closely watch key technical support/resistance levels and upcoming central bank cues.';
+    if (isRw) {
+      return hasBearishCue
+        ? `Ibi bivuze ko isoko kuri ${pairLabel} rishobora gukomeza kugira igitutu cyo kugwa cyangwa ihindagurika rikomeye; abashoramari bakwiye kwitonda kandi bagacungira hafi intera za support na resistance z'umunsi.`
+        : hasBullishCue
+          ? `Ibi biragaragaza imbaraga za ${pairLabel} mu gihe gito, ariko abashoramari bakwiye kugenzura niba rishobora kuguma hejuru y'intera y'ibiciro bya resistance mbere yo gufata icyemezo.`
+          : `Ibi birerekana ko ${pairLabel} ishobora guhura n'ihindagurika rikomeye ry'ibiciro (volatility); abashoramari barasabwa gucungira hafi support na resistance hamwe n'icyerekezo cya ECB na Fed.`;
+    }
+    return hasBearishCue
+      ? `This suggests ${pairLabel} could remain under short-term downward pressure; traders should monitor key intraday support levels and ECB/Fed rate cues carefully.`
+      : `This indicates potential intraday volatility in ${pairLabel}; traders should watch key technical support/resistance zones and upcoming central bank cues.`;
   }
   if (tags.includes('XAU/USD')) {
-    return isRw
-      ? 'Zahabu (XAU/USD) ikomeje gukurikira cyane imbaraga z\'Idolari n\'inyungu z\'impapuro mvunjafaranga (US Treasury yields); abashoramari barasabwa kwitonda ku ntera z\'ihinduka ry\'isoko.'
-      : 'Gold (XAU/USD) remains acutely sensitive to Dollar index momentum and Treasury yields; traders should manage risk near multi-day swing pivot levels.';
+    if (isRw) {
+      return hasBearishCue
+        ? `Ibi bivuze ko zahabu (XAU/USD) ishobora kugabanyuka mu gihe gito bitewe n'imbaraga z'Idolari cyangwa inyungu z'impapuro mvunjafaranga (Treasury yields); abashoramari bakwiye gucunga neza Stop-Loss.`
+        : `Zahabu (XAU/USD) ikomeje gukurikira cyane imbaraga z'Idolari (DXY) n'inyungu z'impapuro mvunjafaranga; abashoramari barasabwa kwitonda ku ntera z'ihinduka ry'isoko.`;
+    }
+    return `Gold (XAU/USD) remains acutely sensitive to Dollar index momentum and US Treasury yields; traders should manage risk carefully around key swing levels.`;
   }
   if (tags.includes('DXY')) {
     return isRw
-      ? 'Icyerekezo cy\'Idolari rya Amerika (DXY) kiri kugira ingaruka zikomeye ku ma pairs yose y\'ingenzi; abashoramari bakwiye gucunga neza ibyago mbere y\'itangazwa ry\'imibare y\'ubukungu.'
-      : 'Dollar Index (DXY) momentum continues to drive sentiment across major currency pairs; maintain strict stops around major macroeconomic releases.';
+      ? `Icyerekezo cy'Idolari rya Amerika (DXY) kiri kugira ingaruka zikomeye ku ma pairs yose nka EUR/USD, GBP/USD na XAU/USD; abashoramari bakwiye kwitonda no gucunga ibyago mbere y'imibare mishya y'ubukungu.`
+      : `Dollar Index (DXY) momentum continues to steer sentiment across EUR/USD, GBP/USD, and gold; maintain disciplined risk controls ahead of key releases.`;
   }
   if (tags.includes('GBP/USD')) {
     return isRw
-      ? 'GBP/USD irakomeza kugengwa n\'ibipimo by\'ubukungu bw\'Ubwongereza na Bank of England; gucunga ibyago ku masaha y\'isoko rya London ni ngombwa cyane.'
-      : 'GBP/USD price action is driven by UK economic fundamentals and BoE policy expectations; monitor London session liquidity closely.';
+      ? `Ibi biragira ingaruka kuri ${pairLabel} bigendanye n'ubukungu bw'Ubwongereza na Bank of England; gucunga neza ingano y'ibyago mu masaha y'isoko rya London ni ingenzi cyane.`
+      : `GBP/USD price action remains tied to UK macro fundamentals and BoE expectations; watch London session liquidity and key pivot levels closely.`;
   }
   if (tags.includes('USD/JPY')) {
     return isRw
-      ? 'USD/JPY irakomeza kugengwa n\'itandukaniro ry\'inyungu hagati ya Fed na Bank of Japan (BoJ); witondere ubutumwa bw\'abategetsi ba Bank of Japan ku gaciro k\'iyeni.'
-      : 'USD/JPY continues tracking the US-Japan interest rate differential; stay alert to potential BoJ verbal intervention or policy commentary.';
+      ? `USD/JPY ikomeje kugengwa n'itandukaniro ry'inyungu hagati ya Fed na Bank of Japan (BoJ); abashoramari bakwiye kwitondera ihindagurika ritunguranye cyangwa ubutumwa bwa BoJ ku gaciro k'iyeni.`
+      : `USD/JPY continues tracking the US-Japan yield differential; stay alert for sudden volatility or BoJ policy commentary on yen weakness.`;
   }
   if (tags.includes('CENTRAL_BANKS')) {
     return isRw
-      ? 'Ibyemezo n\'amagambo y\'amabanki nkuru biri guha umurongo isoko; amadorari n\'ama currencies ahanganye bishobora guhita bihinduka vuba.'
-      : 'Central bank commentary and rate trajectories are steering broader foreign exchange sentiment; watch for rapid repricing in affected currency pairs.';
+      ? `Ibyemezo n'amagambo y'amabanki nkuru biri guha umurongo isoko rya ${pairLabel}; ibiciro bishobora guhita bihinduka vuba, bityo birasaba kwitonda mbere yo gufungura positions nini.`
+      : `Central bank signals are steering near-term expectations for ${pairLabel}; watch for sharp volatility spikes and protect open trades.`;
   }
   if (tags.includes('MACRO')) {
     return isRw
-      ? 'Imibare y\'ubukungu (Macro indicators) iri guhindura ibyitegererezo by\'isoko; abashoramari barasabwa kwirinda gufungura ingano nini z\'amasoko (position sizing).'
-      : 'Macroeconomic releases are shifting near-term rate outlooks; ensure disciplined risk sizing ahead of volatility spikes.';
+      ? `Imibare y'ubukungu (Macro data) iri guhindura icyerekezo cy'isoko kuri ${pairLabel}; abashoramari barasabwa kwirinda guhubuka no gucunga neza ibyago (risk management).`
+      : `Macroeconomic releases are shifting rate expectations around ${pairLabel}; ensure disciplined position sizing around market volatility.`;
   }
   return isRw
-    ? 'Ibi bivuze ko abashoramari bakwiye kwitonda ku ihindagurika ry\'isoko (market volatility) no gucunga neza ingano y\'ibyago (risk management).'
-    : 'Traders should factor in potential shifts in market sentiment and maintain tight risk controls across active currency holdings.';
+    ? `Ibi bivuze ko isoko rya ${pairLabel} rishobora kubona ihindagurika ry'ibiciro mu gihe gito; abashoramari bakwiye kwitonda kandi bakagendera ku bipimo byabo byo gucunga ibyago.`
+    : `This development may trigger short-term volatility across ${pairLabel}; traders should wait for confirmation around key levels and keep tight risk controls.`;
 }
 
 function buildFallbackForexBody(articles: RawForexArticle[], lang: ForexMonitorLanguage): string {
@@ -607,7 +842,8 @@ function buildFallbackForexBody(articles: RawForexArticle[], lang: ForexMonitorL
 
 export function cleanForexMarkdownText(raw: string): string {
   if (!raw) return '';
-  return raw
+  let text = raw
+    .replace(/\r\n/g, '\n')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')
@@ -618,25 +854,123 @@ export function cleanForexMarkdownText(raw: string): string {
     .replace(/\[Source:[^\]]+\]/gi, '')
     // Normalize excessive asterisks: 3 or more -> exactly 2
     .replace(/\*{3,}/g, '**')
-    // Fix spaces inside bold asterisks: ** text ** -> **text**
-    .replace(/\*\*\s+([^*\n]+?)\s+\*\*/g, '**$1**')
-    .replace(/\*\*\s+([^*\n]+?)\*\*/g, '**$1**')
-    .replace(/\*\*([^*\n]+?)\s+\*\*/g, '**$1**')
     // Ensure citations [src:N] have preceding space
-    .replace(/(\S)\[src:/gi, '$1 [src:')
-    // Remove standalone stray asterisks that break word formatting
-    .replace(/(^|\s)\*(?!\*|\w)(\s|$)/g, '$1$2')
-    // Ensure headlines start on a fresh paragraph with double newline
-    .replace(/([^\n])\n?(#{1,4}\s+|\*{2}[^*\n]{8,}\*{2})/g, '$1\n\n$2')
-    // Ensure body text after headline starts on a fresh paragraph
-    .replace(/(\*{2}[^*\n]{8,}\*{2})\s*(?!\n\n)([A-Za-z0-9💡📌])/g, '$1\n\n$2')
-    // Ensure AI Insight blocks have blank lines before and after
-    .replace(/([^\n])\n?(>?\s*💡\s*\*{0,2}(?:Isesenguzi|Izi AI|AI Market Insight)[^\n]*)/gi, '$1\n\n$2')
-    // Ensure divider lines have blank lines before and after
-    .replace(/([^\n])\n?(---\s*)\n?([^\n])/g, '$1\n\n---\n\n$3')
-    // Collapse excess blank lines to double newlines
+    .replace(/(\S)(\[{1,2}src:\s*[\d,\s]+\]{1,2})/gi, '$1 $2')
+    // Ensure markdown headings (#..####) always start on a new paragraph with blank line before them (never split inside ####)
+    .replace(/([^\n#])(?:[ \t]+|[ \t]*\n[ \t]*)(#{1,4}[ \t]+)/g, '$1\n\n$2')
+    // Ensure horizontal dividers (---) have blank lines before and after
+    .replace(/([^\n-])[ \t]*\n*[ \t]*(?:-{3,})[ \t]*\n*[ \t]*/g, '$1\n\n---\n\n')
+    .replace(/(^|\n)[ \t]*(?:-{3,})[ \t]*\n*([^\n-])/g, '$1---\n\n$2')
+    // Ensure AI Market Insight / Commentary blocks always start on a fresh paragraph
+    .replace(
+      /([^\n>💡\s])[ \t]*\n*[ \t]*((?:>[ \t]*)?(?:💡[ \t]*)?\*{0,2}(?:Isesenguzi\s+rya\s+Izi\s+AI|Izi\s+AI\s+Market\s+Insight|AI\s+Market\s+Insight)\b\s*:?)/gi,
+      '$1\n\n$2'
+    )
+    .replace(
+      /([^\n>\s])[ \t]*\n*[ \t]*((?:>[ \t]*)?💡[ \t]+(?!\*{0,2}(?:Isesenguzi\s+rya\s+Izi\s+AI|Izi\s+AI\s+Market\s+Insight|AI\s+Market\s+Insight)\b))/gi,
+      '$1\n\n$2'
+    )
+    // Normalize AI Insight lines into clean blockquotes
+    .replace(
+      /^[ \t]*(?:>[ \t]*)?(?:💡[ \t]*)?\*{0,2}(Isesenguzi\s+rya\s+Izi\s+AI|Izi\s+AI\s+Market\s+Insight|AI\s+Market\s+Insight)\s*:?\*{0,2}[ \t]*/gim,
+      '> 💡 **$1:** '
+    )
+    // Ensure inline stories or headings right after a [src:N] citation break into a new paragraph
+    .replace(
+      /(\[{1,2}src:\s*[\d,\s]+\]{1,2}[.!?]?)[ \t]*(?=(?:#{1,4}\s|\*{2}(?:[^*\n:]*\s+[^*\n:]*|[^*\n:]{10,})\*{2}|---|>|💡|\d{1,2}\.\s+\*\*))/gi,
+      '$1\n\n'
+    )
+    // Split numbered story headers stuck inline or on single newline
+    .replace(/([^\n])[ \t]*\n*[ \t]*(\d{1,2}\.\s+\*{2}[^*\n]{8,}\*{2})/g, '$1\n\n$2')
+    // Split heading + body on same line (e.g. #### 📌 **Headline** Summary)
+    .replace(/^(#{1,4}[ \t]+(?:📌[ \t]*)?\*\*[^*\n]+\*\*)[ \t]+(?=\S)/gm, '$1\n\n')
+    // Split multi-word bold headline stuck to body text on the SAME line (only at line start, excluding blockquotes/lists/colons)
+    .replace(/^(?![ \t]*(?:>|[-*][ \t]+|\d+[.)][ \t]+))(\*{2}[^*\n:]+?[ \t]+[^*\n:]+?\*{2})[ \t]+(?=[A-Za-z0-9(\["'💡📌])/gm, '$1\n\n');
+
+  // Convert any remaining single newlines between distinct non-list/non-table/non-blockquote lines into blank lines
+  const rawLines = text.split('\n');
+  const outLines: string[] = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const curr = rawLines[i].trimEnd();
+    outLines.push(curr);
+    if (i < rawLines.length - 1) {
+      const next = rawLines[i + 1].trimStart();
+      if (curr.trim().length > 0 && next.trim().length > 0) {
+        const isCurrList = /^\s*(?:[-*+]|\d+[.)])\s/.test(curr);
+        const isNextList = /^\s*(?:[-*+]|\d+[.)])\s/.test(next);
+        const isCurrTable = /^\s*\|/.test(curr);
+        const isNextTable = /^\s*\|/.test(next);
+        const isCurrQuote = /^\s*>/.test(curr);
+        const isNextQuote = /^\s*>/.test(next);
+        if (
+          !(isCurrList && isNextList) &&
+          !(isCurrTable && isNextTable) &&
+          !(isCurrQuote && isNextQuote)
+        ) {
+          outLines.push('');
+        }
+      }
+    }
+  }
+
+  return outLines
+    .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+function extractFirstSrcIndex(block: string, fallbackIdx: number, maxLen: number): number {
+  const m = block.match(/\[{1,2}src:\s*(\d+)/i);
+  if (m) {
+    const parsed = parseInt(m[1], 10);
+    if (Number.isFinite(parsed) && parsed >= 0 && parsed < maxLen) {
+      return parsed;
+    }
+  }
+  return Math.min(Math.max(0, fallbackIdx), Math.max(0, maxLen - 1));
+}
+
+function ensurePerStoryForexInsight(
+  formattedText: string,
+  articles: RawForexArticle[],
+  lang: ForexMonitorLanguage
+): string {
+  const cleaned = cleanForexMarkdownText(formattedText);
+  if (!cleaned) return '';
+
+  const isRw = lang === 'rw';
+  const insightHeader = isRw ? 'Isesenguzi rya Izi AI' : 'Izi AI Market Insight';
+  const insightRegex = /(?:Isesenguzi\s+rya\s+Izi\s+AI|Izi\s+AI\s+Market\s+Insight|AI\s+Market\s+Insight)/i;
+
+  let blocks = cleaned
+    .split(/\n{2,}---\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+
+  if (blocks.length === 1 && articles.length > 1) {
+    const splitByHeading = cleaned
+      .split(/\n{2,}(?=#{1,4}\s+📌|\*{2}[^*\n]{12,}\*{2})/)
+      .map((b) => b.trim())
+      .filter(Boolean);
+    if (splitByHeading.length > 1) {
+      blocks = splitByHeading;
+    }
+  }
+
+  const enrichedBlocks = blocks.map((block, idx) => {
+    if (insightRegex.test(block)) {
+      return block;
+    }
+    if (articles.length === 0) {
+      return block;
+    }
+    const artIdx = extractFirstSrcIndex(block, idx, articles.length);
+    const matchedArticle = articles[artIdx] || articles[0];
+    const insight = generateRuleBasedForexInsight(matchedArticle, lang);
+    return `${block}\n\n> 💡 **${insightHeader}:** ${insight}`;
+  });
+
+  return cleanForexMarkdownText(enrichedBlocks.join('\n\n---\n\n'));
 }
 
 function sanitizeForexModelText(raw: string): string {
@@ -652,10 +986,18 @@ function buildForexPreview(body: string): string {
   return clean.length > 140 ? `${clean.slice(0, 137)}...` : clean;
 }
 
-function buildForexUpdateTitle(articles: RawForexArticle[], lang: ForexMonitorLanguage): string {
-  const uniqueTags = Array.from(new Set(articles.flatMap((a) => a.matchedTags))).filter((t) => t !== 'FX').slice(0, 3);
+function buildForexUpdateTitle(
+  articles: RawForexArticle[],
+  lang: ForexMonitorLanguage,
+  goldSpot?: XauUsdSpotQuote | null
+): string {
+  const rawTags = articles.flatMap((a) => a.matchedTags);
+  if (goldSpot && !rawTags.includes('XAU/USD')) {
+    rawTags.unshift('XAU/USD');
+  }
+  const uniqueTags = Array.from(new Set(rawTags)).filter((t) => t !== 'FX').slice(0, 3);
   const tagSummary = uniqueTags.length > 0 ? uniqueTags.join(' · ') : 'FX & Macro';
-  const latestKigali = articles[0]?.kigaliDateTime || formatKigaliDateTimeLabel(Date.now());
+  const latestKigali = articles[0]?.kigaliDateTime || goldSpot?.asOfKigali || formatKigaliDateTimeLabel(Date.now());
   if (lang === 'rw') return `💱 Forex Live (${tagSummary}) • ${latestKigali}`;
   return `💱 Forex Update (${tagSummary}) • ${latestKigali}`;
 }
@@ -680,6 +1022,7 @@ export async function pollForexMarketUpdates(params: {
   watchedPairs?: string[];
   language?: string;
   force?: boolean;
+  clientHasMessages?: boolean;
   customApiKeys?: string | string[];
   getServerApiKeys: (customKeys?: string | string[]) => string[];
 }): Promise<{
@@ -689,6 +1032,7 @@ export async function pollForexMarketUpdates(params: {
   scannedCount: number;
   updates: ForexMarketUpdate[];
   seenHashesAdded: string[];
+  goldSpot: XauUsdSpotQuote | null;
 }> {
   loadSeenStore();
   const checkedAtMs = Date.now();
@@ -697,34 +1041,81 @@ export async function pollForexMarketUpdates(params: {
   const language = normalizeForexLanguage(params.language);
   const clientSeenSet = new Set(sanitizeForexSeenHashes(params.seenHashes));
 
-  const batches = await Promise.all(FOREX_FEED_SPECS.map((spec) => fetchForexFeedBatch(spec)));
+  const [batches, goldSpot] = await Promise.all([
+    Promise.all(FOREX_FEED_SPECS.map((spec) => fetchForexFeedBatch(spec))),
+    getLiveGoldXauUsdSpotQuote(Boolean(params.force)),
+  ]);
   const flatArticles = batches.flat();
 
   // Deduplicate across feeds, server cache, and client-supplied hashes
-  const cycleSeenTitles = new Set<string>();
-  const cycleSeenUrls = new Set<string>();
-  const unseenArticles: RawForexArticle[] = [];
+  const collectMatchingArticles = (ignoreClientSeen: boolean): RawForexArticle[] => {
+    const cycleSeenTitles = new Set<string>();
+    const cycleSeenUrls = new Set<string>();
+    const matched: RawForexArticle[] = [];
+
+    for (const art of flatArticles) {
+      if (cycleSeenUrls.has(art.urlHash) || cycleSeenTitles.has(art.titleHash)) continue;
+      if (!ignoreClientSeen && (clientSeenSet.has(art.urlHash) || clientSeenSet.has(art.titleHash))) continue;
+      if (!params.force && (serverSeenHashes.has(art.urlHash) || serverSeenHashes.has(art.titleHash))) continue;
+
+      if (!watchedPairs.includes('ALL')) {
+        const matchesFilter = watchedPairs.some((f) => art.matchedTags.includes(f));
+        if (!matchesFilter) continue;
+      }
+
+      cycleSeenUrls.add(art.urlHash);
+      cycleSeenTitles.add(art.titleHash);
+      matched.push(art);
+    }
+    return matched;
+  };
 
   flatArticles.sort((a, b) => b.pubMs - a.pubMs);
 
-  for (const art of flatArticles) {
-    if (cycleSeenUrls.has(art.urlHash) || cycleSeenTitles.has(art.titleHash)) continue;
-    if (clientSeenSet.has(art.urlHash) || clientSeenSet.has(art.titleHash)) continue;
-    if (!params.force && (serverSeenHashes.has(art.urlHash) || serverSeenHashes.has(art.titleHash))) continue;
+  let unseenArticles = collectMatchingArticles(false);
 
-    // Pair / Macro filter check
-    if (!watchedPairs.includes('ALL')) {
-      const matchesFilter = watchedPairs.some((f) => art.matchedTags.includes(f));
-      if (!matchesFilter) continue;
-    }
-
-    cycleSeenUrls.add(art.urlHash);
-    cycleSeenTitles.add(art.titleHash);
-    unseenArticles.push(art);
+  // If the user forced a check while their Forex chat thread is completely empty,
+  // allow surfacing the latest verified stories + live Gold spot immediately.
+  if (unseenArticles.length === 0 && params.force && params.clientHasMessages === false) {
+    unseenArticles = collectMatchingArticles(true);
   }
 
-  // Silent cycle: skip completely when zero unseen verified items exist
+  // If still 0 unseen articles:
+  // - If thread is empty on force and live Gold spot is available, emit a live XAU/USD snapshot update.
+  // - Otherwise skip silent cycle cleanly while returning latest goldSpot for the live header ticker.
   if (unseenArticles.length === 0) {
+    if (params.force && params.clientHasMessages === false && goldSpot) {
+      const goldSource: ForexMarketSource = {
+        title: `${goldSpot.sourceName} (${goldSpot.asOfKigali}) — XAU/USD Spot Live`,
+        url: goldSpot.sourceUrl,
+        domain: 'fxstreet.com',
+        publisherName: goldSpot.sourceName,
+      };
+      const goldOnlyBody = cleanForexMarkdownText(buildGoldSpotSectionMarkdown(goldSpot, 0, [], language));
+      const updateId = `fx_gold_${Math.floor(checkedAtMs / 60_000)}`;
+      const goldUpdate: ForexMarketUpdate = {
+        updateId,
+        title: buildForexUpdateTitle([], language, goldSpot),
+        preview: buildForexPreview(goldOnlyBody),
+        body: goldOnlyBody,
+        kigaliTimestamp: goldSpot.asOfKigali,
+        publishedAtMs: checkedAtMs,
+        matchedTags: ['XAU/USD'],
+        articleHashes: [],
+        sources: [goldSource],
+        goldSpot,
+      };
+      return {
+        status: 'ok',
+        checkedAtMs,
+        kigaliNow,
+        scannedCount: flatArticles.length,
+        updates: [goldUpdate],
+        seenHashesAdded: [],
+        goldSpot,
+      };
+    }
+
     return {
       status: 'no_new_updates',
       checkedAtMs,
@@ -732,6 +1123,7 @@ export async function pollForexMarketUpdates(params: {
       scannedCount: flatArticles.length,
       updates: [],
       seenHashesAdded: [],
+      goldSpot,
     };
   }
 
@@ -772,89 +1164,42 @@ export async function pollForexMarketUpdates(params: {
 
   const apiKeys = params.getServerApiKeys(params.customApiKeys).filter((k) => k && !invalidForexApiKeys.has(k));
   if (apiKeys.length > 0) {
-    const contextBlock = resolvedArticles
-      .map((art, idx) => {
-        const descLine = art.description ? `\n   Snippet: ${art.description}` : '';
-        return `[src:${idx}] Publisher: ${art.sourceName} (${art.domain})\n   Headline: ${art.title}${descLine}\n   Timestamp (${KIGALI_TIMEZONE}): ${art.kigaliDateTime}`;
-      })
-      .join('\n\n');
-
-    const systemInstruction = `You are the automated Forex Market News and Trading Analyst engine for Izi AI.
-STRICT FORMATTING & ANALYSIS RULES:
-- ${buildLanguageInstruction(language)}
-- Report ONLY verified market-moving facts explicitly present in the items below.
-- Preserve ALL numbers verbatim using exact digits, price levels, percentages, basis points (bps), magnitude abbreviations ($M vs $B), and exact Africa/Kigali (CAT) timestamps.
-- FOR EVERY STORY, ALWAYS PRODUCE THREE DISTINCT BLOCKS SEPARATED BY BLANK LINES:
-  1. Headline block on its own line:
-     #### 📌 **[Exact Headline]**
-  2. Fact summary paragraph detailing exact price movements, market levels, central bank context, or data releases, ending with its citation token [src:N].
-  3. AI commentary block on its own line:
-     - In Kinyarwanda: > 💡 **Isesenguzi rya Izi AI:** [Provide a smart, 1-2 sentence actionable trader analysis on what this news means for currency pair volatility, market sentiment, support/resistance, or trader caution, without guaranteed buy/sell signals].
-     - In English: > 💡 **Izi AI Market Insight:** [Provide a smart, 1-2 sentence actionable trader analysis on currency pair volatility, market sentiment, key support/resistance levels, or risk considerations, without guaranteed buy/sell signals].
-  4. Separate consecutive stories with a blank line and '---' divider.
-- NEVER put multiple stories together inline or in a single paragraph. Every headline, every summary, and every AI commentary MUST be on its own separated paragraph.
-- NEVER include raw URLs, markdown links, [Source: ...] text, or rumors. Keep output clean and crisp.`;
-
-    let generatedText = '';
-    outer: for (const model of FOREX_MODELS_TO_TRY) {
-      for (const key of apiKeys) {
-        if (invalidForexApiKeys.has(key)) continue;
-        const comboKey = `${key.slice(-8)}:${model}`;
-        if (Date.now() < (forexComboCooldownUntil.get(comboKey) || 0)) continue;
-
-        try {
-          const ai = new GoogleGenAI({
-            apiKey: key,
-            httpOptions: {
-              apiVersion: 'v1beta',
-              headers: { 'User-Agent': 'aistudio-build' },
-            },
-          });
-          const res = await Promise.race([
-            ai.models.generateContent({
-              model,
-              contents: `Current Africa/Kigali time: ${kigaliNow}\n\nVerified new Forex & macro releases:\n\n${contextBlock}`,
-              config: {
-                systemInstruction,
-                ...(model === 'gemini-4-hydrogen'
-                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                  : model === 'gemini-3.1-flash-lite'
-                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
-                    : {}),
-              },
-            }),
-            new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Forex summary timeout')), 12000)),
-          ]);
-          const candidate = sanitizeForexModelText(res.text || '');
-          if (candidate && candidate.length >= 40) {
-            generatedText = candidate;
-            break outer;
-          }
-        } catch (err: any) {
-          const rawErr = String(err?.message || err || '').toLowerCase();
-          const status = Number(err?.status || err?.code || 0) || 0;
-          if (status === 400 || status === 403 || /api_key_invalid|api key not valid/i.test(rawErr)) {
-            invalidForexApiKeys.add(key);
-          } else if (status === 429 || /quota|resource_exhausted|rate/i.test(rawErr)) {
-            forexComboCooldownUntil.set(comboKey, Date.now() + 10 * 60_000);
-          } else if (status === 404 || /not_found/i.test(rawErr)) {
-            forexComboCooldownUntil.set(comboKey, Date.now() + 60 * 60_000);
-          }
-        }
-      }
-    }
-
-    if (generatedText) {
-      formattedBody = generatedText;
+    const generated = await runAiForexMarketAnalysis({
+      articles: resolvedArticles,
+      language,
+      kigaliNow,
+      apiKeys,
+      goldSpot,
+    });
+    if (generated) {
+      formattedBody = generated;
     }
   }
 
+  // Always include live Gold (XAU/USD) spot price & AI commentary when available
+  if (goldSpot) {
+    const goldSourceIdx = sources.length;
+    sources.push({
+      title: `${goldSpot.sourceName} (${goldSpot.asOfKigali}) — XAU/USD Live Spot`,
+      url: goldSpot.sourceUrl,
+      domain: 'fxstreet.com',
+      publisherName: goldSpot.sourceName,
+    });
+    const goldSection = buildGoldSpotSectionMarkdown(goldSpot, goldSourceIdx, resolvedArticles, language);
+    formattedBody = cleanForexMarkdownText(`${goldSection}\n\n---\n\n${formattedBody}`);
+  }
+
   const updateId = `fx_${sha256Short(seenHashesAdded.join('|') + '|' + resolvedArticles[0].pubMs).slice(0, 16)}`;
-  const matchedTags = Array.from(new Set(resolvedArticles.flatMap((a) => a.matchedTags)));
+  const matchedTags = Array.from(
+    new Set([
+      ...(goldSpot ? ['XAU/USD'] : []),
+      ...resolvedArticles.flatMap((a) => a.matchedTags),
+    ])
+  );
 
   const update: ForexMarketUpdate = {
     updateId,
-    title: buildForexUpdateTitle(resolvedArticles, language),
+    title: buildForexUpdateTitle(resolvedArticles, language, goldSpot),
     preview: buildForexPreview(formattedBody),
     body: formattedBody,
     kigaliTimestamp: resolvedArticles[0].kigaliDateTime || kigaliNow,
@@ -862,6 +1207,7 @@ STRICT FORMATTING & ANALYSIS RULES:
     matchedTags,
     articleHashes: seenHashesAdded,
     sources,
+    goldSpot,
   };
 
   return {
@@ -871,5 +1217,176 @@ STRICT FORMATTING & ANALYSIS RULES:
     scannedCount: flatArticles.length,
     updates: [update],
     seenHashesAdded,
+    goldSpot,
+  };
+}
+
+async function runAiForexMarketAnalysis(opts: {
+  articles: RawForexArticle[];
+  language: ForexMonitorLanguage;
+  kigaliNow: string;
+  apiKeys: string[];
+  goldSpot?: XauUsdSpotQuote | null;
+}): Promise<string> {
+  const { articles, language, kigaliNow, apiKeys, goldSpot } = opts;
+  if (articles.length === 0 || apiKeys.length === 0) return '';
+
+  const contextBlock = articles
+    .map((art, idx) => {
+      const descLine = art.description ? `\n   Snippet: ${art.description}` : '';
+      return `[src:${idx}] Publisher: ${art.sourceName} (${art.domain})\n   Headline: ${art.title}${descLine}\n   Timestamp (${KIGALI_TIMEZONE}): ${art.kigaliDateTime}`;
+    })
+    .join('\n\n');
+
+  const goldContextLine = goldSpot
+    ? `\nVerified Live Gold (XAU/USD) Spot Reference: $${goldSpot.priceUsd.toFixed(2)} (${
+        typeof goldSpot.changePercent === 'number'
+          ? `${goldSpot.changePercent >= 0 ? '+' : ''}${goldSpot.changePercent.toFixed(2)}%`
+          : goldSpot.trend
+      }, as of ${goldSpot.asOfKigali})`
+    : '';
+
+  const systemInstruction = `You are the automated Forex Market News and Trading Analyst engine for Izi AI.
+STRICT FORMATTING & ANALYSIS RULES:
+- ${buildLanguageInstruction(language)}
+- Report ONLY verified market-moving facts explicitly present in the items below.
+- Preserve ALL numbers verbatim using exact digits, price levels, percentages, basis points (bps), magnitude abbreviations ($M vs $B), and exact Africa/Kigali (CAT) timestamps.
+- FOR EVERY SINGLE STORY BELOW, YOU MUST OUTPUT THREE DISTINCT PARAGRAPHS SEPARATED BY BLANK LINES (\\n\\n):
+  1. Headline on its own line:
+     #### 📌 **[Translated/Clean Headline]**
+     (blank line)
+  2. Fact summary paragraph detailing exact price movements, market levels, central bank context, or data releases, ending with its citation token [src:N].
+     (blank line)
+  3. AI commentary & market analysis in its own blockquote paragraph:
+     - In Kinyarwanda: > 💡 **Isesenguzi rya Izi AI:** [Andika isesenguzi ryiza ry'interuro 1-2 risobanura icyo aya makuru avuze ku isoko, nk'uko pair ishobora gukomeza kugwa/kuzamuka, volatility, cyangwa icyo abashoramari bakwiye kwitondera, utanga amakuru afite umumaro kuri trader ariko udasezeranya inyungu zidakuka].
+     - In English: > 💡 **Izi AI Market Insight:** [Provide a sharp, 1-2 sentence trader commentary analyzing what this news means for pair direction, intraday volatility, support/resistance, or risk caution without guaranteed buy/sell promises].
+- Separate consecutive stories with a blank line, a divider '---', and another blank line (\\n\\n---\\n\\n).
+- NEVER put multiple stories together inline or on the same line, and NEVER omit the AI commentary block on ANY story.
+- NEVER include raw URLs, markdown links, [Source: ...] text, or rumors. Keep output crisp and interactive.`;
+
+  const deadlineMs = Date.now() + 9000;
+  let attempts = 0;
+
+  for (const model of FOREX_MODELS_TO_TRY) {
+    for (const key of apiKeys) {
+      if (attempts >= 3 || Date.now() >= deadlineMs) return '';
+      if (invalidForexApiKeys.has(key)) continue;
+      const comboKey = `${key.slice(-8)}:${model}`;
+      if (Date.now() < (forexComboCooldownUntil.get(comboKey) || 0)) continue;
+
+      attempts++;
+      const remainingMs = Math.max(2500, Math.min(7500, deadlineMs - Date.now()));
+      try {
+        const ai = new GoogleGenAI({
+          apiKey: key,
+          httpOptions: {
+            apiVersion: 'v1beta',
+            headers: { 'User-Agent': 'aistudio-build' },
+          },
+        });
+        const genPromise = ai.models.generateContent({
+          model,
+          contents: `Current Africa/Kigali time: ${kigaliNow}${goldContextLine}\n\nVerified new Forex & macro releases:\n\n${contextBlock}`,
+          config: {
+            systemInstruction,
+            ...(model === 'gemini-4-hydrogen'
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : model === 'gemini-3.1-flash-lite'
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+                : {}),
+          },
+        });
+        genPromise.catch(() => {});
+        const res = await Promise.race([
+          genPromise,
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Forex summary timeout')), remainingMs)),
+        ]);
+        const candidate = sanitizeForexModelText(res.text || '');
+        if (candidate && candidate.length >= 40) {
+          return ensurePerStoryForexInsight(candidate, articles, language);
+        }
+      } catch (err: any) {
+        const rawErr = String(err?.message || err || '').toLowerCase();
+        const status = Number(err?.status || err?.code || 0) || 0;
+        if (status === 400 || status === 403 || /api_key_invalid|api key not valid/i.test(rawErr)) {
+          invalidForexApiKeys.add(key);
+        } else if (status === 429 || /quota|resource_exhausted|rate/i.test(rawErr)) {
+          forexComboCooldownUntil.set(comboKey, Date.now() + 10 * 60_000);
+        } else if (status === 404 || /not_found/i.test(rawErr)) {
+          forexComboCooldownUntil.set(comboKey, Date.now() + 60 * 60_000);
+        }
+      }
+    }
+  }
+  return '';
+}
+
+export async function analyzeClientForexArticles(params: {
+  articles: Array<{
+    title?: string;
+    description?: string;
+    url?: string;
+    domain?: string;
+    publisherName?: string;
+    kigaliDateTime?: string;
+    matchedTags?: string[];
+  }>;
+  language?: string;
+  customApiKeys?: string | string[];
+  getServerApiKeys: (customKeys?: string | string[]) => string[];
+}): Promise<{ body: string; preview: string; goldSpot: XauUsdSpotQuote | null }> {
+  const language = normalizeForexLanguage(params.language);
+  const kigaliNow = formatKigaliDateTimeLabel(Date.now());
+  const normalized: RawForexArticle[] = (Array.isArray(params.articles) ? params.articles : [])
+    .slice(0, 4)
+    .map((a, idx) => {
+      const title = stripPublisherSuffix(String(a?.title || '').trim());
+      const desc = String(a?.description || '').trim().slice(0, 700);
+      const combined = `${title} ${desc}`;
+      const matchedTags = Array.isArray(a?.matchedTags) && a.matchedTags.length > 0
+        ? a.matchedTags.map((t) => String(t))
+        : extractMatchedForexTags(combined);
+      return {
+        title: title || `Forex Market Update ${idx + 1}`,
+        description: desc,
+        url: String(a?.url || ''),
+        pubDateRaw: '',
+        pubMs: Date.now(),
+        kigaliDateTime: String(a?.kigaliDateTime || kigaliNow),
+        sourceName: String(a?.publisherName || a?.domain || 'Forex Feed'),
+        domain: String(a?.domain || 'fxstreet.com'),
+        matchedTags: matchedTags.length > 0 ? matchedTags : ['FX'],
+        urlHash: '',
+        titleHash: '',
+      };
+    });
+
+  const goldSpot = await getLiveGoldXauUsdSpotQuote(false);
+
+  if (normalized.length === 0) {
+    return { body: '', preview: '', goldSpot };
+  }
+
+  const fallbackBody = buildFallbackForexBody(normalized, language);
+  let finalBody = fallbackBody;
+
+  const apiKeys = params.getServerApiKeys(params.customApiKeys).filter((k) => k && !invalidForexApiKeys.has(k));
+  if (apiKeys.length > 0) {
+    const generated = await runAiForexMarketAnalysis({
+      articles: normalized,
+      language,
+      kigaliNow,
+      apiKeys,
+      goldSpot,
+    });
+    if (generated) {
+      finalBody = generated;
+    }
+  }
+
+  return {
+    body: finalBody,
+    preview: buildForexPreview(finalBody),
+    goldSpot,
   };
 }

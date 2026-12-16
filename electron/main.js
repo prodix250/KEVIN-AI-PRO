@@ -503,28 +503,73 @@ function registerIpcHandlers() {
     return mainWindow.webContents.getZoomFactor();
   });
 
+  const recentNotificationTags = new Map();
+
   ipcMain.on('izi-show-notification', (_event, payload) => {
     try {
-      if (!Notification.isSupported()) return;
       const title = String(payload?.title || 'Izi AI').trim();
       const body = String(payload?.body || '').trim();
-      const tag = payload?.tag ? String(payload.tag) : '';
-      const notif = new Notification({
-        title,
-        body,
-        icon: getAppIcon(),
-        silent: false,
-      });
-      notif.on('click', () => {
-        showMainWindow();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('izi-notification-clicked', { tag });
+      const tag = payload?.tag ? String(payload.tag).trim() : '';
+
+      if (tag) {
+        const now = Date.now();
+        if (recentNotificationTags.has(tag)) {
+          return;
         }
-      });
-      notif.show();
+        recentNotificationTags.set(tag, now);
+        if (recentNotificationTags.size > 400) {
+          const oldestKey = recentNotificationTags.keys().next().value;
+          if (oldestKey) recentNotificationTags.delete(oldestKey);
+        }
+      }
+
+      const appIcon = getAppIcon();
+      const hasValidIcon = Boolean(appIcon && typeof appIcon.isEmpty === 'function' && !appIcon.isEmpty());
+
+      if (Notification.isSupported()) {
+        const notif = new Notification({
+          title,
+          body,
+          ...(hasValidIcon ? { icon: appIcon } : {}),
+          silent: false,
+          urgency: 'normal',
+        });
+        notif.on('click', () => {
+          showMainWindow();
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.flashFrame(false);
+            mainWindow.webContents.send('izi-notification-clicked', { tag });
+          }
+        });
+        notif.show();
+      } else if (process.platform === 'win32' && tray && !tray.isDestroyed()) {
+        tray.displayBalloon({
+          title,
+          content: body || title,
+          ...(hasValidIcon ? { icon: appIcon } : {}),
+        });
+      }
+
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFocused()) {
+        try {
+          mainWindow.flashFrame(true);
+        } catch {}
+      }
     } catch (err) {
       console.warn('[Izi AI Desktop] Notification error:', err);
     }
+  });
+
+  ipcMain.on('izi-set-badge-count', (_event, count) => {
+    try {
+      const safeCount = Math.max(0, Math.min(999, Math.floor(Number(count) || 0)));
+      if (typeof app.setBadgeCount === 'function') {
+        app.setBadgeCount(safeCount);
+      }
+      if (safeCount === 0 && mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.flashFrame(false);
+      }
+    } catch {}
   });
 }
 

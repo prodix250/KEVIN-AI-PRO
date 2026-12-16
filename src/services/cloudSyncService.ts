@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -293,6 +294,20 @@ let knownApiKeysDocUid: string | null = null;
 let lastSyncedApiKeysSig: string | null = null;
 const syncedChatSignatures = new Map<string, string>();
 const syncedMessageSignatures = new Map<string, string>();
+let settingsWriteChain: Promise<void> = Promise.resolve();
+const activePendingSettingsWritesByUid = new Map<string, number>();
+let apiKeysWriteChain: Promise<void> = Promise.resolve();
+const activePendingApiKeysWritesByUid = new Map<string, number>();
+
+export function hasPendingSettingsSync(uid: string | null | undefined): boolean {
+  if (!uid) return false;
+  return (activePendingSettingsWritesByUid.get(uid) || 0) > 0;
+}
+
+export function hasPendingApiKeysSync(uid: string | null | undefined): boolean {
+  if (!uid) return false;
+  return (activePendingApiKeysWritesByUid.get(uid) || 0) > 0;
+}
 
 export function resetCloudSyncCache(): void {
   activeCacheUid = null;
@@ -302,6 +317,8 @@ export function resetCloudSyncCache(): void {
   lastSyncedApiKeysSig = null;
   syncedChatSignatures.clear();
   syncedMessageSignatures.clear();
+  activePendingSettingsWritesByUid.clear();
+  activePendingApiKeysWritesByUid.clear();
   clearMemoryServiceCache();
 }
 
@@ -330,9 +347,16 @@ export async function fetchUserSettingsFromCloud(uid: string): Promise<UserCloud
     return null;
   }
 
-  const normalized = normalizeCloudSettings(snap.data() as Partial<UserCloudSettings>);
+  const rawData = snap.data() as Partial<UserCloudSettings>;
+  const normalized = normalizeCloudSettings(rawData);
+  const hasPersistedFontSizes =
+    typeof rawData.uiFontSize === 'number' &&
+    Number.isFinite(rawData.uiFontSize) &&
+    typeof rawData.codeFontSize === 'number' &&
+    Number.isFinite(rawData.codeFontSize);
+
   knownSettingsDocUid = uid;
-  lastSyncedSettingsSig = JSON.stringify(normalized);
+  lastSyncedSettingsSig = hasPersistedFontSizes ? JSON.stringify(normalized) : null;
   return normalized;
 }
 
@@ -390,48 +414,93 @@ export async function saveUserSettingsToCloud(
   });
 
   const nextSig = JSON.stringify(normalized);
-  if (lastSyncedSettingsSig === nextSig && knownSettingsDocUid === uid) {
+  if (
+    lastSyncedSettingsSig === nextSig &&
+    knownSettingsDocUid === uid &&
+    !hasPendingSettingsSync(uid)
+  ) {
     return;
   }
 
-  const ref = doc(db, 'userSettings', uid);
-  const path = `userSettings/${uid}`;
+  activePendingSettingsWritesByUid.set(uid, (activePendingSettingsWritesByUid.get(uid) || 0) + 1);
 
-  if (knownSettingsDocUid !== uid) {
+  const runWrite = async (): Promise<void> => {
     try {
-      const existingSnap = await getDoc(ref);
-      if (existingSnap.exists()) {
-        knownSettingsDocUid = uid;
+      if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+      ensureCacheForUid(uid);
+
+      if (lastSyncedSettingsSig === nextSig && knownSettingsDocUid === uid) {
+        return;
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, path);
-    }
-  }
 
-  if (knownSettingsDocUid === uid) {
-    try {
-      await updateDoc(ref, {
-        ...normalized,
-        updatedAt: serverTimestamp(),
-      });
-      lastSyncedSettingsSig = nextSig;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
+      const ref = doc(db, 'userSettings', uid);
+      const path = `userSettings/${uid}`;
+
+      if (knownSettingsDocUid !== uid) {
+        try {
+          const existingSnap = await getDoc(ref);
+          if (existingSnap.exists()) {
+            knownSettingsDocUid = uid;
+          }
+        } catch (error) {
+          handleFirestoreError(error, OperationType.GET, path);
+        }
+      }
+
+      if (knownSettingsDocUid === uid) {
+        try {
+          await updateDoc(ref, {
+            ...normalized,
+            updatedAt: serverTimestamp(),
+          });
+          lastSyncedSettingsSig = nextSig;
+        } catch (error: any) {
+          const errCode = String(error?.code || '');
+          const errMsg = String(error?.message || '');
+          if (errCode === 'not-found' || errMsg.includes('No document to update')) {
+            try {
+              await setDoc(ref, {
+                userId: uid,
+                ...normalized,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              knownSettingsDocUid = uid;
+              lastSyncedSettingsSig = nextSig;
+            } catch (createErr) {
+              handleFirestoreError(createErr, OperationType.CREATE, path);
+            }
+          } else {
+            handleFirestoreError(error, OperationType.UPDATE, path);
+          }
+        }
+      } else {
+        try {
+          await setDoc(ref, {
+            userId: uid,
+            ...normalized,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          knownSettingsDocUid = uid;
+          lastSyncedSettingsSig = nextSig;
+        } catch (error) {
+          handleFirestoreError(error, OperationType.CREATE, path);
+        }
+      }
+    } finally {
+      const remaining = Math.max(0, (activePendingSettingsWritesByUid.get(uid) || 1) - 1);
+      if (remaining === 0) {
+        activePendingSettingsWritesByUid.delete(uid);
+      } else {
+        activePendingSettingsWritesByUid.set(uid, remaining);
+      }
     }
-  } else {
-    try {
-      await setDoc(ref, {
-        userId: uid,
-        ...normalized,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      knownSettingsDocUid = uid;
-      lastSyncedSettingsSig = nextSig;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, path);
-    }
-  }
+  };
+
+  const task = settingsWriteChain.then(runWrite, runWrite);
+  settingsWriteChain = task.catch(() => undefined);
+  await task;
 }
 
 export async function updateCloudUserDisplayName(uid: string, displayName: string): Promise<void> {
@@ -488,16 +557,36 @@ export function hasAnyApiKeys(pool: Partial<GeminiKeysPool> | null | undefined):
   );
 }
 
+function isOfflineFirestoreReadError(error: unknown): boolean {
+  const code = String((error as { code?: string })?.code || '').toLowerCase();
+  const msg = String((error as { message?: string })?.message || '').toLowerCase();
+  return (
+    code === 'unavailable' ||
+    msg.includes('offline') ||
+    msg.includes('failed to get document because the client is offline') ||
+    msg.includes('network')
+  );
+}
+
 export async function fetchUserApiKeysFromCloud(uid: string): Promise<GeminiKeysPool | null> {
   if (!uid || !VALID_ID_REGEX.test(uid)) return null;
   ensureCacheForUid(uid);
 
   const path = `userApiKeys/${uid}`;
+  const ref = doc(db, 'userApiKeys', uid);
   let snap;
   try {
-    snap = await getDoc(doc(db, 'userApiKeys', uid));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+    snap = await getDocFromServer(ref);
+  } catch (serverErr) {
+    if (isOfflineFirestoreReadError(serverErr)) {
+      try {
+        snap = await getDoc(ref);
+      } catch (cacheErr) {
+        handleFirestoreError(cacheErr, OperationType.GET, path);
+      }
+    } else {
+      handleFirestoreError(serverErr, OperationType.GET, path);
+    }
   }
 
   if (!snap.exists()) {
@@ -514,7 +603,8 @@ export async function fetchUserApiKeysFromCloud(uid: string): Promise<GeminiKeys
 
 export async function saveUserApiKeysToCloud(
   uid: string,
-  pool: Partial<GeminiKeysPool>
+  pool: Partial<GeminiKeysPool>,
+  options?: { force?: boolean }
 ): Promise<void> {
   if (!uid || !VALID_ID_REGEX.test(uid)) {
     throw new Error('INVALID_AUTH_UID');
@@ -526,48 +616,121 @@ export async function saveUserApiKeysToCloud(
 
   const normalized = normalizeCloudApiKeysPool(pool);
   const nextSig = JSON.stringify(normalized);
-  if (lastSyncedApiKeysSig === nextSig && knownApiKeysDocUid === uid) {
+  if (
+    !options?.force &&
+    lastSyncedApiKeysSig === nextSig &&
+    knownApiKeysDocUid === uid &&
+    !hasPendingApiKeysSync(uid)
+  ) {
     return;
   }
 
-  const ref = doc(db, 'userApiKeys', uid);
-  const path = `userApiKeys/${uid}`;
+  activePendingApiKeysWritesByUid.set(uid, (activePendingApiKeysWritesByUid.get(uid) || 0) + 1);
 
-  if (knownApiKeysDocUid !== uid) {
+  const runWrite = async (): Promise<void> => {
     try {
-      const existingSnap = await getDoc(ref);
-      if (existingSnap.exists()) {
-        knownApiKeysDocUid = uid;
+      if (!auth.currentUser || auth.currentUser.uid !== uid) {
+        throw new Error('AUTH_REQUIRED');
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, path);
-    }
-  }
+      ensureCacheForUid(uid);
 
-  if (knownApiKeysDocUid === uid) {
-    try {
-      await updateDoc(ref, {
-        ...normalized,
-        updatedAt: serverTimestamp(),
-      });
-      lastSyncedApiKeysSig = nextSig;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
+      if (!options?.force && lastSyncedApiKeysSig === nextSig && knownApiKeysDocUid === uid) {
+        return;
+      }
+
+      const ref = doc(db, 'userApiKeys', uid);
+      const path = `userApiKeys/${uid}`;
+
+      if (knownApiKeysDocUid !== uid) {
+        try {
+          const existingSnap = await getDocFromServer(ref).catch((serverErr) => {
+            if (isOfflineFirestoreReadError(serverErr)) {
+              return getDoc(ref);
+            }
+            throw serverErr;
+          });
+          if (existingSnap.exists()) {
+            knownApiKeysDocUid = uid;
+          }
+        } catch (error) {
+          handleFirestoreError(error, OperationType.GET, path);
+        }
+      }
+
+      const createDoc = async () => {
+        await setDoc(ref, {
+          userId: uid,
+          ...normalized,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        knownApiKeysDocUid = uid;
+        lastSyncedApiKeysSig = nextSig;
+      };
+
+      const updateExistingDoc = async () => {
+        await updateDoc(ref, {
+          ...normalized,
+          updatedAt: serverTimestamp(),
+        });
+        knownApiKeysDocUid = uid;
+        lastSyncedApiKeysSig = nextSig;
+      };
+
+      if (knownApiKeysDocUid === uid) {
+        try {
+          await updateExistingDoc();
+        } catch (error: any) {
+          const errCode = String(error?.code || '');
+          const errMsg = String(error?.message || '');
+          if (errCode === 'not-found' || errMsg.includes('No document to update')) {
+            try {
+              await createDoc();
+            } catch (createErr) {
+              handleFirestoreError(createErr, OperationType.CREATE, path);
+            }
+          } else {
+            handleFirestoreError(error, OperationType.UPDATE, path);
+          }
+        }
+      } else {
+        try {
+          await createDoc();
+        } catch (error: any) {
+          const errCode = String(error?.code || '');
+          const errMsg = String(error?.message || '');
+          if (
+            errCode === 'already-exists' ||
+            errCode === 'permission-denied' ||
+            errMsg.includes('Missing or insufficient permissions')
+          ) {
+            try {
+              const serverSnap = await getDocFromServer(ref);
+              if (serverSnap.exists()) {
+                knownApiKeysDocUid = uid;
+                await updateExistingDoc();
+                return;
+              }
+            } catch {
+              // Fall through to report original CREATE error
+            }
+          }
+          handleFirestoreError(error, OperationType.CREATE, path);
+        }
+      }
+    } finally {
+      const remaining = Math.max(0, (activePendingApiKeysWritesByUid.get(uid) || 1) - 1);
+      if (remaining === 0) {
+        activePendingApiKeysWritesByUid.delete(uid);
+      } else {
+        activePendingApiKeysWritesByUid.set(uid, remaining);
+      }
     }
-  } else {
-    try {
-      await setDoc(ref, {
-        userId: uid,
-        ...normalized,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      knownApiKeysDocUid = uid;
-      lastSyncedApiKeysSig = nextSig;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, path);
-    }
-  }
+  };
+
+  const task = apiKeysWriteChain.then(runWrite, runWrite);
+  apiKeysWriteChain = task.catch(() => undefined);
+  await task;
 }
 
 function buildMessageCloudFields(msg: CloudChatMessage, orderIndex: number) {
@@ -1357,6 +1520,12 @@ export async function deleteChatSessionFromCloud(
     syncedChatSignatures.delete(chatIdStr);
   }
 
+  for (const key of Array.from(syncedMessageSignatures.keys())) {
+    if (key.startsWith(`${chatIdStr}/`)) {
+      syncedMessageSignatures.delete(key);
+    }
+  }
+
   return archivedTrash;
 }
 
@@ -1488,13 +1657,20 @@ export function subscribeToUserSettingsInCloud(
     ref,
     (snap) => {
       if (!snap.exists() || snap.metadata.hasPendingWrites) return;
-      const normalized = normalizeCloudSettings(snap.data() as Partial<UserCloudSettings>);
+      if (hasPendingSettingsSync(uid)) return;
+      const rawData = snap.data() as Partial<UserCloudSettings>;
+      const normalized = normalizeCloudSettings(rawData);
+      const hasPersistedFontSizes =
+        typeof rawData.uiFontSize === 'number' &&
+        Number.isFinite(rawData.uiFontSize) &&
+        typeof rawData.codeFontSize === 'number' &&
+        Number.isFinite(rawData.codeFontSize);
       const nextSig = JSON.stringify(normalized);
       if (knownSettingsDocUid === uid && lastSyncedSettingsSig === nextSig) {
         return;
       }
       knownSettingsDocUid = uid;
-      lastSyncedSettingsSig = nextSig;
+      lastSyncedSettingsSig = hasPersistedFontSizes ? nextSig : null;
       onUpdate(normalized);
     },
     (error) => {
@@ -1522,6 +1698,7 @@ export function subscribeToUserApiKeysInCloud(
     ref,
     (snap) => {
       if (!snap.exists() || snap.metadata.hasPendingWrites) return;
+      if (hasPendingApiKeysSync(uid)) return;
       const normalized = normalizeCloudApiKeysPool(snap.data() as Partial<GeminiKeysPool>);
       const nextSig = JSON.stringify(normalized);
       if (knownApiKeysDocUid === uid && lastSyncedApiKeysSig === nextSig) {

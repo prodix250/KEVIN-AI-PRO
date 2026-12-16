@@ -26,6 +26,7 @@ interface ChatComposerInputProps {
   leftToolbar?: ReactNode;
   rightModelControl?: ReactNode;
   recordingBar?: ReactNode;
+  placeholder?: string;
 }
 
 function LiveVoiceWaveIcon({ className = 'w-5 h-5' }: { className?: string }) {
@@ -55,6 +56,7 @@ const ChatComposerInput = forwardRef<ChatComposerHandle, ChatComposerInputProps>
       leftToolbar,
       rightModelControl,
       recordingBar,
+      placeholder = 'Type a message...',
     },
     ref
   ) {
@@ -104,7 +106,7 @@ const ChatComposerInput = forwardRef<ChatComposerHandle, ChatComposerInputProps>
                 onSend(latestTextRef.current);
               }
             }}
-            placeholder="Type a message..."
+            placeholder={placeholder}
             className="chat-scroll-area w-full min-w-0 px-0.5 py-0.5 bg-transparent text-[15px] sm:text-base font-medium leading-snug focus:outline-none text-gray-900 dark:text-[#e3e3e3] placeholder:text-gray-400 dark:placeholder:text-[#9aa0a6] placeholder:font-normal resize-none max-h-[136px] overflow-y-auto whitespace-pre-wrap break-words"
           />
         )}

@@ -785,14 +785,18 @@ export async function generateOrGetBriefingForSlot(
     let sawQuotaFailure = false;
     let attemptedCount = 0;
 
+    const keysToTryForSlot = usableKeys.slice(0, 2);
+
     for (const mode of modes) {
       if (mode === 'rss' && rssItems.length === 0) continue;
+      if (sawQuotaFailure) break;
       for (const model of NEWS_MODELS_TO_TRY) {
+        if (sawQuotaFailure) break;
         const modelCooldownKeyGlobal = `model:${model}`;
         if (Date.now() < (modelKeyCooldownUntil.get(modelCooldownKeyGlobal) || 0)) {
           continue;
         }
-        for (const key of usableKeys) {
+        for (const key of keysToTryForSlot) {
           if (invalidNewsApiKeys.has(key)) continue;
           const comboKey = `${key.slice(-8)}:${model}`;
           if (Date.now() < (modelKeyCooldownUntil.get(comboKey) || 0)) {
@@ -901,6 +905,7 @@ export async function generateOrGetBriefingForSlot(
             } else if (info.isQuota) {
               sawQuotaFailure = true;
               modelKeyCooldownUntil.set(comboKey, Date.now() + 10 * 60 * 1000);
+              break;
             } else if (info.isNotFound) {
               modelKeyCooldownUntil.set(modelCooldownKeyGlobal, Date.now() + 6 * 60 * 60 * 1000);
             }
@@ -947,20 +952,23 @@ export async function syncDueNewsBriefings(params: {
 
   const pendingSlots = dueSlots.filter((due) => !deliveredSet.has(due.slotId));
   const briefings: DailyNewsBriefing[] = [];
+  let generatedUncachedSlot = false;
   for (const due of pendingSlots) {
-    if (Date.now() < globalQuotaCooldownUntil) {
-      const existingCached = briefingCache.get(
-        makeBriefingCacheKey(
-          due.slotId,
-          getNewsCustomSignature(normalizeNewsCustomInstructions(params.newsCustomInstructions))
-        )
-      );
-      if (existingCached) {
-        const { customSig: _omit, ...publicBriefing } = existingCached;
-        briefings.push(publicBriefing);
-      }
+    const existingCached = briefingCache.get(
+      makeBriefingCacheKey(
+        due.slotId,
+        getNewsCustomSignature(normalizeNewsCustomInstructions(params.newsCustomInstructions))
+      )
+    );
+    if (existingCached) {
+      const { customSig: _omit, ...publicBriefing } = existingCached;
+      briefings.push(publicBriefing);
       continue;
     }
+    if (generatedUncachedSlot || Date.now() < globalQuotaCooldownUntil) {
+      continue;
+    }
+    generatedUncachedSlot = true;
     const result = await generateOrGetBriefingForSlot(
       due.meta.key,
       due.kigaliDate,
