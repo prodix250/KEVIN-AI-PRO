@@ -419,47 +419,62 @@ export async function saveUserSettingsToCloud(
   }
   ensureCacheForUid(uid);
 
-  const normalized = normalizeCloudSettings({
-    displayName: settings.displayName,
-    customInstructions: settings.customInstructions,
-    newsCustomInstructions: settings.newsCustomInstructions,
-    theme: settings.theme,
-    selectedModel: settings.selectedModel,
-    autoSend: settings.permissions?.autoSend ?? settings.autoSend,
-    autoCall: settings.permissions?.autoCall ?? settings.autoCall,
-    autoPlayYouTube: settings.permissions?.autoPlayYouTube ?? settings.autoPlayYouTube,
-    whatsappAutoReply: settings.permissions?.whatsappAutoReply ?? settings.whatsappAutoReply,
-    whatsappAutoReplyPausedUntil:
-      settings.permissions?.whatsappAutoReplyPausedUntil ?? settings.whatsappAutoReplyPausedUntil,
-    whatsappReplyStyle: settings.permissions?.whatsappReplyStyle ?? settings.whatsappReplyStyle,
-    favoriteMatches: settings.favorites?.matches ?? settings.favoriteMatches,
-    favoriteTeams: settings.favorites?.teams ?? settings.favoriteTeams,
-    favoriteLeagues: settings.favorites?.leagues ?? settings.favoriteLeagues,
-    aiMemoryEnabled: settings.aiMemoryEnabled,
-    newsEnabled: settings.newsEnabled,
-    fastAnswers: settings.fastAnswers,
-    personalizedSuggestions: settings.personalizedSuggestions,
-    webSearchEnabled: settings.webSearchEnabled,
-    voiceAudioOutput: settings.voiceAudioOutput,
-    referenceRecordHistory: settings.referenceRecordHistory,
-    uiFontSize: settings.uiFontSize,
-    codeFontSize: settings.codeFontSize,
-    separateLightDarkModes: settings.separateLightDarkModes,
-    appearanceContrast: settings.appearanceContrast,
-    accentColor: settings.accentColor,
-    customAccentHex: settings.customAccentHex,
-    lightAccentColor: settings.lightAccentColor,
-    darkAccentColor: settings.darkAccentColor,
-    lightCustomAccentHex: settings.lightCustomAccentHex,
-    darkCustomAccentHex: settings.darkCustomAccentHex,
-    lightFontStyle: settings.lightFontStyle,
-    darkFontStyle: settings.darkFontStyle,
+  const ref = doc(db, 'userSettings', uid);
+  const path = `userSettings/${uid}`;
+
+  let existingData: Partial<UserCloudSettings> = {};
+  try {
+    const existingSnap = await getDoc(ref).catch(async () => await getDocFromServer(ref)).catch(() => null);
+    if (existingSnap && existingSnap.exists()) {
+      existingData = existingSnap.data() as Partial<UserCloudSettings>;
+      knownSettingsDocUid = uid;
+    }
+  } catch {}
+
+  const mergedInput: Partial<UserCloudSettings> = {
+    ...existingData,
+    ...settings,
+    autoSend: settings.permissions?.autoSend ?? settings.autoSend ?? existingData.autoSend,
+    autoCall: settings.permissions?.autoCall ?? settings.autoCall ?? existingData.autoCall,
+    autoPlayYouTube: settings.permissions?.autoPlayYouTube ?? settings.autoPlayYouTube ?? existingData.autoPlayYouTube,
+    whatsappAutoReply: settings.permissions?.whatsappAutoReply ?? settings.whatsappAutoReply ?? existingData.whatsappAutoReply,
+    whatsappAutoReplyPausedUntil: settings.permissions?.whatsappAutoReplyPausedUntil ?? settings.whatsappAutoReplyPausedUntil ?? existingData.whatsappAutoReplyPausedUntil,
+    whatsappReplyStyle: settings.permissions?.whatsappReplyStyle ?? settings.permissions?.whatsappReplyStyle ?? existingData.whatsappReplyStyle,
+    favoriteMatches: settings.favorites?.matches ?? settings.favoriteMatches ?? existingData.favoriteMatches,
+    favoriteTeams: settings.favorites?.teams ?? settings.favoriteTeams ?? existingData.favoriteTeams,
+    favoriteLeagues: settings.favorites?.leagues ?? settings.favoriteLeagues ?? existingData.favoriteLeagues,
+    displayName: settings.displayName ?? existingData.displayName,
+    customInstructions: settings.customInstructions ?? existingData.customInstructions,
+    newsCustomInstructions: settings.newsCustomInstructions ?? existingData.newsCustomInstructions,
+    theme: settings.theme ?? existingData.theme,
+    selectedModel: settings.selectedModel ?? existingData.selectedModel,
+    aiMemoryEnabled: settings.aiMemoryEnabled ?? existingData.aiMemoryEnabled,
+    newsEnabled: settings.newsEnabled ?? existingData.newsEnabled,
+    fastAnswers: settings.fastAnswers ?? existingData.fastAnswers,
+    personalizedSuggestions: settings.personalizedSuggestions ?? existingData.personalizedSuggestions,
+    webSearchEnabled: settings.webSearchEnabled ?? existingData.webSearchEnabled,
+    voiceAudioOutput: settings.voiceAudioOutput ?? existingData.voiceAudioOutput,
+    referenceRecordHistory: settings.referenceRecordHistory ?? existingData.referenceRecordHistory,
+    uiFontSize: settings.uiFontSize ?? existingData.uiFontSize,
+    codeFontSize: settings.codeFontSize ?? existingData.codeFontSize,
+    separateLightDarkModes: settings.separateLightDarkModes ?? existingData.separateLightDarkModes,
+    appearanceContrast: settings.appearanceContrast ?? existingData.appearanceContrast,
+    accentColor: settings.accentColor ?? existingData.accentColor,
+    customAccentHex: settings.customAccentHex ?? existingData.customAccentHex,
+    lightAccentColor: settings.lightAccentColor ?? existingData.lightAccentColor,
+    darkAccentColor: settings.darkAccentColor ?? existingData.darkAccentColor,
+    lightCustomAccentHex: settings.lightCustomAccentHex ?? existingData.lightCustomAccentHex,
+    darkCustomAccentHex: settings.darkCustomAccentHex ?? existingData.darkCustomAccentHex,
+    lightFontStyle: settings.lightFontStyle ?? existingData.lightFontStyle,
+    darkFontStyle: settings.darkFontStyle ?? existingData.darkFontStyle,
     forexMonitorEnabled: false,
-    forexIntervalMinutes: settings.forexIntervalMinutes,
-    forexWatchedPairs: settings.forexWatchedPairs,
-    forexLanguage: settings.forexLanguage,
-    forexSeenHashes: settings.forexSeenHashes,
-  });
+    forexIntervalMinutes: settings.forexIntervalMinutes ?? existingData.forexIntervalMinutes,
+    forexWatchedPairs: settings.forexWatchedPairs ?? existingData.forexWatchedPairs,
+    forexLanguage: settings.forexLanguage ?? existingData.forexLanguage,
+    forexSeenHashes: settings.forexSeenHashes ?? existingData.forexSeenHashes,
+  };
+
+  const normalized = normalizeCloudSettings(mergedInput);
 
   const nextSig = JSON.stringify(normalized);
   if (
