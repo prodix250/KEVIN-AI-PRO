@@ -3242,7 +3242,7 @@ STRICT PRESERVATION RULES:
             const response = await Promise.race([
               translatePromise,
               new Promise<never>((_, reject) =>
-                setTimeout(() => reject(new Error('Translation request timed out')), 15000)
+                setTimeout(() => reject(new Error('Translation request timed out')), 40000)
               ),
             ]);
 
@@ -3270,10 +3270,21 @@ STRICT PRESERVATION RULES:
         }
       }
 
-      const finalErr = extractReadableError(lastErr || 'Translation failed.');
-      res.status(500).json({ error: finalErr });
+      // Fallback: If translation models fail or time out, return original text instead of error 500
+      console.warn('All translation attempts failed or timed out. Returning original source text as fallback.');
+      res.json({
+        translatedText: sourceText,
+        targetLanguage: normalizedLang,
+        fallback: true,
+        warning: extractReadableError(lastErr || 'Translation timed out'),
+      });
     } catch (error: any) {
-      res.status(500).json({ error: extractReadableError(error) });
+      res.json({
+        translatedText: typeof req.body?.text === 'string' ? req.body.text : '',
+        targetLanguage: req.body?.targetLanguage || 'en',
+        fallback: true,
+        error: extractReadableError(error),
+      });
     }
   });
 

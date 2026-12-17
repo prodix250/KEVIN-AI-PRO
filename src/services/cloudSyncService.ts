@@ -1125,6 +1125,12 @@ export async function syncChatSessionsToCloud(
   if (!auth.currentUser || auth.currentUser.uid !== uid) return;
   const capturedEpoch = getChatClearEpoch(uid);
 
+  const nonSystemSessions = sessions.filter((s) => !s.isNewsChannel && !s.isForexChannel);
+  const hasAnyActiveMessages = nonSystemSessions.some((s) => Array.isArray(s.messages) && s.messages.length > 0);
+  if (nonSystemSessions.length <= 1 && !hasAnyActiveMessages) {
+    return;
+  }
+
   await enqueueChatMutation(uid, async () => {
     if (!auth.currentUser || auth.currentUser.uid !== uid) return;
     if (capturedEpoch !== getChatClearEpoch(uid)) return;
@@ -1747,12 +1753,16 @@ export async function clearAllUserChatsInCloud(
 
       const SYSTEM_CHANNEL_IDS = new Set(['1000000001', '1000000002']);
 
-      const chatsQuery = collection(db, 'chats');
+      const chatsQuery = query(collection(db, 'chats'), where('userId', '==', uid));
       let chatsSnap;
       try {
         chatsSnap = await getDocs(chatsQuery);
       } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, 'chats');
+        try {
+          chatsSnap = await getDocs(collection(db, 'chats'));
+        } catch (fallbackErr) {
+          handleFirestoreError(fallbackErr, OperationType.LIST, 'chats');
+        }
       }
 
       const nonSystemChatMap = new Map<
