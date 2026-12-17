@@ -438,15 +438,13 @@ public class KevinAgentBridge {
         try {
             KevinAgentPrefs.setForexMonitorConfig(
                     activity,
-                    enabled,
+                    false,
                     intervalMinutes,
                     watchedPairsJson,
                     language,
                     seenHashesJson
             );
-            if (enabled) {
-                ForexBackgroundManager.scheduleNextCheck(activity);
-            }
+            ForexBackgroundManager.cancelScheduledChecks(activity);
         } catch (Throwable ignored) {}
     }
 
@@ -3004,6 +3002,26 @@ public class KevinAgentBridge {
 
     @JavascriptInterface
     public boolean startGmailAuth(String authUrl, String redirectPrefix, String expectedState) {
+        return launchGoogleAuthActivity(authUrl, redirectPrefix, expectedState, false, null);
+    }
+
+    @JavascriptInterface
+    public boolean startGoogleSignInDialog(
+            String authUrl,
+            String redirectPrefix,
+            String expectedState,
+            String dialogTitle
+    ) {
+        return launchGoogleAuthActivity(authUrl, redirectPrefix, expectedState, true, dialogTitle);
+    }
+
+    private boolean launchGoogleAuthActivity(
+            String authUrl,
+            String redirectPrefix,
+            String expectedState,
+            boolean compactDialog,
+            String dialogTitle
+    ) {
         if (TextUtils.isEmpty(authUrl)) {
             return false;
         }
@@ -3013,6 +3031,8 @@ public class KevinAgentBridge {
                 intent.putExtra(GmailAuthActivity.EXTRA_AUTH_URL, authUrl);
                 intent.putExtra(GmailAuthActivity.EXTRA_REDIRECT_PREFIX, redirectPrefix != null ? redirectPrefix : "");
                 intent.putExtra(GmailAuthActivity.EXTRA_EXPECTED_STATE, expectedState != null ? expectedState : "");
+                intent.putExtra(GmailAuthActivity.EXTRA_COMPACT_DIALOG, compactDialog);
+                intent.putExtra(GmailAuthActivity.EXTRA_DIALOG_TITLE, dialogTitle != null ? dialogTitle : "");
                 activity.startActivityForResult(intent, MainActivity.GMAIL_AUTH_REQUEST_CODE);
             } catch (Exception e) {
                 dispatchGmailAuthErrorJson("launch_failed", e.getMessage());

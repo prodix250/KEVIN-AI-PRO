@@ -3067,11 +3067,22 @@ async function startServer() {
         customApiKeys?: string[];
       };
 
+      if (force !== true) {
+        return res.json({
+          status: 'no_new_updates',
+          checkedAtMs: Date.now(),
+          updates: [],
+          seenHashesAdded: [],
+          goldSpot: null,
+          manualOnly: true,
+        });
+      }
+
       const result = await pollForexMarketUpdates({
         seenHashes: Array.isArray(seenHashes) ? seenHashes : [],
         watchedPairs: Array.isArray(watchedPairs) ? watchedPairs : ['ALL'],
         language,
-        force: Boolean(force),
+        force: true,
         clientHasMessages: typeof clientHasMessages === 'boolean' ? clientHasMessages : undefined,
         customApiKeys: customApiKeys || customApiKey,
         getServerApiKeys,

@@ -707,7 +707,7 @@ public final class KevinAgentPrefs {
         if (context == null) return;
         int safeInterval = Math.max(5, Math.min(120, intervalMinutes));
         prefs(context).edit()
-                .putBoolean(KEY_FOREX_MONITOR_ENABLED, enabled)
+                .putBoolean(KEY_FOREX_MONITOR_ENABLED, false)
                 .putInt(KEY_FOREX_INTERVAL_MINUTES, safeInterval)
                 .putString(KEY_FOREX_WATCHED_PAIRS_JSON, !TextUtils.isEmpty(watchedPairsJson) ? watchedPairsJson : "[\"ALL\"]")
                 .putString(KEY_FOREX_LANGUAGE, !TextUtils.isEmpty(language) ? language : "en")
@@ -718,8 +718,7 @@ public final class KevinAgentPrefs {
     }
 
     public static synchronized boolean isForexMonitorEnabled(Context context) {
-        if (context == null) return true;
-        return prefs(context).getBoolean(KEY_FOREX_MONITOR_ENABLED, true);
+        return false;
     }
 
     public static synchronized int getForexIntervalMinutes(Context context) {

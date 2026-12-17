@@ -24488,7 +24488,7 @@ registerPlugin("SystemBars", {
   web: () => new SystemBarsPluginWeb()
 });
 const App$1 = registerPlugin("App", {
-  web: () => __vitePreload(() => import("./web-OKE33NCy.js"), true ? [] : void 0, import.meta.url).then((m) => new m.AppWeb())
+  web: () => __vitePreload(() => import("./web-Copm9I5B.js"), true ? [] : void 0, import.meta.url).then((m) => new m.AppWeb())
 });
 var CameraSource;
 (function(CameraSource2) {
@@ -159969,7 +159969,7 @@ const generateOAuthNonce = () => {
   }
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
 };
-const launchNativeGoogleOAuth = (bridge, clientId, redirectPrefix, responseType, scopes, loginHint, forceAccountSelect) => {
+const launchNativeGoogleOAuth = (bridge, clientId, redirectPrefix, responseType, scopes, loginHint, forceAccountSelect, options) => {
   const expectedState = generateOAuthNonce();
   const normalizedScopes = Array.from(/* @__PURE__ */ new Set(["openid", "email", "profile", ...scopes]));
   const params = new URLSearchParams({
@@ -159977,10 +159977,17 @@ const launchNativeGoogleOAuth = (bridge, clientId, redirectPrefix, responseType,
     redirect_uri: redirectPrefix,
     response_type: responseType,
     scope: normalizedScopes.join(" "),
-    prompt: forceAccountSelect ? "select_account consent" : loginHint ? "consent select_account" : "consent select_account",
     include_granted_scopes: "true",
     state: expectedState
   });
+  const promptMode = (options == null ? void 0 : options.promptMode) ?? "consent_select";
+  if (promptMode === "consent_select") {
+    params.set("prompt", forceAccountSelect ? "select_account consent" : "consent select_account");
+  } else if (promptMode === "select_account") {
+    params.set("prompt", "select_account");
+  } else if (forceAccountSelect) {
+    params.set("prompt", "select_account");
+  }
   if (responseType.includes("id_token")) {
     params.set("nonce", generateOAuthNonce());
   }
@@ -159999,10 +160006,12 @@ const launchNativeGoogleOAuth = (bridge, clientId, redirectPrefix, responseType,
       settled = true;
       cleanup();
       const detail = (ev == null ? void 0 : ev.detail) || {};
-      if (detail.ok && detail.accessToken) {
+      const resolvedAccessToken = typeof detail.accessToken === "string" && detail.accessToken.trim() ? String(detail.accessToken) : void 0;
+      const resolvedIdToken = typeof detail.idToken === "string" && detail.idToken.trim() ? detail.idToken.trim() : void 0;
+      if (detail.ok && (resolvedAccessToken || resolvedIdToken)) {
         resolve({
-          accessToken: String(detail.accessToken),
-          idToken: typeof detail.idToken === "string" && detail.idToken.trim() ? detail.idToken.trim() : void 0
+          accessToken: resolvedAccessToken,
+          idToken: resolvedIdToken
         });
         return;
       }
@@ -160027,7 +160036,12 @@ const launchNativeGoogleOAuth = (bridge, clientId, redirectPrefix, responseType,
       reject2(cancelErr);
     };
     window.addEventListener("kevinGmailAuthResult", onResult);
-    const launched = bridge.startGmailAuth(authUrl, redirectPrefix, expectedState);
+    const launched = (options == null ? void 0 : options.compactDialog) && typeof bridge.startGoogleSignInDialog === "function" ? bridge.startGoogleSignInDialog(
+      authUrl,
+      redirectPrefix,
+      expectedState,
+      options.dialogTitle || "Choose an account"
+    ) : bridge.startGmailAuth(authUrl, redirectPrefix, expectedState);
     if (!launched) {
       settled = true;
       cleanup();
@@ -160047,9 +160061,10 @@ const requestNativeGoogleOAuthToken = async (scopes, options) => {
   }
   const redirectPrefix = `https://${authDomain2}/__/auth/handler`;
   const wantsIdToken = !auth.currentUser;
+  let result2;
   if (wantsIdToken) {
     try {
-      return await launchNativeGoogleOAuth(
+      result2 = await launchNativeGoogleOAuth(
         bridge,
         clientId,
         redirectPrefix,
@@ -160060,7 +160075,7 @@ const requestNativeGoogleOAuthToken = async (scopes, options) => {
       );
     } catch (err) {
       if ((err == null ? void 0 : err.oauthError) === "unsupported_response_type") {
-        return await launchNativeGoogleOAuth(
+        result2 = await launchNativeGoogleOAuth(
           bridge,
           clientId,
           redirectPrefix,
@@ -160069,19 +160084,25 @@ const requestNativeGoogleOAuthToken = async (scopes, options) => {
           options == null ? void 0 : options.loginHint,
           options == null ? void 0 : options.forceAccountSelect
         );
+      } else {
+        throw err;
       }
-      throw err;
     }
+  } else {
+    result2 = await launchNativeGoogleOAuth(
+      bridge,
+      clientId,
+      redirectPrefix,
+      "token",
+      scopes,
+      options == null ? void 0 : options.loginHint,
+      options == null ? void 0 : options.forceAccountSelect
+    );
   }
-  return await launchNativeGoogleOAuth(
-    bridge,
-    clientId,
-    redirectPrefix,
-    "token",
-    scopes,
-    options == null ? void 0 : options.loginHint,
-    options == null ? void 0 : options.forceAccountSelect
-  );
+  return {
+    accessToken: result2.accessToken || "",
+    idToken: result2.idToken
+  };
 };
 const signInWithGoogleForGmailNativeApk = async (bridge, loginHint) => {
   const clientId = String(firebaseConfig.oAuthClientId || "").trim();
@@ -160090,16 +160111,20 @@ const signInWithGoogleForGmailNativeApk = async (bridge, loginHint) => {
     throw new Error("Missing Firebase OAuth configuration.");
   }
   const redirectPrefix = `https://${authDomain2}/__/auth/handler`;
-  let authDetail;
+  let rawDetail;
   try {
-    authDetail = await launchNativeGoogleOAuth(bridge, clientId, redirectPrefix, "id_token token", GMAIL_SCOPES, loginHint);
+    rawDetail = await launchNativeGoogleOAuth(bridge, clientId, redirectPrefix, "id_token token", GMAIL_SCOPES, loginHint);
   } catch (err) {
     if ((err == null ? void 0 : err.oauthError) === "unsupported_response_type") {
-      authDetail = await launchNativeGoogleOAuth(bridge, clientId, redirectPrefix, "token", GMAIL_SCOPES, loginHint);
+      rawDetail = await launchNativeGoogleOAuth(bridge, clientId, redirectPrefix, "token", GMAIL_SCOPES, loginHint);
     } else {
       throw err;
     }
   }
+  const authDetail = {
+    accessToken: rawDetail.accessToken || "",
+    idToken: rawDetail.idToken
+  };
   const tokenEmail = await verifyGmailScopes(authDetail.accessToken);
   const profileUser = await fetchGoogleProfileForToken(authDetail.accessToken, tokenEmail);
   let resolvedUser = profileUser;
@@ -160133,6 +160158,142 @@ const signInWithGoogleForGmailNativeApk = async (bridge, loginHint) => {
   cachedNativeUser = resolvedUser;
   return { user: resolvedUser, accessToken: cachedAccessToken, firebaseSignedIn };
 };
+const signInWithGoogleAccountNativeApk = async (bridge, loginHint, forceSelect) => {
+  const clientId = String(firebaseConfig.oAuthClientId || "").trim();
+  const authDomain2 = String(firebaseConfig.authDomain || "").trim();
+  if (!clientId || !authDomain2) {
+    throw new Error("Missing Firebase OAuth configuration.");
+  }
+  const redirectPrefix = `https://${authDomain2}/__/auth/handler`;
+  const hasHint = Boolean(loginHint && loginHint.trim()) && !forceSelect;
+  const oauthOpts = {
+    promptMode: hasHint ? "default" : "select_account",
+    compactDialog: true,
+    dialogTitle: "Choose an account"
+  };
+  let authDetail;
+  try {
+    authDetail = await launchNativeGoogleOAuth(
+      bridge,
+      clientId,
+      redirectPrefix,
+      "id_token token",
+      [],
+      loginHint,
+      forceSelect,
+      oauthOpts
+    );
+  } catch (err) {
+    if ((err == null ? void 0 : err.oauthError) === "unsupported_response_type") {
+      authDetail = await launchNativeGoogleOAuth(
+        bridge,
+        clientId,
+        redirectPrefix,
+        "token",
+        [],
+        loginHint,
+        forceSelect,
+        oauthOpts
+      );
+    } else {
+      throw err;
+    }
+  }
+  const profileUser = authDetail.accessToken ? await fetchGoogleProfileForToken(authDetail.accessToken, loginHint || null) : {
+    email: loginHint || null,
+    displayName: loginHint || null,
+    photoURL: null
+  };
+  let resolvedUser = profileUser;
+  let firebaseSignedIn = false;
+  const tryFirebaseCredSignIn = async (idToken, accessToken) => {
+    if (!idToken && !accessToken) return;
+    const firebaseCred = GoogleAuthProvider.credential(idToken, accessToken);
+    const credResult = await signInWithCredential(auth, firebaseCred);
+    if (credResult == null ? void 0 : credResult.user) {
+      firebaseSignedIn = true;
+      resolvedUser = {
+        uid: credResult.user.uid,
+        email: credResult.user.email || profileUser.email,
+        displayName: credResult.user.displayName || profileUser.displayName,
+        photoURL: credResult.user.photoURL || profileUser.photoURL || null
+      };
+    }
+  };
+  try {
+    await tryFirebaseCredSignIn(authDetail.idToken || null, authDetail.accessToken || null);
+  } catch (credErr) {
+    console.warn("APK Google Firebase credential sign-in warning:", credErr);
+    if (authDetail.idToken && authDetail.accessToken) {
+      try {
+        await tryFirebaseCredSignIn(null, authDetail.accessToken);
+      } catch (fallbackErr) {
+        console.warn("APK Google Firebase credential sign-in fallback warning:", fallbackErr);
+      }
+    }
+  }
+  cachedNativeUser = resolvedUser;
+  return {
+    user: resolvedUser,
+    accessToken: authDetail.accessToken || "",
+    firebaseSignedIn
+  };
+};
+const signInWithGoogleAccount = async (loginHint, options) => {
+  if (activeSignInPromise) {
+    return activeSignInPromise;
+  }
+  activeSignInPromise = (async () => {
+    try {
+      isSigningIn = true;
+      const forceSelect = Boolean(options == null ? void 0 : options.forceAccountSelect);
+      const cleanHint = typeof loginHint === "string" && loginHint.trim() ? loginHint.trim() : void 0;
+      const bridge = typeof window !== "undefined" ? window.KevinAgentBridge : null;
+      if (isCapacitorApkRuntime() && (typeof (bridge == null ? void 0 : bridge.startGoogleSignInDialog) === "function" || typeof (bridge == null ? void 0 : bridge.startGmailAuth) === "function")) {
+        return await signInWithGoogleAccountNativeApk(bridge, cleanHint, forceSelect);
+      }
+      const basicProvider = new GoogleAuthProvider();
+      if (cleanHint && !forceSelect) {
+        basicProvider.setCustomParameters({
+          login_hint: cleanHint
+        });
+      } else {
+        basicProvider.setCustomParameters({
+          prompt: "select_account"
+        });
+      }
+      const isDesktop = typeof window !== "undefined" && /\bElectron\b/i.test(navigator.userAgent || "");
+      if (isDesktop) {
+        try {
+          const result22 = await signInWithPopup(
+            auth,
+            basicProvider,
+            SafePopupRedirectResolver
+          );
+          const credential2 = GoogleAuthProvider.credentialFromResult(result22);
+          cachedNativeUser = null;
+          return { user: result22.user, accessToken: (credential2 == null ? void 0 : credential2.accessToken) || "" };
+        } catch {
+          await signInWithRedirect(auth, basicProvider);
+          return new Promise(() => {
+          });
+        }
+      }
+      const result2 = await signInWithPopup(
+        auth,
+        basicProvider,
+        SafePopupRedirectResolver
+      );
+      const credential = GoogleAuthProvider.credentialFromResult(result2);
+      cachedNativeUser = null;
+      return { user: result2.user, accessToken: (credential == null ? void 0 : credential.accessToken) || "" };
+    } finally {
+      isSigningIn = false;
+      activeSignInPromise = null;
+    }
+  })();
+  return activeSignInPromise;
+};
 const signInWithGoogleForGmail = async (loginHint) => {
   if (activeSignInPromise) {
     return activeSignInPromise;
@@ -160145,17 +160306,7 @@ const signInWithGoogleForGmail = async (loginHint) => {
         return await signInWithGoogleForGmailNativeApk(bridge, loginHint);
       }
       let activeProvider = provider;
-      if (loginHint && loginHint.trim()) {
-        activeProvider = new GoogleAuthProvider();
-        for (const scope of GMAIL_SCOPES) {
-          activeProvider.addScope(scope);
-        }
-        activeProvider.setCustomParameters({
-          prompt: "select_account",
-          include_granted_scopes: "true",
-          login_hint: loginHint.trim()
-        });
-      }
+      if (loginHint && loginHint.trim()) ;
       const isDesktop = typeof window !== "undefined" && /\bElectron\b/i.test(navigator.userAgent || "");
       if (isDesktop) {
         try {
@@ -166099,7 +166250,7 @@ const FOREX_LANGUAGE_OPTIONS = [
   { id: "rw", label: "Kinyarwanda" }
 ];
 const DEFAULT_FOREX_MONITOR_SETTINGS = {
-  forexMonitorEnabled: true,
+  forexMonitorEnabled: false,
   forexIntervalMinutes: DEFAULT_FOREX_INTERVAL_MINUTES,
   forexWatchedPairs: ["ALL"],
   forexLanguage: "rw",
@@ -166269,7 +166420,7 @@ function normalizeCloudSettings(input) {
     voiceAudioOutput: input.voiceAudioOutput === true,
     referenceRecordHistory: input.referenceRecordHistory !== false,
     ...appearance,
-    forexMonitorEnabled: typeof input.forexMonitorEnabled === "boolean" ? input.forexMonitorEnabled : DEFAULT_FOREX_MONITOR_SETTINGS.forexMonitorEnabled,
+    forexMonitorEnabled: false,
     forexIntervalMinutes: clampForexIntervalMinutes(input.forexIntervalMinutes),
     forexWatchedPairs: normalizeForexWatchedPairs(input.forexWatchedPairs),
     forexLanguage: normalizeForexLanguage(input.forexLanguage),
@@ -166284,9 +166435,37 @@ let lastSyncedApiKeysSig = null;
 const syncedChatSignatures = /* @__PURE__ */ new Map();
 const syncedMessageSignatures = /* @__PURE__ */ new Map();
 let settingsWriteChain = Promise.resolve();
+let settingsWriteVersionSeq = 0;
+const latestQueuedSettingsWriteByUid = /* @__PURE__ */ new Map();
 const activePendingSettingsWritesByUid = /* @__PURE__ */ new Map();
 let apiKeysWriteChain = Promise.resolve();
 const activePendingApiKeysWritesByUid = /* @__PURE__ */ new Map();
+const chatMutationChainByUid = /* @__PURE__ */ new Map();
+const chatClearEpochByUid = /* @__PURE__ */ new Map();
+function getChatClearEpoch(uid) {
+  return chatClearEpochByUid.get(uid) || 0;
+}
+function bumpChatSyncEpoch(uid) {
+  if (!uid) return 0;
+  const next = getChatClearEpoch(uid) + 1;
+  chatClearEpochByUid.set(uid, next);
+  return next;
+}
+function enqueueChatMutation(uid, taskFn) {
+  const previous2 = chatMutationChainByUid.get(uid) || Promise.resolve();
+  const nextTask = previous2.then(taskFn, taskFn);
+  const settledTail = nextTask.then(
+    () => void 0,
+    () => void 0
+  );
+  chatMutationChainByUid.set(uid, settledTail);
+  void settledTail.finally(() => {
+    if (chatMutationChainByUid.get(uid) === settledTail) {
+      chatMutationChainByUid.delete(uid);
+    }
+  });
+  return nextTask;
+}
 function hasPendingSettingsSync(uid) {
   if (!uid) return false;
   return (activePendingSettingsWritesByUid.get(uid) || 0) > 0;
@@ -166303,8 +166482,10 @@ function resetCloudSyncCache() {
   lastSyncedApiKeysSig = null;
   syncedChatSignatures.clear();
   syncedMessageSignatures.clear();
+  latestQueuedSettingsWriteByUid.clear();
   activePendingSettingsWritesByUid.clear();
   activePendingApiKeysWritesByUid.clear();
+  chatClearEpochByUid.clear();
   clearMemoryServiceCache();
 }
 function ensureCacheForUid(uid) {
@@ -166317,11 +166498,20 @@ async function fetchUserSettingsFromCloud(uid) {
   if (!uid || !VALID_ID_REGEX$3.test(uid)) return null;
   ensureCacheForUid(uid);
   const path2 = `userSettings/${uid}`;
+  const ref2 = doc(db, "userSettings", uid);
   let snap;
   try {
-    snap = await getDoc(doc(db, "userSettings", uid));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path2);
+    snap = await getDocFromServer(ref2);
+  } catch (serverErr) {
+    const code18 = String((serverErr == null ? void 0 : serverErr.code) || "").toLowerCase();
+    if (code18 === "permission-denied") {
+      handleFirestoreError(serverErr, OperationType.GET, path2);
+    }
+    try {
+      snap = await getDoc(ref2);
+    } catch (cacheErr) {
+      handleFirestoreError(isOfflineFirestoreReadError(serverErr) ? cacheErr : serverErr, OperationType.GET, path2);
+    }
   }
   if (!snap.exists()) {
     knownSettingsDocUid = null;
@@ -166335,10 +166525,14 @@ async function fetchUserSettingsFromCloud(uid) {
   lastSyncedSettingsSig = hasPersistedFontSizes ? JSON.stringify(normalized) : null;
   return normalized;
 }
-async function saveUserSettingsToCloud(uid, settings) {
+async function saveUserSettingsToCloud(uid, settings, options) {
   var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h2, _i2;
-  if (!uid || !VALID_ID_REGEX$3.test(uid)) return;
-  if (!auth$1.currentUser || auth$1.currentUser.uid !== uid) return;
+  if (!uid || !VALID_ID_REGEX$3.test(uid)) {
+    throw new Error("INVALID_AUTH_UID");
+  }
+  if (!auth$1.currentUser || auth$1.currentUser.uid !== uid) {
+    throw new Error("AUTH_REQUIRED");
+  }
   ensureCacheForUid(uid);
   const normalized = normalizeCloudSettings({
     displayName: settings.displayName,
@@ -166374,29 +166568,55 @@ async function saveUserSettingsToCloud(uid, settings) {
     darkCustomAccentHex: settings.darkCustomAccentHex,
     lightFontStyle: settings.lightFontStyle,
     darkFontStyle: settings.darkFontStyle,
-    forexMonitorEnabled: settings.forexMonitorEnabled,
     forexIntervalMinutes: settings.forexIntervalMinutes,
     forexWatchedPairs: settings.forexWatchedPairs,
     forexLanguage: settings.forexLanguage,
     forexSeenHashes: settings.forexSeenHashes
   });
   const nextSig = JSON.stringify(normalized);
-  if (lastSyncedSettingsSig === nextSig && knownSettingsDocUid === uid && !hasPendingSettingsSync(uid)) {
+  if (!(options == null ? void 0 : options.force) && lastSyncedSettingsSig === nextSig && knownSettingsDocUid === uid && !hasPendingSettingsSync(uid)) {
     return;
   }
+  const prevQueued = latestQueuedSettingsWriteByUid.get(uid);
+  const myVersion = ++settingsWriteVersionSeq;
+  latestQueuedSettingsWriteByUid.set(uid, {
+    version: myVersion,
+    normalized,
+    sig: nextSig,
+    force: Boolean(options == null ? void 0 : options.force) || Boolean(prevQueued == null ? void 0 : prevQueued.force)
+  });
   activePendingSettingsWritesByUid.set(uid, (activePendingSettingsWritesByUid.get(uid) || 0) + 1);
   const runWrite = async () => {
+    var _a3;
     try {
-      if (!auth$1.currentUser || auth$1.currentUser.uid !== uid) return;
+      const latestQueued = latestQueuedSettingsWriteByUid.get(uid);
+      if (latestQueued && latestQueued.version > myVersion) {
+        return;
+      }
+      if (!auth$1.currentUser || auth$1.currentUser.uid !== uid) {
+        throw new Error("AUTH_REQUIRED");
+      }
       ensureCacheForUid(uid);
-      if (lastSyncedSettingsSig === nextSig && knownSettingsDocUid === uid) {
+      const targetNormalized = latestQueued ? latestQueued.normalized : normalized;
+      const targetSig = latestQueued ? latestQueued.sig : nextSig;
+      const shouldForce = Boolean(options == null ? void 0 : options.force) || Boolean(latestQueued == null ? void 0 : latestQueued.force);
+      if (!shouldForce && lastSyncedSettingsSig === targetSig && knownSettingsDocUid === uid) {
         return;
       }
       const ref2 = doc(db, "userSettings", uid);
       const path2 = `userSettings/${uid}`;
+      const readExistingSnapshot = async () => {
+        try {
+          return await getDocFromServer(ref2);
+        } catch (serverErr) {
+          const code18 = String((serverErr == null ? void 0 : serverErr.code) || "").toLowerCase();
+          if (code18 === "permission-denied") throw serverErr;
+          return await getDoc(ref2);
+        }
+      };
       if (knownSettingsDocUid !== uid) {
         try {
-          const existingSnap = await getDoc(ref2);
+          const existingSnap = await readExistingSnapshot();
           if (existingSnap.exists()) {
             knownSettingsDocUid = uid;
           }
@@ -166404,28 +166624,63 @@ async function saveUserSettingsToCloud(uid, settings) {
           handleFirestoreError(error, OperationType.GET, path2);
         }
       }
+      const createDoc = async () => {
+        await setDoc(ref2, {
+          userId: uid,
+          ...targetNormalized,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+        knownSettingsDocUid = uid;
+        lastSyncedSettingsSig = targetSig;
+      };
+      const setCanonicalDoc = async () => {
+        var _a4;
+        let preservedCreatedAt = serverTimestamp();
+        try {
+          const snap = await readExistingSnapshot();
+          if (snap.exists()) {
+            const rawCreatedAt = (_a4 = snap.data()) == null ? void 0 : _a4.createdAt;
+            if (rawCreatedAt && typeof rawCreatedAt === "object" && typeof rawCreatedAt.toMillis === "function") {
+              preservedCreatedAt = rawCreatedAt;
+            }
+          }
+        } catch {
+        }
+        await setDoc(ref2, {
+          userId: uid,
+          ...targetNormalized,
+          createdAt: preservedCreatedAt,
+          updatedAt: serverTimestamp()
+        });
+        knownSettingsDocUid = uid;
+        lastSyncedSettingsSig = targetSig;
+      };
+      const updateExistingDoc = async () => {
+        await updateDoc(ref2, {
+          ...targetNormalized,
+          updatedAt: serverTimestamp()
+        });
+        knownSettingsDocUid = uid;
+        lastSyncedSettingsSig = targetSig;
+      };
       if (knownSettingsDocUid === uid) {
         try {
-          await updateDoc(ref2, {
-            ...normalized,
-            updatedAt: serverTimestamp()
-          });
-          lastSyncedSettingsSig = nextSig;
+          await updateExistingDoc();
         } catch (error) {
-          const errCode = String((error == null ? void 0 : error.code) || "");
+          const errCode = String((error == null ? void 0 : error.code) || "").toLowerCase();
           const errMsg = String((error == null ? void 0 : error.message) || "");
           if (errCode === "not-found" || errMsg.includes("No document to update")) {
             try {
-              await setDoc(ref2, {
-                userId: uid,
-                ...normalized,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp()
-              });
-              knownSettingsDocUid = uid;
-              lastSyncedSettingsSig = nextSig;
+              await createDoc();
             } catch (createErr) {
               handleFirestoreError(createErr, OperationType.CREATE, path2);
+            }
+          } else if (errCode === "permission-denied" || errCode === "invalid-argument" || errCode === "failed-precondition" || errMsg.includes("Missing or insufficient permissions")) {
+            try {
+              await setCanonicalDoc();
+            } catch (healErr) {
+              handleFirestoreError(healErr, OperationType.UPDATE, path2);
             }
           } else {
             handleFirestoreError(error, OperationType.UPDATE, path2);
@@ -166433,19 +166688,25 @@ async function saveUserSettingsToCloud(uid, settings) {
         }
       } else {
         try {
-          await setDoc(ref2, {
-            userId: uid,
-            ...normalized,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp()
-          });
-          knownSettingsDocUid = uid;
-          lastSyncedSettingsSig = nextSig;
+          await createDoc();
         } catch (error) {
+          const errCode = String((error == null ? void 0 : error.code) || "").toLowerCase();
+          const errMsg = String((error == null ? void 0 : error.message) || "");
+          if (errCode === "already-exists" || errCode === "permission-denied" || errMsg.includes("Missing or insufficient permissions")) {
+            try {
+              await setCanonicalDoc();
+              return;
+            } catch (healErr) {
+              handleFirestoreError(healErr, OperationType.UPDATE, path2);
+            }
+          }
           handleFirestoreError(error, OperationType.CREATE, path2);
         }
       }
     } finally {
+      if (((_a3 = latestQueuedSettingsWriteByUid.get(uid)) == null ? void 0 : _a3.version) === myVersion) {
+        latestQueuedSettingsWriteByUid.delete(uid);
+      }
       const remaining = Math.max(0, (activePendingSettingsWritesByUid.get(uid) || 1) - 1);
       if (remaining === 0) {
         activePendingSettingsWritesByUid.delete(uid);
@@ -166794,116 +167055,170 @@ async function commitBatchedOps(ops, opType, path2) {
     }
   }
 }
+async function commitDeletesResilient(ops, opType, path2) {
+  var _a2;
+  let firstError = null;
+  let anySucceeded = false;
+  for (let i2 = 0; i2 < ops.length; i2 += MAX_BATCH_OPS) {
+    const chunk2 = ops.slice(i2, i2 + MAX_BATCH_OPS);
+    const batch = writeBatch(db);
+    for (const op2 of chunk2) {
+      batch.delete(op2.ref);
+    }
+    try {
+      await batch.commit();
+      anySucceeded = true;
+      for (const op2 of chunk2) {
+        (_a2 = op2.onSuccess) == null ? void 0 : _a2.call(op2);
+      }
+    } catch {
+      const results2 = await Promise.allSettled(
+        chunk2.map(async (op2) => {
+          var _a3, _b2;
+          try {
+            await deleteDoc(op2.ref);
+            (_a3 = op2.onSuccess) == null ? void 0 : _a3.call(op2);
+          } catch (singleErr) {
+            const code18 = String((singleErr == null ? void 0 : singleErr.code) || "").toLowerCase();
+            if (code18 === "not-found") {
+              (_b2 = op2.onSuccess) == null ? void 0 : _b2.call(op2);
+              return;
+            }
+            throw singleErr;
+          }
+        })
+      );
+      for (const res of results2) {
+        if (res.status === "fulfilled") {
+          anySucceeded = true;
+        } else if (!firstError) {
+          firstError = res.reason;
+        }
+      }
+    }
+  }
+  if (firstError && !anySucceeded) {
+    handleFirestoreError(firstError, opType, path2);
+  } else if (firstError) {
+    console.warn(`Partial delete warning at ${path2}:`, firstError);
+  }
+}
 async function syncChatSessionsToCloud(uid, sessions) {
   if (!uid || !VALID_ID_REGEX$3.test(uid)) return;
   if (!auth$1.currentUser || auth$1.currentUser.uid !== uid) return;
-  ensureCacheForUid(uid);
-  const ops = [];
-  for (const session of sessions) {
-    const chatIdStr = toSafeFirestoreId(session.id);
-    const isKnownChat = syncedChatSignatures.has(chatIdStr);
-    if (!isKnownChat && session.messages.length === 0 && !session.isPinned) {
-      continue;
-    }
-    const safeTitle = String(session.title || "New Chat").slice(0, 200);
-    const safeTimestamp = Math.max(0, Number(session.timestamp || session.id) || Date.now());
-    const isNewsChannel = Boolean(session.isNewsChannel);
-    const isForexChannel = Boolean(session.isForexChannel);
-    const isPinned = Boolean(session.isPinned);
-    const safePinnedAt = isPinned ? Math.max(0, Number(session.pinnedAt) || safeTimestamp) : 0;
-    const chatSig = JSON.stringify({
-      title: safeTitle,
-      timestamp: safeTimestamp,
-      isNewsChannel,
-      isForexChannel,
-      isPinned,
-      pinnedAt: safePinnedAt
-    });
-    const chatRef = doc(db, "chats", chatIdStr);
-    if (!isKnownChat) {
-      ops.push({
-        type: "set",
-        ref: chatRef,
-        data: {
-          chatId: chatIdStr,
-          userId: uid,
-          title: safeTitle,
-          timestamp: safeTimestamp,
-          isNewsChannel,
-          ...isForexChannel ? { isForexChannel: true } : {},
-          isPinned,
-          pinnedAt: safePinnedAt,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp()
-        },
-        onSuccess: () => syncedChatSignatures.set(chatIdStr, chatSig)
-      });
-    } else if (syncedChatSignatures.get(chatIdStr) !== chatSig) {
-      ops.push({
-        type: "update",
-        ref: chatRef,
-        data: {
-          title: safeTitle,
-          timestamp: safeTimestamp,
-          isNewsChannel,
-          ...isForexChannel ? { isForexChannel: true } : {},
-          isPinned,
-          pinnedAt: safePinnedAt,
-          updatedAt: serverTimestamp()
-        },
-        onSuccess: () => syncedChatSignatures.set(chatIdStr, chatSig)
-      });
-    }
-    for (let idx = 0; idx < session.messages.length; idx++) {
-      const msg = session.messages[idx];
-      const msgIdStr = toSafeFirestoreId(msg.id);
-      const cacheKey = `${chatIdStr}/${msgIdStr}`;
-      const built = buildMessageCloudFields(msg, idx);
-      const msgSig = JSON.stringify(built);
-      if (syncedMessageSignatures.get(cacheKey) === msgSig) {
+  const capturedEpoch = getChatClearEpoch(uid);
+  await enqueueChatMutation(uid, async () => {
+    if (!auth$1.currentUser || auth$1.currentUser.uid !== uid) return;
+    if (capturedEpoch !== getChatClearEpoch(uid)) return;
+    ensureCacheForUid(uid);
+    const ops = [];
+    for (const session of sessions) {
+      const chatIdStr = toSafeFirestoreId(session.id);
+      const isKnownChat = syncedChatSignatures.has(chatIdStr);
+      if (!isKnownChat && session.messages.length === 0 && !session.isPinned) {
         continue;
       }
-      const msgRef = doc(db, "chats", chatIdStr, "messages", msgIdStr);
-      const isKnownMsg = syncedMessageSignatures.has(cacheKey);
-      if (!isKnownMsg) {
+      const safeTitle = String(session.title || "New Chat").slice(0, 200);
+      const safeTimestamp = Math.max(0, Number(session.timestamp || session.id) || Date.now());
+      const isNewsChannel = Boolean(session.isNewsChannel);
+      const isForexChannel = Boolean(session.isForexChannel);
+      const isPinned = Boolean(session.isPinned);
+      const safePinnedAt = isPinned ? Math.max(0, Number(session.pinnedAt) || safeTimestamp) : 0;
+      const chatSig = JSON.stringify({
+        title: safeTitle,
+        timestamp: safeTimestamp,
+        isNewsChannel,
+        isForexChannel,
+        isPinned,
+        pinnedAt: safePinnedAt
+      });
+      const chatRef = doc(db, "chats", chatIdStr);
+      if (!isKnownChat) {
         ops.push({
           type: "set",
-          ref: msgRef,
+          ref: chatRef,
           data: {
-            messageId: msgIdStr,
             chatId: chatIdStr,
             userId: uid,
-            sender: built.sender,
-            text: built.text,
-            timestamp: built.timestamp,
-            orderIndex: built.orderIndex,
-            status: built.status,
-            ...built.optionalFields,
+            title: safeTitle,
+            timestamp: safeTimestamp,
+            isNewsChannel,
+            ...isForexChannel ? { isForexChannel: true } : {},
+            isPinned,
+            pinnedAt: safePinnedAt,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp()
           },
-          onSuccess: () => syncedMessageSignatures.set(cacheKey, msgSig)
+          onSuccess: () => syncedChatSignatures.set(chatIdStr, chatSig)
         });
-      } else {
+      } else if (syncedChatSignatures.get(chatIdStr) !== chatSig) {
         ops.push({
           type: "update",
-          ref: msgRef,
+          ref: chatRef,
           data: {
-            text: built.text,
-            status: built.status,
-            timestamp: built.timestamp,
-            orderIndex: built.orderIndex,
-            ...built.optionalFields,
+            title: safeTitle,
+            timestamp: safeTimestamp,
+            isNewsChannel,
+            ...isForexChannel ? { isForexChannel: true } : {},
+            isPinned,
+            pinnedAt: safePinnedAt,
             updatedAt: serverTimestamp()
           },
-          onSuccess: () => syncedMessageSignatures.set(cacheKey, msgSig)
+          onSuccess: () => syncedChatSignatures.set(chatIdStr, chatSig)
         });
       }
+      for (let idx = 0; idx < session.messages.length; idx++) {
+        const msg = session.messages[idx];
+        const msgIdStr = toSafeFirestoreId(msg.id);
+        const cacheKey = `${chatIdStr}/${msgIdStr}`;
+        const built = buildMessageCloudFields(msg, idx);
+        const msgSig = JSON.stringify(built);
+        if (syncedMessageSignatures.get(cacheKey) === msgSig) {
+          continue;
+        }
+        const msgRef = doc(db, "chats", chatIdStr, "messages", msgIdStr);
+        const isKnownMsg = syncedMessageSignatures.has(cacheKey);
+        if (!isKnownMsg) {
+          ops.push({
+            type: "set",
+            ref: msgRef,
+            data: {
+              messageId: msgIdStr,
+              chatId: chatIdStr,
+              userId: uid,
+              sender: built.sender,
+              text: built.text,
+              timestamp: built.timestamp,
+              orderIndex: built.orderIndex,
+              status: built.status,
+              ...built.optionalFields,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp()
+            },
+            onSuccess: () => syncedMessageSignatures.set(cacheKey, msgSig)
+          });
+        } else {
+          ops.push({
+            type: "update",
+            ref: msgRef,
+            data: {
+              text: built.text,
+              status: built.status,
+              timestamp: built.timestamp,
+              orderIndex: built.orderIndex,
+              ...built.optionalFields,
+              updatedAt: serverTimestamp()
+            },
+            onSuccess: () => syncedMessageSignatures.set(cacheKey, msgSig)
+          });
+        }
+      }
     }
-  }
-  if (ops.length > 0) {
-    await commitBatchedOps(ops, OperationType.WRITE, "chats");
-  }
+    if (ops.length > 0) {
+      if (capturedEpoch !== getChatClearEpoch(uid)) return;
+      await commitBatchedOps(ops, OperationType.WRITE, "chats");
+    }
+  });
 }
 function mapCloudMessageDoc(mDocId, m) {
   const msgId = String(m.messageId || mDocId);
@@ -167063,10 +167378,10 @@ async function permanentlyDeleteTrashItemsFromCloud(uid, trashIds) {
     });
   }
   if (msgDeleteOps.length > 0) {
-    await commitBatchedOps(msgDeleteOps, OperationType.DELETE, `users/${uid}/chatTrash/messages`);
+    await commitDeletesResilient(msgDeleteOps, OperationType.DELETE, `users/${uid}/chatTrash/messages`);
   }
   if (parentDeleteOps.length > 0) {
-    await commitBatchedOps(parentDeleteOps, OperationType.DELETE, `users/${uid}/chatTrash`);
+    await commitDeletesResilient(parentDeleteOps, OperationType.DELETE, `users/${uid}/chatTrash`);
   }
 }
 async function fetchUserChatTrashFromCloud(uid) {
@@ -167230,171 +167545,179 @@ async function restoreChatFromTrashInCloud(uid, trashId) {
 async function deleteChatSessionFromCloud(uid, chatId, options) {
   if (!uid || !VALID_ID_REGEX$3.test(uid)) return [];
   if (!auth$1.currentUser || auth$1.currentUser.uid !== uid) return [];
-  const chatIdStr = toSafeFirestoreId(chatId);
-  const chatRef = doc(db, "chats", chatIdStr);
-  let chatSnap;
-  try {
-    chatSnap = await getDoc(chatRef);
-  } catch {
-    chatSnap = null;
-  }
-  let msgsDocs = [];
-  if (chatSnap == null ? void 0 : chatSnap.exists()) {
+  return enqueueChatMutation(uid, async () => {
+    if (!auth$1.currentUser || auth$1.currentUser.uid !== uid) return [];
+    ensureCacheForUid(uid);
+    const chatIdStr = toSafeFirestoreId(chatId);
+    const chatRef = doc(db, "chats", chatIdStr);
+    let chatSnap;
+    try {
+      chatSnap = await getDoc(chatRef);
+    } catch {
+      chatSnap = null;
+    }
+    let msgsDocs = [];
     const msgsQ = query(collection(db, "chats", chatIdStr, "messages"), where$1("userId", "==", uid));
     try {
       const msgsSnap = await getDocs(msgsQ);
       msgsDocs = msgsSnap.docs;
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, `chats/${chatIdStr}/messages`);
-    }
-  }
-  let archivedTrash = [];
-  if ((options == null ? void 0 : options.moveToTrash) !== false) {
-    const cloudMsgs = [...msgsDocs].sort((a, b2) => {
-      var _a2, _b2;
-      return Number(((_a2 = a.data()) == null ? void 0 : _a2.orderIndex) ?? 0) - Number(((_b2 = b2.data()) == null ? void 0 : _b2.orderIndex) ?? 0);
-    }).map((mDoc) => mapCloudMessageDoc(mDoc.id, mDoc.data()));
-    const snapSession = options == null ? void 0 : options.sessionSnapshot;
-    const candidateMessages = snapSession && snapSession.messages.length >= cloudMsgs.length ? snapSession.messages : cloudMsgs;
-    if (candidateMessages.length > 0 && !(snapSession == null ? void 0 : snapSession.isNewsChannel) && !(snapSession == null ? void 0 : snapSession.isForexChannel)) {
-      const cData = (chatSnap == null ? void 0 : chatSnap.exists()) ? chatSnap.data() : {};
-      if (!cData.isNewsChannel && !cData.isForexChannel) {
-        const archiveSession = {
-          id: (snapSession == null ? void 0 : snapSession.id) ?? (Number(chatId) || Date.now()),
-          title: (snapSession == null ? void 0 : snapSession.title) || String(cData.title || "Chat"),
-          messages: candidateMessages,
-          timestamp: (snapSession == null ? void 0 : snapSession.timestamp) || Number(cData.timestamp || Date.now()),
-          isPinned: (snapSession == null ? void 0 : snapSession.isPinned) ?? Boolean(cData.isPinned),
-          pinnedAt: (snapSession == null ? void 0 : snapSession.pinnedAt) ?? Number(cData.pinnedAt || 0)
-        };
-        archivedTrash = await archiveChatSessionsToTrashInCloud(uid, [archiveSession]);
+      if (chatSnap == null ? void 0 : chatSnap.exists()) {
+        handleFirestoreError(error, OperationType.LIST, `chats/${chatIdStr}/messages`);
       }
     }
-  }
-  if (msgsDocs.length > 0) {
-    const msgOps = msgsDocs.map((mDoc) => ({
-      type: "delete",
-      ref: mDoc.ref,
-      onSuccess: () => syncedMessageSignatures.delete(`${chatIdStr}/${mDoc.id}`)
-    }));
-    await commitBatchedOps(msgOps, OperationType.DELETE, `chats/${chatIdStr}/messages`);
-  }
-  if (chatSnap == null ? void 0 : chatSnap.exists()) {
-    await commitBatchedOps(
-      [
-        {
-          type: "delete",
-          ref: chatRef,
-          onSuccess: () => syncedChatSignatures.delete(chatIdStr)
+    let archivedTrash = [];
+    if ((options == null ? void 0 : options.moveToTrash) !== false) {
+      const cloudMsgs = [...msgsDocs].sort((a, b2) => {
+        var _a2, _b2;
+        return Number(((_a2 = a.data()) == null ? void 0 : _a2.orderIndex) ?? 0) - Number(((_b2 = b2.data()) == null ? void 0 : _b2.orderIndex) ?? 0);
+      }).map((mDoc) => mapCloudMessageDoc(mDoc.id, mDoc.data()));
+      const snapSession = options == null ? void 0 : options.sessionSnapshot;
+      const candidateMessages = snapSession && snapSession.messages.length >= cloudMsgs.length ? snapSession.messages : cloudMsgs;
+      if (candidateMessages.length > 0 && !(snapSession == null ? void 0 : snapSession.isNewsChannel) && !(snapSession == null ? void 0 : snapSession.isForexChannel)) {
+        const cData = (chatSnap == null ? void 0 : chatSnap.exists()) ? chatSnap.data() : {};
+        if (!cData.isNewsChannel && !cData.isForexChannel) {
+          const archiveSession = {
+            id: (snapSession == null ? void 0 : snapSession.id) ?? (Number(chatId) || Date.now()),
+            title: (snapSession == null ? void 0 : snapSession.title) || String(cData.title || "Chat"),
+            messages: candidateMessages,
+            timestamp: (snapSession == null ? void 0 : snapSession.timestamp) || Number(cData.timestamp || Date.now()),
+            isPinned: (snapSession == null ? void 0 : snapSession.isPinned) ?? Boolean(cData.isPinned),
+            pinnedAt: (snapSession == null ? void 0 : snapSession.pinnedAt) ?? Number(cData.pinnedAt || 0)
+          };
+          archivedTrash = await archiveChatSessionsToTrashInCloud(uid, [archiveSession]);
         }
-      ],
-      OperationType.DELETE,
-      `chats/${chatIdStr}`
-    );
-  } else {
-    syncedChatSignatures.delete(chatIdStr);
-  }
-  for (const key of Array.from(syncedMessageSignatures.keys())) {
-    if (key.startsWith(`${chatIdStr}/`)) {
-      syncedMessageSignatures.delete(key);
+      }
     }
-  }
-  return archivedTrash;
+    if (msgsDocs.length > 0) {
+      const msgOps = msgsDocs.map((mDoc) => ({
+        type: "delete",
+        ref: mDoc.ref,
+        onSuccess: () => syncedMessageSignatures.delete(`${chatIdStr}/${mDoc.id}`)
+      }));
+      await commitDeletesResilient(msgOps, OperationType.DELETE, `chats/${chatIdStr}/messages`);
+    }
+    if (chatSnap == null ? void 0 : chatSnap.exists()) {
+      await commitDeletesResilient(
+        [
+          {
+            type: "delete",
+            ref: chatRef,
+            onSuccess: () => syncedChatSignatures.delete(chatIdStr)
+          }
+        ],
+        OperationType.DELETE,
+        `chats/${chatIdStr}`
+      );
+    } else {
+      syncedChatSignatures.delete(chatIdStr);
+    }
+    for (const key of Array.from(syncedMessageSignatures.keys())) {
+      if (key.startsWith(`${chatIdStr}/`)) {
+        syncedMessageSignatures.delete(key);
+      }
+    }
+    return archivedTrash;
+  });
 }
 async function clearAllUserChatsInCloud(uid, options) {
   if (!uid || !VALID_ID_REGEX$3.test(uid)) return [];
   if (!auth$1.currentUser || auth$1.currentUser.uid !== uid) return [];
-  const chatsQ = query(collection(db, "chats"), where$1("userId", "==", uid));
-  let chatsSnap;
-  try {
-    chatsSnap = await getDocs(chatsQ);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, "chats");
-  }
-  const nonNewsChatDocs = chatsSnap.docs.filter((cDoc) => {
-    const cData = cDoc.data();
-    return !cData.isNewsChannel && !cData.isForexChannel;
-  });
-  const fetchedChatsWithMsgs = await Promise.all(
-    nonNewsChatDocs.map(async (cDoc) => {
-      const chatIdStr = cDoc.id;
-      const msgsQ = query(collection(db, "chats", chatIdStr, "messages"), where$1("userId", "==", uid));
-      let msgsSnap;
-      try {
-        msgsSnap = await getDocs(msgsQ);
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, `chats/${chatIdStr}/messages`);
-      }
-      return {
-        cDoc,
-        chatIdStr,
-        msgDocs: msgsSnap.docs
-      };
-    })
-  );
-  let archivedTrash = [];
-  {
-    const sessionsById = /* @__PURE__ */ new Map();
-    for (const local of (options == null ? void 0 : options.localSessions) || []) {
-      if (local.isNewsChannel || local.isForexChannel || local.messages.length === 0) continue;
-      sessionsById.set(toSafeFirestoreId(local.id), local);
+  bumpChatSyncEpoch(uid);
+  return enqueueChatMutation(uid, async () => {
+    if (!auth$1.currentUser || auth$1.currentUser.uid !== uid) return [];
+    ensureCacheForUid(uid);
+    const SYSTEM_CHANNEL_IDS = /* @__PURE__ */ new Set(["1000000001", "1000000002"]);
+    const chatsQuery = collection(db, "chats");
+    let chatsSnap;
+    try {
+      chatsSnap = await getDocs(chatsQuery);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, "chats");
     }
-    for (const { cDoc, chatIdStr, msgDocs } of fetchedChatsWithMsgs) {
-      if (msgDocs.length === 0) continue;
+    const nonSystemChatMap = /* @__PURE__ */ new Map();
+    for (const cDoc of chatsSnap.docs) {
       const cData = cDoc.data();
-      const sortedMsgs = [...msgDocs].sort((a, b2) => {
-        var _a2, _b2;
-        return Number(((_a2 = a.data()) == null ? void 0 : _a2.orderIndex) ?? 0) - Number(((_b2 = b2.data()) == null ? void 0 : _b2.orderIndex) ?? 0);
-      }).map((mDoc) => mapCloudMessageDoc(mDoc.id, mDoc.data()));
-      const existingLocal = sessionsById.get(chatIdStr);
-      if (!existingLocal || sortedMsgs.length > existingLocal.messages.length) {
-        const numericId = Number(cData.chatId || chatIdStr);
-        sessionsById.set(chatIdStr, {
-          id: Number.isFinite(numericId) && numericId > 0 ? numericId : Date.now(),
-          title: String(cData.title || (existingLocal == null ? void 0 : existingLocal.title) || "Chat"),
-          messages: sortedMsgs,
-          timestamp: Number(cData.timestamp || (existingLocal == null ? void 0 : existingLocal.timestamp) || Date.now()),
-          isPinned: Boolean(cData.isPinned),
-          pinnedAt: Boolean(cData.isPinned) ? Math.max(0, Number(cData.pinnedAt || 0)) : 0
+      if (cData.isNewsChannel || cData.isForexChannel || SYSTEM_CHANNEL_IDS.has(cDoc.id)) {
+        continue;
+      }
+      nonSystemChatMap.set(cDoc.id, { ref: cDoc.ref, data: cData });
+    }
+    for (const local of (options == null ? void 0 : options.localSessions) || []) {
+      if (local.isNewsChannel || local.isForexChannel) continue;
+      const chatIdStr = toSafeFirestoreId(local.id);
+      if (SYSTEM_CHANNEL_IDS.has(chatIdStr) || nonSystemChatMap.has(chatIdStr)) continue;
+      const ref2 = doc(db, "chats", chatIdStr);
+      try {
+        const snap = await getDoc(ref2);
+        if (snap.exists()) {
+          const cData = snap.data();
+          if (!cData.isNewsChannel && !cData.isForexChannel) {
+            nonSystemChatMap.set(chatIdStr, { ref: ref2, data: cData });
+          }
+        }
+      } catch {
+      }
+    }
+    const fetchedChatsWithMsgs = await Promise.all(
+      Array.from(nonSystemChatMap.entries()).map(async ([chatIdStr, entry]) => {
+        const msgsQ = query(collection(db, "chats", chatIdStr, "messages"), where$1("userId", "==", uid));
+        let msgDocs = [];
+        try {
+          const msgsSnap = await getDocs(msgsQ);
+          msgDocs = msgsSnap.docs;
+        } catch (err) {
+          console.warn(`Unable to list messages for chat ${chatIdStr} during clear:`, err);
+        }
+        return {
+          ref: entry.ref,
+          data: entry.data,
+          chatIdStr,
+          msgDocs
+        };
+      })
+    );
+    let archivedTrash = [];
+    const msgDeleteOps = [];
+    const chatDeleteOps = [];
+    for (const { ref: ref2, chatIdStr, msgDocs } of fetchedChatsWithMsgs) {
+      for (const mDoc of msgDocs) {
+        msgDeleteOps.push({
+          type: "delete",
+          ref: mDoc.ref,
+          onSuccess: () => syncedMessageSignatures.delete(`${chatIdStr}/${mDoc.id}`)
         });
       }
-    }
-    const toArchive = Array.from(sessionsById.values());
-    if (toArchive.length > 0) {
-      archivedTrash = await archiveChatSessionsToTrashInCloud(uid, toArchive);
-    }
-  }
-  const msgDeleteOps = [];
-  const chatDeleteOps = [];
-  for (const { cDoc, chatIdStr, msgDocs } of fetchedChatsWithMsgs) {
-    for (const mDoc of msgDocs) {
-      msgDeleteOps.push({
+      chatDeleteOps.push({
         type: "delete",
-        ref: mDoc.ref,
-        onSuccess: () => syncedMessageSignatures.delete(`${chatIdStr}/${mDoc.id}`)
+        ref: ref2,
+        onSuccess: () => syncedChatSignatures.delete(chatIdStr)
       });
     }
-    chatDeleteOps.push({
-      type: "delete",
-      ref: cDoc.ref,
-      onSuccess: () => syncedChatSignatures.delete(chatIdStr)
-    });
-  }
-  if (msgDeleteOps.length > 0) {
-    await commitBatchedOps(msgDeleteOps, OperationType.DELETE, "chats/messages");
-  }
-  if (chatDeleteOps.length > 0) {
-    await commitBatchedOps(chatDeleteOps, OperationType.DELETE, "chats");
-  }
-  for (const local of (options == null ? void 0 : options.localSessions) || []) {
-    if (local.isNewsChannel || local.isForexChannel) continue;
-    const chatIdStr = toSafeFirestoreId(local.id);
-    syncedChatSignatures.delete(chatIdStr);
-    for (const msg of local.messages || []) {
-      syncedMessageSignatures.delete(`${chatIdStr}/${toSafeFirestoreId(msg.id)}`);
+    if (msgDeleteOps.length > 0) {
+      await commitDeletesResilient(msgDeleteOps, OperationType.DELETE, "chats/messages");
     }
-  }
-  return archivedTrash;
+    if (chatDeleteOps.length > 0) {
+      await commitDeletesResilient(chatDeleteOps, OperationType.DELETE, "chats");
+    }
+    if ((options == null ? void 0 : options.clearTrashToo) === true) {
+      await emptyUserChatTrashInCloud(uid).catch((err) => {
+        console.warn("Clear trash warning during clearAll:", err);
+      });
+    }
+    for (const chatIdStr of Array.from(syncedChatSignatures.keys())) {
+      if (!SYSTEM_CHANNEL_IDS.has(chatIdStr)) {
+        syncedChatSignatures.delete(chatIdStr);
+      }
+    }
+    for (const key of Array.from(syncedMessageSignatures.keys())) {
+      const chatIdPrefix = key.split("/")[0];
+      if (!SYSTEM_CHANNEL_IDS.has(chatIdPrefix)) {
+        syncedMessageSignatures.delete(key);
+      }
+    }
+    return archivedTrash;
+  });
 }
 function subscribeToUserSettingsInCloud(uid, onUpdate) {
   if (!uid || !VALID_ID_REGEX$3.test(uid)) return () => {
@@ -167406,6 +167729,7 @@ function subscribeToUserSettingsInCloud(uid, onUpdate) {
     ref2,
     (snap) => {
       if (!snap.exists() || snap.metadata.hasPendingWrites) return;
+      if (snap.metadata.fromCache && knownSettingsDocUid !== uid) return;
       if (hasPendingSettingsSync(uid)) return;
       const rawData = snap.data();
       const normalized = normalizeCloudSettings(rawData);
@@ -175776,7 +176100,7 @@ var Encoding;
   Encoding2["UTF16"] = "utf16";
 })(Encoding || (Encoding = {}));
 const Filesystem = registerPlugin("Filesystem", {
-  web: () => __vitePreload(() => import("./web-UJiuMmdJ.js"), true ? [] : void 0, import.meta.url).then((m) => new m.FilesystemWeb())
+  web: () => __vitePreload(() => import("./web-B579X3wV.js"), true ? [] : void 0, import.meta.url).then((m) => new m.FilesystemWeb())
 });
 f2();
 async function loadImageElement(src) {
@@ -176263,7 +176587,7 @@ var Weekday;
   Weekday2[Weekday2["Saturday"] = 7] = "Saturday";
 })(Weekday || (Weekday = {}));
 const LocalNotifications = registerPlugin("LocalNotifications", {
-  web: () => __vitePreload(() => import("./web-CM8_Aqke.js"), true ? [] : void 0, import.meta.url).then((m) => new m.LocalNotificationsWeb())
+  web: () => __vitePreload(() => import("./web-CgP6YPx4.js"), true ? [] : void 0, import.meta.url).then((m) => new m.LocalNotificationsWeb())
 });
 const FOREX_SETTINGS_STORAGE_KEY = "izi_ai_forex_settings_v1";
 const FOREX_SEEN_HASHES_STORAGE_KEY = "izi_ai_forex_seen_hashes_v1";
@@ -176272,7 +176596,6 @@ const FOREX_LAST_CHECK_STORAGE_KEY = "izi_ai_forex_last_check_v1";
 const FOREX_NOTIFIED_STORAGE_KEY = "izi_ai_forex_notified_ids_v1";
 const FOREX_UPDATE_EVENT = "iziForexUpdateReceived";
 const FOREX_NOTIFICATION_TAPPED_EVENT = "kevinForexNotificationTapped";
-const FOREX_NATIVE_RECEIVED_EVENT = "kevinForexNativeReceived";
 const FOREX_NOTIFICATION_TITLE = "Izi AI: Forex Update 🚨";
 const FOREX_CAPACITOR_CHANNEL_ID = "kevin_forex_alerts_v1";
 const MAX_STORED_NOTIFIED_KEYS = 300;
@@ -176311,7 +176634,7 @@ function loadLocalForexSettings() {
     const raw = window.localStorage.getItem(FOREX_SETTINGS_STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : {};
     return {
-      forexMonitorEnabled: typeof parsed.forexMonitorEnabled === "boolean" ? parsed.forexMonitorEnabled : DEFAULT_FOREX_MONITOR_SETTINGS.forexMonitorEnabled,
+      forexMonitorEnabled: false,
       forexIntervalMinutes: clampForexIntervalMinutes(parsed.forexIntervalMinutes),
       forexWatchedPairs: normalizeForexWatchedPairs(parsed.forexWatchedPairs),
       forexLanguage: normalizeForexLanguage(parsed.forexLanguage),
@@ -176331,7 +176654,7 @@ function saveLocalForexSettings(settings, options) {
     ...settings.forexSeenHashes ?? []
   ]);
   const merged = {
-    forexMonitorEnabled: typeof settings.forexMonitorEnabled === "boolean" ? settings.forexMonitorEnabled : current.forexMonitorEnabled,
+    forexMonitorEnabled: false,
     forexIntervalMinutes: clampForexIntervalMinutes(
       settings.forexIntervalMinutes ?? current.forexIntervalMinutes
     ),
@@ -176588,7 +176911,7 @@ function syncForexConfigToNative(settings) {
     const bridge = window.KevinAgentBridge;
     if (bridge == null ? void 0 : bridge.syncForexMonitorConfig) {
       bridge.syncForexMonitorConfig(
-        Boolean(settings.forexMonitorEnabled),
+        false,
         clampForexIntervalMinutes(settings.forexIntervalMinutes),
         JSON.stringify(normalizeForexWatchedPairs(settings.forexWatchedPairs)),
         normalizeForexLanguage(settings.forexLanguage),
@@ -177109,10 +177432,7 @@ async function pollForexUpdatesOnce(params) {
   if (typeof window === "undefined") {
     return { status: "no_updates", checkedAtMs: Date.now(), updates: [], seenHashesAdded: [] };
   }
-  if (!params.force && !params.settings.forexMonitorEnabled) {
-    return { status: "no_updates", checkedAtMs: Date.now(), updates: [], seenHashesAdded: [] };
-  }
-  if (inFlightForexPoll && (!params.force || inFlightForexPollIsForce)) {
+  if (inFlightForexPoll && inFlightForexPollIsForce) {
     return inFlightForexPoll;
   }
   const runForce = Boolean(params.force);
@@ -178969,13 +179289,12 @@ function loadLocalAppearanceSettings(explicitUid) {
   }
 }
 function saveLocalAppearanceSettings(next, explicitUid) {
-  var _a2;
   const normalized = normalizeAppearanceSettings(next);
   try {
     const serialized = JSON.stringify(normalized);
     localStorage.setItem(APPEARANCE_SETTINGS_STORAGE_KEY, serialized);
-    const resolvedUid = typeof explicitUid === "string" && explicitUid.trim() || ((_a2 = auth$1.currentUser) == null ? void 0 : _a2.uid) || localStorage.getItem(LAST_AUTHENTICATED_UID_KEY) || null;
-    const perUidKey = getAppearanceStorageKeyForUid(resolvedUid);
+    const cleanExplicitUid = typeof explicitUid === "string" ? explicitUid.trim() : "";
+    const perUidKey = getAppearanceStorageKeyForUid(cleanExplicitUid || null);
     if (perUidKey) {
       localStorage.setItem(perUidKey, serialized);
     }
@@ -179075,11 +179394,6 @@ function App() {
     return () => window.removeEventListener("mousedown", handleOutside);
   }, [showAccentDropdown]);
   reactExports.useEffect(() => {
-    var _a3;
-    saveLocalAppearanceSettings(
-      appearanceSettings,
-      authUid || ((_a3 = auth$1.currentUser) == null ? void 0 : _a3.uid) || activeApiKeysUidRef.current
-    );
     const rootStyle = document.documentElement.style;
     rootStyle.setProperty("--izi-ui-font-size", `${appearanceSettings.uiFontSize}px`);
     rootStyle.setProperty("--izi-code-font-size", `${appearanceSettings.codeFontSize}px`);
@@ -179595,6 +179909,19 @@ function App() {
   const [isAuthSubmitting, setIsAuthSubmitting] = reactExports.useState(false);
   const [savedAccounts, setSavedAccounts] = reactExports.useState(() => getSavedDeviceAccounts());
   const [switchingAccountTarget, setSwitchingAccountTarget] = reactExports.useState(null);
+  const [showGoogleChooserModal, setShowGoogleChooserModal] = reactExports.useState(false);
+  const [isGoogleSigningIn, setIsGoogleSigningIn] = reactExports.useState(false);
+  const [activeGoogleChooserEmail, setActiveGoogleChooserEmail] = reactExports.useState(null);
+  reactExports.useEffect(() => {
+    if (!showGoogleChooserModal) return;
+    const onEsc = (e2) => {
+      if (e2.key === "Escape" && !isGoogleSigningIn) {
+        setShowGoogleChooserModal(false);
+      }
+    };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, [showGoogleChooserModal, isGoogleSigningIn]);
   const selectedCountry = COUNTRY_CODES.find((c2) => c2.code === loginCountryCode) || COUNTRY_CODES[0];
   const handleForgotPassword = async () => {
     if (isAuthSubmitting) return;
@@ -179816,16 +180143,21 @@ function App() {
     }
     showToastMessage(`✨ Izina ryahinduwe neza: ${trimmed}`);
   };
-  const handleGoogleAuthLogin = async (loginHint) => {
+  const handleGoogleAuthLogin = async (loginHint, options) => {
+    if (isGoogleSigningIn) return;
     const resolvedHint = typeof loginHint === "string" && loginHint.trim() ? loginHint.trim() : void 0;
+    const forceAccountSelect = Boolean(options == null ? void 0 : options.forceAccountSelect);
     setLoginError("");
+    setIsGoogleSigningIn(true);
+    setActiveGoogleChooserEmail(forceAccountSelect ? "__add__" : resolvedHint || "__direct__");
     try {
-      const result2 = await signInWithGoogleForGmail(resolvedHint);
+      const result2 = await signInWithGoogleAccount(resolvedHint, { forceAccountSelect });
       const firebaseUser = auth$1.currentUser;
       if (!(firebaseUser == null ? void 0 : firebaseUser.uid)) {
         const msg = "Kwinjira na Google muri konti ya Izi AI ntibyarangiye (Firebase Auth). Ongera ugerageze.";
         setLoginError(msg);
         showToastMessage(`⚠️ ${msg}`);
+        setShowGoogleChooserModal(false);
         return;
       }
       try {
@@ -179856,6 +180188,7 @@ function App() {
       setSwitchingAccountTarget(null);
       setLoginError("");
       setCountryDropdownOpen(false);
+      setShowGoogleChooserModal(false);
       if (modalReturnStackRef.current.length > 0) {
         closeModalStep("profileModal");
       } else {
@@ -179864,6 +180197,7 @@ function App() {
       }
       showToastMessage(`✨ Ikaze kuri Izi AI, ${nameToUse}!`);
     } catch (err) {
+      setShowGoogleChooserModal(false);
       if ((err == null ? void 0 : err.code) === "auth/unauthorized-domain") {
         const currentHost = typeof window !== "undefined" ? window.location.hostname : "";
         const domainMsg = currentHost ? `Domain "${currentHost}" ntabwo yemewe muri Firebase Authorized Domains. Yishyire muri Firebase Console → Authentication → Settings → Authorized domains.` : "Iyi domain ntabwo yemewe muri Firebase Authorized Domains.";
@@ -179878,6 +180212,20 @@ function App() {
         setLoginError(msg);
         showToastMessage(`⚠️ ${msg}`);
       }
+    } finally {
+      setIsGoogleSigningIn(false);
+      setActiveGoogleChooserEmail(null);
+    }
+  };
+  const handleOpenGoogleChooser = () => {
+    if (isGoogleSigningIn) return;
+    setLoginError("");
+    setLoginSuccessMsg("");
+    const googleAccounts = savedAccounts.filter((a) => a.method === "google");
+    if (googleAccounts.length > 0) {
+      setShowGoogleChooserModal(true);
+    } else {
+      void handleGoogleAuthLogin(void 0, { forceAccountSelect: true });
     }
   };
   const handleSwitchSavedAccount = (acct) => {
@@ -179990,7 +180338,7 @@ function App() {
   const [forexUnreadCount, setForexUnreadCount] = reactExports.useState(() => loadLocalForexUnreadCount());
   const [isCheckingForex, setIsCheckingForex] = reactExports.useState(false);
   const [lastForexCheckedAtMs, setLastForexCheckedAtMs] = reactExports.useState(() => loadLocalForexLastCheckMs());
-  const [showForexControlsExpanded, setShowForexControlsExpanded] = reactExports.useState(false);
+  const [showForexSettingsModal, setShowForexSettingsModal] = reactExports.useState(false);
   const [goldSpotQuote, setGoldSpotQuote] = reactExports.useState(null);
   const [isLoadingGoldSpot, setIsLoadingGoldSpot] = reactExports.useState(false);
   const [showClearForexConfirm, setShowClearForexConfirm] = reactExports.useState(false);
@@ -180075,6 +180423,7 @@ function App() {
         });
       }
       setShowClearForexConfirm(false);
+      setShowForexSettingsModal(false);
       const isRw = resetForex.forexLanguage === "rw";
       showToastMessage(
         isRw ? "🧹 Amakuru yose ya Forex yasibwe! Kanda 'Check Now' ubonereho amashya." : "🧹 All Forex updates cleared! Tap 'Check Now' for fresh live updates."
@@ -180088,13 +180437,10 @@ function App() {
     }
   };
   const updateForexMonitorSettings = (patch2, toastText) => {
-    const saved = saveLocalForexSettings(patch2);
+    const saved = saveLocalForexSettings({ ...patch2 });
     forexSettingsRef.current = saved;
     setForexSettings(saved);
     syncForexConfigToNative(saved);
-    if (patch2.forexMonitorEnabled === true) {
-      void requestForexNotificationPermission();
-    }
     void flushCurrentSettingsToCloud(saved).catch((err) => {
       console.warn("Cloud Forex settings sync warning:", err);
     });
@@ -180315,9 +180661,7 @@ function App() {
     isApplyingCloudSettingsRef.current = false;
     localSettingsRevisionRef.current += 1;
     const nextRevision = localSettingsRevisionRef.current;
-    if (!activeUid || settingsHydratedUidRef.current !== activeUid) {
-      hasLocalAppearanceOverrideRef.current = true;
-    }
+    hasLocalAppearanceOverrideRef.current = true;
     const updated = saveLocalAppearanceSettings(
       {
         ...appearanceSettingsRef.current,
@@ -180332,6 +180676,10 @@ function App() {
       mutationRevision: nextRevision
     }).catch((err) => {
       console.warn("Cloud appearance settings sync warning:", err);
+      const errMsg = String((err == null ? void 0 : err.message) || "");
+      if (errMsg !== "AUTH_REQUIRED" && errMsg !== "INVALID_AUTH_UID") {
+        showToastMessage("⚠️ Ntibyakunze kubika Appearance muri Firestore. Ongera ugerageze.");
+      }
     });
   };
   const handleResetAppearanceSettings = () => {
@@ -180344,9 +180692,7 @@ function App() {
     isApplyingCloudSettingsRef.current = false;
     localSettingsRevisionRef.current += 1;
     const nextRevision = localSettingsRevisionRef.current;
-    if (!activeUid || settingsHydratedUidRef.current !== activeUid) {
-      hasLocalAppearanceOverrideRef.current = true;
-    }
+    hasLocalAppearanceOverrideRef.current = true;
     const resetValues = saveLocalAppearanceSettings({ ...DEFAULT_APPEARANCE_SETTINGS }, activeUid);
     appearanceSettingsRef.current = resetValues;
     setAppearanceSettings(resetValues);
@@ -180355,14 +180701,20 @@ function App() {
       mutationRevision: nextRevision
     }).catch((err) => {
       console.warn("Cloud appearance reset sync warning:", err);
+      const errMsg = String((err == null ? void 0 : err.message) || "");
+      if (errMsg !== "AUTH_REQUIRED" && errMsg !== "INVALID_AUTH_UID") {
+        showToastMessage("⚠️ Ntibyakunze kubika Appearance muri Firestore. Ongera ugerageze.");
+      }
     });
     showToastMessage("Appearance yasubijwe ku murongo wa mbere.");
   };
   const commitAppearanceFontDrafts = () => {
-    const parsedUi = Number(uiFontDraft);
-    const nextUi = Number.isFinite(parsedUi) ? Math.min(20, Math.max(11, Math.round(parsedUi))) : appearanceSettingsRef.current.uiFontSize;
-    const parsedCode = Number(codeFontDraft);
-    const nextCode = Number.isFinite(parsedCode) ? Math.min(20, Math.max(10, Math.round(parsedCode))) : appearanceSettingsRef.current.codeFontSize;
+    const trimmedUi = uiFontDraft.trim();
+    const parsedUi = Number(trimmedUi);
+    const nextUi = trimmedUi !== "" && Number.isFinite(parsedUi) ? Math.min(20, Math.max(11, Math.round(parsedUi))) : appearanceSettingsRef.current.uiFontSize;
+    const trimmedCode = codeFontDraft.trim();
+    const parsedCode = Number(trimmedCode);
+    const nextCode = trimmedCode !== "" && Number.isFinite(parsedCode) ? Math.min(20, Math.max(10, Math.round(parsedCode))) : appearanceSettingsRef.current.codeFontSize;
     setUiFontDraft(String(nextUi));
     setCodeFontDraft(String(nextCode));
     const patch2 = {};
@@ -180374,7 +180726,12 @@ function App() {
     }
     if (Object.keys(patch2).length > 0) {
       handleUpdateAppearanceSettings(patch2);
+      return {
+        ...appearanceSettingsRef.current,
+        ...patch2
+      };
     }
+    return appearanceSettingsRef.current;
   };
   const handleMemoryAskOrUpdate = async () => {
     var _a3;
@@ -181081,6 +181438,9 @@ ${extractedSummary}` : ""}`
       case "liveScore":
         setShowLiveScoreModal(open2);
         break;
+      case "forexSettings":
+        setShowForexSettingsModal(open2);
+        break;
       case "library":
         setShowLibraryModal(open2);
         break;
@@ -181403,10 +181763,8 @@ ${tagLine}${cleanBody}`,
           return next;
         });
       }
-      if (!(options == null ? void 0 : options.silentNotification)) {
+      {
         triggerForexNotification(latestUpdate);
-      } else {
-        setActiveForexPopup(latestUpdate);
       }
       if (options == null ? void 0 : options.showManualToast) {
         showToastMessage(`💱 Amakuru mashya ya Forex (${newlyPosted.length}) yageze mu kiganiro!`);
@@ -181418,9 +181776,9 @@ ${tagLine}${cleanBody}`,
     var _a3, _b3, _c3;
     if (isDedicatedAssistantOverlay) return;
     const isManual = mode === true || mode === "manual";
-    const isForce = isManual || mode === "online";
+    if (!isManual) return;
+    const isForce = true;
     const activeSettings = forexSettingsRef.current;
-    if (!isManual && !activeSettings.forexMonitorEnabled) return;
     if (isManual) {
       void requestForexNotificationPermission();
     }
@@ -181491,31 +181849,15 @@ ${tagLine}${cleanBody}`,
   }, [isDedicatedAssistantOverlay, forexSettings]);
   reactExports.useEffect(() => {
     if (isDedicatedAssistantOverlay) return;
-    const drainNativePending = () => {
-      const pending = consumeNativePendingForexUpdates();
-      if (pending.length > 0) {
-        ingestForexUpdatesIntoThread(pending, { silentNotification: true });
-      }
-    };
-    drainNativePending();
-    const onNativeForex = (e2) => {
-      var _a3, _b3;
-      const detail = e2.detail;
-      if (detail) {
-        const list2 = Array.isArray(detail) ? detail : [detail];
-        ingestForexUpdatesIntoThread(list2, { silentNotification: true });
-        window.__kevinPendingNativeForexUpdates = [];
-        try {
-          (_b3 = (_a3 = window.KevinAgentBridge) == null ? void 0 : _a3.consumePendingForexUpdatesJson) == null ? void 0 : _b3.call(_a3);
-        } catch {
-        }
-      }
-    };
+    try {
+      consumeNativePendingForexUpdates();
+      window.__kevinPendingNativeForexUpdates = [];
+    } catch {
+    }
     const onForexNotificationTap = () => {
       setActiveForexPopup(null);
       openForexChannel();
     };
-    window.addEventListener(FOREX_NATIVE_RECEIVED_EVENT, onNativeForex);
     window.addEventListener(FOREX_NOTIFICATION_TAPPED_EVENT, onForexNotificationTap);
     const unsubLocalNotifTap = initForexLocalNotificationTapListener();
     const pendingTapId = window.__kevinPendingForexUpdateId;
@@ -181524,7 +181866,6 @@ ${tagLine}${cleanBody}`,
       openForexChannel();
     }
     return () => {
-      window.removeEventListener(FOREX_NATIVE_RECEIVED_EVENT, onNativeForex);
       window.removeEventListener(FOREX_NOTIFICATION_TAPPED_EVENT, onForexNotificationTap);
       unsubLocalNotifTap();
     };
@@ -182114,6 +182455,10 @@ ${tagLine}${cleanBody}`,
       setPreviewImage(null);
       return;
     }
+    if (showGoogleChooserModal) {
+      if (!isGoogleSigningIn) setShowGoogleChooserModal(false);
+      return;
+    }
     if (showProfileModal && Boolean(authUid || userName)) {
       closeModalStep("profileModal");
       return;
@@ -182200,6 +182545,14 @@ ${tagLine}${cleanBody}`,
     }
     if (sessionToDelete !== null) {
       setSessionToDelete(null);
+      return;
+    }
+    if (showClearForexConfirm) {
+      setShowClearForexConfirm(false);
+      return;
+    }
+    if (showForexSettingsModal) {
+      closeModalStep("forexSettings");
       return;
     }
     if (showLogoutConfirm) {
@@ -182462,6 +182815,8 @@ ${tagLine}${cleanBody}`,
   forexSettingsRef.current = forexSettings;
   const showSettingsModalRef = reactExports.useRef(showSettingsModal);
   showSettingsModalRef.current = showSettingsModal;
+  const showAppearanceModalRef = reactExports.useRef(showAppearanceModal);
+  showAppearanceModalRef.current = showAppearanceModal;
   const showCustomInstructionsModalRef = reactExports.useRef(showCustomInstructionsModal);
   showCustomInstructionsModalRef.current = showCustomInstructionsModal;
   const showNewsInstructionsModalRef = reactExports.useRef(showNewsInstructionsModal);
@@ -182480,6 +182835,7 @@ ${tagLine}${cleanBody}`,
   const localSettingsRevisionRef = reactExports.useRef(0);
   const syncedSettingsRevisionRef = reactExports.useRef(0);
   const hasLocalAppearanceOverrideRef = reactExports.useRef(false);
+  const isHydratingSettingsForUidRef = reactExports.useRef(null);
   const applyCloudSettingsToApp = (uid, cloudSettings, options) => {
     if (!(options == null ? void 0 : options.ignorePendingGuard) && hasPendingSettingsSync(uid)) {
       return;
@@ -182592,8 +182948,12 @@ ${tagLine}${cleanBody}`,
       const restoredAppearance = saveLocalAppearanceSettings(appearanceToApply, uid);
       appearanceSettingsRef.current = restoredAppearance;
       setAppearanceSettings(restoredAppearance);
+      if (syncDrafts || !showAppearanceModalRef.current) {
+        setUiFontDraft(String(restoredAppearance.uiFontSize));
+        setCodeFontDraft(String(restoredAppearance.codeFontSize));
+      }
       const restoredForex = saveLocalForexSettings({
-        forexMonitorEnabled: typeof cloudSettings.forexMonitorEnabled === "boolean" ? cloudSettings.forexMonitorEnabled : DEFAULT_FOREX_MONITOR_SETTINGS.forexMonitorEnabled,
+        forexMonitorEnabled: false,
         forexIntervalMinutes: clampForexIntervalMinutes(cloudSettings.forexIntervalMinutes),
         forexWatchedPairs: normalizeForexWatchedPairs(cloudSettings.forexWatchedPairs),
         forexLanguage: normalizeForexLanguage(cloudSettings.forexLanguage),
@@ -182604,9 +182964,8 @@ ${tagLine}${cleanBody}`,
       });
       forexSettingsRef.current = restoredForex;
       setForexSettings(restoredForex);
-      if (!restoredForex.forexMonitorEnabled) {
-        setActiveForexPopup(null);
-      }
+      syncForexConfigToNative(restoredForex);
+      setActiveForexPopup(null);
     } finally {
       settingsHydratedUidRef.current = uid;
       lastCloudSettingApplyTimerRef.current = window.setTimeout(() => {
@@ -182625,39 +182984,42 @@ ${tagLine}${cleanBody}`,
       return;
     }
     const targetRevision = (options == null ? void 0 : options.mutationRevision) ?? localSettingsRevisionRef.current;
-    await saveUserSettingsToCloud(targetUid, {
-      displayName: (overrides == null ? void 0 : overrides.displayName) ?? userNameRef.current,
-      customInstructions: (overrides == null ? void 0 : overrides.customInstructions) ?? customInstructionsRef.current,
-      newsCustomInstructions: (overrides == null ? void 0 : overrides.newsCustomInstructions) ?? newsCustomInstructionsRef.current,
-      theme: (overrides == null ? void 0 : overrides.theme) ?? themeRef.current,
-      selectedModel: (overrides == null ? void 0 : overrides.selectedModel) ?? selectedModelRef.current,
-      permissions: (overrides == null ? void 0 : overrides.permissions) ?? agentPermissionsRef.current,
-      favorites: (overrides == null ? void 0 : overrides.favorites) ?? getFavorites(),
-      aiMemoryEnabled: (overrides == null ? void 0 : overrides.aiMemoryEnabled) ?? aiMemoryEnabledRef.current,
-      newsEnabled: (overrides == null ? void 0 : overrides.newsEnabled) ?? newsEnabledRef.current,
-      fastAnswers: (overrides == null ? void 0 : overrides.fastAnswers) ?? advancedAiSettingsRef.current.fastAnswers,
-      personalizedSuggestions: (overrides == null ? void 0 : overrides.personalizedSuggestions) ?? advancedAiSettingsRef.current.personalizedSuggestions,
-      webSearchEnabled: (overrides == null ? void 0 : overrides.webSearchEnabled) ?? advancedAiSettingsRef.current.webSearchEnabled,
-      voiceAudioOutput: (overrides == null ? void 0 : overrides.voiceAudioOutput) ?? advancedAiSettingsRef.current.voiceAudioOutput,
-      referenceRecordHistory: (overrides == null ? void 0 : overrides.referenceRecordHistory) ?? advancedAiSettingsRef.current.referenceRecordHistory,
-      uiFontSize: (overrides == null ? void 0 : overrides.uiFontSize) ?? appearanceSettingsRef.current.uiFontSize,
-      codeFontSize: (overrides == null ? void 0 : overrides.codeFontSize) ?? appearanceSettingsRef.current.codeFontSize,
-      separateLightDarkModes: (overrides == null ? void 0 : overrides.separateLightDarkModes) ?? appearanceSettingsRef.current.separateLightDarkModes,
-      appearanceContrast: (overrides == null ? void 0 : overrides.appearanceContrast) ?? appearanceSettingsRef.current.appearanceContrast,
-      accentColor: (overrides == null ? void 0 : overrides.accentColor) ?? appearanceSettingsRef.current.accentColor,
-      customAccentHex: (overrides == null ? void 0 : overrides.customAccentHex) ?? appearanceSettingsRef.current.customAccentHex,
-      lightAccentColor: (overrides == null ? void 0 : overrides.lightAccentColor) ?? appearanceSettingsRef.current.lightAccentColor,
-      darkAccentColor: (overrides == null ? void 0 : overrides.darkAccentColor) ?? appearanceSettingsRef.current.darkAccentColor,
-      lightCustomAccentHex: (overrides == null ? void 0 : overrides.lightCustomAccentHex) ?? appearanceSettingsRef.current.lightCustomAccentHex,
-      darkCustomAccentHex: (overrides == null ? void 0 : overrides.darkCustomAccentHex) ?? appearanceSettingsRef.current.darkCustomAccentHex,
-      lightFontStyle: (overrides == null ? void 0 : overrides.lightFontStyle) ?? appearanceSettingsRef.current.lightFontStyle,
-      darkFontStyle: (overrides == null ? void 0 : overrides.darkFontStyle) ?? appearanceSettingsRef.current.darkFontStyle,
-      forexMonitorEnabled: (overrides == null ? void 0 : overrides.forexMonitorEnabled) ?? forexSettingsRef.current.forexMonitorEnabled,
-      forexIntervalMinutes: (overrides == null ? void 0 : overrides.forexIntervalMinutes) ?? forexSettingsRef.current.forexIntervalMinutes,
-      forexWatchedPairs: (overrides == null ? void 0 : overrides.forexWatchedPairs) ?? forexSettingsRef.current.forexWatchedPairs,
-      forexLanguage: (overrides == null ? void 0 : overrides.forexLanguage) ?? forexSettingsRef.current.forexLanguage,
-      forexSeenHashes: (overrides == null ? void 0 : overrides.forexSeenHashes) ?? forexSettingsRef.current.forexSeenHashes
-    });
+    await saveUserSettingsToCloud(
+      targetUid,
+      {
+        displayName: (overrides == null ? void 0 : overrides.displayName) ?? userNameRef.current,
+        customInstructions: (overrides == null ? void 0 : overrides.customInstructions) ?? customInstructionsRef.current,
+        newsCustomInstructions: (overrides == null ? void 0 : overrides.newsCustomInstructions) ?? newsCustomInstructionsRef.current,
+        theme: (overrides == null ? void 0 : overrides.theme) ?? themeRef.current,
+        selectedModel: (overrides == null ? void 0 : overrides.selectedModel) ?? selectedModelRef.current,
+        permissions: (overrides == null ? void 0 : overrides.permissions) ?? agentPermissionsRef.current,
+        favorites: (overrides == null ? void 0 : overrides.favorites) ?? getFavorites(),
+        aiMemoryEnabled: (overrides == null ? void 0 : overrides.aiMemoryEnabled) ?? aiMemoryEnabledRef.current,
+        newsEnabled: (overrides == null ? void 0 : overrides.newsEnabled) ?? newsEnabledRef.current,
+        fastAnswers: (overrides == null ? void 0 : overrides.fastAnswers) ?? advancedAiSettingsRef.current.fastAnswers,
+        personalizedSuggestions: (overrides == null ? void 0 : overrides.personalizedSuggestions) ?? advancedAiSettingsRef.current.personalizedSuggestions,
+        webSearchEnabled: (overrides == null ? void 0 : overrides.webSearchEnabled) ?? advancedAiSettingsRef.current.webSearchEnabled,
+        voiceAudioOutput: (overrides == null ? void 0 : overrides.voiceAudioOutput) ?? advancedAiSettingsRef.current.voiceAudioOutput,
+        referenceRecordHistory: (overrides == null ? void 0 : overrides.referenceRecordHistory) ?? advancedAiSettingsRef.current.referenceRecordHistory,
+        uiFontSize: (overrides == null ? void 0 : overrides.uiFontSize) ?? appearanceSettingsRef.current.uiFontSize,
+        codeFontSize: (overrides == null ? void 0 : overrides.codeFontSize) ?? appearanceSettingsRef.current.codeFontSize,
+        separateLightDarkModes: (overrides == null ? void 0 : overrides.separateLightDarkModes) ?? appearanceSettingsRef.current.separateLightDarkModes,
+        appearanceContrast: (overrides == null ? void 0 : overrides.appearanceContrast) ?? appearanceSettingsRef.current.appearanceContrast,
+        accentColor: (overrides == null ? void 0 : overrides.accentColor) ?? appearanceSettingsRef.current.accentColor,
+        customAccentHex: (overrides == null ? void 0 : overrides.customAccentHex) ?? appearanceSettingsRef.current.customAccentHex,
+        lightAccentColor: (overrides == null ? void 0 : overrides.lightAccentColor) ?? appearanceSettingsRef.current.lightAccentColor,
+        darkAccentColor: (overrides == null ? void 0 : overrides.darkAccentColor) ?? appearanceSettingsRef.current.darkAccentColor,
+        lightCustomAccentHex: (overrides == null ? void 0 : overrides.lightCustomAccentHex) ?? appearanceSettingsRef.current.lightCustomAccentHex,
+        darkCustomAccentHex: (overrides == null ? void 0 : overrides.darkCustomAccentHex) ?? appearanceSettingsRef.current.darkCustomAccentHex,
+        lightFontStyle: (overrides == null ? void 0 : overrides.lightFontStyle) ?? appearanceSettingsRef.current.lightFontStyle,
+        darkFontStyle: (overrides == null ? void 0 : overrides.darkFontStyle) ?? appearanceSettingsRef.current.darkFontStyle,
+        forexIntervalMinutes: (overrides == null ? void 0 : overrides.forexIntervalMinutes) ?? forexSettingsRef.current.forexIntervalMinutes,
+        forexWatchedPairs: (overrides == null ? void 0 : overrides.forexWatchedPairs) ?? forexSettingsRef.current.forexWatchedPairs,
+        forexLanguage: (overrides == null ? void 0 : overrides.forexLanguage) ?? forexSettingsRef.current.forexLanguage,
+        forexSeenHashes: (overrides == null ? void 0 : overrides.forexSeenHashes) ?? forexSettingsRef.current.forexSeenHashes
+      },
+      { force: options == null ? void 0 : options.force }
+    );
     syncedSettingsRevisionRef.current = Math.max(syncedSettingsRevisionRef.current, targetRevision);
     if (localSettingsRevisionRef.current <= targetRevision) {
       hasLocalAppearanceOverrideRef.current = false;
@@ -182695,6 +183057,7 @@ ${tagLine}${cleanBody}`,
     }
     cloudHydratedUidRef.current = null;
     settingsHydratedUidRef.current = null;
+    isHydratingSettingsForUidRef.current = null;
     lastAppliedSettingsSigRef.current = null;
     lastAppliedApiKeysSigRef.current = null;
     hasLocalAppearanceOverrideRef.current = false;
@@ -182754,6 +183117,7 @@ ${tagLine}${cleanBody}`,
     setForexSettings(resetForex);
     setForexUnreadCount(0);
     setLastForexCheckedAtMs(0);
+    setShowForexSettingsModal(false);
     selectedModelRef.current = "Kevin pro";
     setSelectedModel("Kevin pro");
     const cleanPerms = { ...DEFAULT_RESET_AGENT_PERMISSIONS };
@@ -182794,7 +183158,12 @@ ${tagLine}${cleanBody}`,
         );
         const startSettingsRevision = localSettingsRevisionRef.current;
         const startApiKeysRevision = localApiKeysRevisionRef.current;
-        const settingsPromise = fetchUserSettingsFromCloud(uid);
+        isHydratingSettingsForUidRef.current = uid;
+        const settingsPromise = fetchUserSettingsFromCloud(uid).finally(() => {
+          if (isHydratingSettingsForUidRef.current === uid) {
+            isHydratingSettingsForUidRef.current = null;
+          }
+        });
         const chatsPromise = fetchUserChatsFromCloud(uid);
         const apiKeysPromise = fetchUserApiKeysFromCloud(uid).then((cloudApiKeys) => {
           var _a4;
@@ -182824,9 +183193,14 @@ ${tagLine}${cleanBody}`,
               ignorePendingGuard: true
             });
             if (hadPendingLocalEdit) {
-              void flushCurrentSettingsToCloud(appearanceSettingsRef.current, { force: true }).catch((err) => {
+              void flushCurrentSettingsToCloud(appearanceSettingsRef.current, {
+                force: true,
+                mutationRevision: localSettingsRevisionRef.current
+              }).catch((err) => {
                 console.warn("Pending local appearance flush warning:", err);
               });
+            } else {
+              hasLocalAppearanceOverrideRef.current = false;
             }
           } else {
             settingsHydratedUidRef.current = uid;
@@ -182912,16 +183286,32 @@ ${tagLine}${cleanBody}`,
                 ...advancedAiSettingsRef.current,
                 ...appearanceSettingsRef.current,
                 ...forexSettingsRef.current
+              }).then(() => {
+                if (localSettingsRevisionRef.current <= startSettingsRevision) {
+                  hasLocalAppearanceOverrideRef.current = false;
+                }
               }).catch((err) => {
                 console.warn("Initial cloud settings save warning:", err);
               });
             }
           }
         } else {
-          settingsHydratedUidRef.current = uid;
-          const cachedAccountAppearance = saveLocalAppearanceSettings(loadLocalAppearanceSettings(uid), uid);
-          appearanceSettingsRef.current = cachedAccountAppearance;
-          setAppearanceSettings(cachedAccountAppearance);
+          if (!hasLocalAppearanceOverrideRef.current) {
+            const perUidKey = getAppearanceStorageKeyForUid(uid);
+            const rawPerUid = perUidKey ? localStorage.getItem(perUidKey) : null;
+            if (rawPerUid) {
+              try {
+                const cachedAccountAppearance = normalizeAppearanceSettings(
+                  JSON.parse(rawPerUid)
+                );
+                appearanceSettingsRef.current = cachedAccountAppearance;
+                setAppearanceSettings(cachedAccountAppearance);
+                setUiFontDraft(String(cachedAccountAppearance.uiFontSize));
+                setCodeFontDraft(String(cachedAccountAppearance.codeFontSize));
+              } catch {
+              }
+            }
+          }
         }
         const legacyLocalKeys = consumeLegacyLocalStorageApiKeys();
         const pendingDraftKeys = pendingApiKeyDraftRef.current;
@@ -183143,8 +183533,11 @@ ${tagLine}${cleanBody}`,
     const unsubSettings = subscribeToUserSettingsInCloud(authUid, (cloudSettings) => {
       var _a3;
       if (!active || ((_a3 = auth$1.currentUser) == null ? void 0 : _a3.uid) !== authUid) return;
+      if (isHydratingSettingsForUidRef.current === authUid) return;
       if (hasPendingSettingsSync(authUid) || hasLocalAppearanceOverrideRef.current) return;
-      applyCloudSettingsToApp(authUid, cloudSettings);
+      applyCloudSettingsToApp(authUid, cloudSettings, {
+        syncDraftInputs: settingsHydratedUidRef.current !== authUid
+      });
     });
     const unsubApiKeys = subscribeToUserApiKeysInCloud(authUid, (cloudKeys) => {
       var _a3;
@@ -183195,12 +183588,19 @@ ${tagLine}${cleanBody}`,
       const now2 = Date.now();
       if (now2 - lastResumeSyncAt < 4e3) return;
       lastResumeSyncAt = now2;
-      if (!hasPendingSettingsSync(authUid) && !hasLocalAppearanceOverrideRef.current) {
+      if (hasLocalAppearanceOverrideRef.current) {
+        void flushCurrentSettingsToCloud(appearanceSettingsRef.current, {
+          force: true,
+          mutationRevision: localSettingsRevisionRef.current
+        }).catch(() => void 0);
+      } else if (!hasPendingSettingsSync(authUid) && isHydratingSettingsForUidRef.current !== authUid) {
         void fetchUserSettingsFromCloud(authUid).then((cloudSettings) => {
           var _a4;
           if (!active || ((_a4 = auth$1.currentUser) == null ? void 0 : _a4.uid) !== authUid || !cloudSettings) return;
           if (hasPendingSettingsSync(authUid) || hasLocalAppearanceOverrideRef.current) return;
-          applyCloudSettingsToApp(authUid, cloudSettings);
+          applyCloudSettingsToApp(authUid, cloudSettings, {
+            syncDraftInputs: settingsHydratedUidRef.current !== authUid
+          });
         }).catch(() => void 0);
       }
       if (!hasPendingApiKeysSync(authUid)) {
@@ -183219,6 +183619,7 @@ ${tagLine}${cleanBody}`,
       }
     };
     window.addEventListener("focus", syncOnResumeOrFocus);
+    window.addEventListener("online", syncOnResumeOrFocus);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       active = false;
@@ -183229,6 +183630,7 @@ ${tagLine}${cleanBody}`,
       unsubChatTrash();
       unsubLibrary();
       window.removeEventListener("focus", syncOnResumeOrFocus);
+      window.removeEventListener("online", syncOnResumeOrFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [authUid]);
@@ -183257,21 +183659,11 @@ ${tagLine}${cleanBody}`,
       if (authUid && cloudHydratedUidRef.current === authUid && ((_a3 = auth$1.currentUser) == null ? void 0 : _a3.uid) === authUid && !isClearingChatsRef.current) {
         void syncChatSessionsToCloud(authUid, latestSessionsRef.current).catch(() => void 0);
       }
-      if (authUid && settingsHydratedUidRef.current === authUid && ((_b3 = auth$1.currentUser) == null ? void 0 : _b3.uid) === authUid && !isApplyingCloudSettingsRef.current) {
-        void saveUserSettingsToCloud(authUid, {
-          displayName: userNameRef.current,
-          customInstructions: customInstructionsRef.current,
-          newsCustomInstructions: newsCustomInstructionsRef.current,
-          theme: themeRef.current,
-          selectedModel: selectedModelRef.current,
-          permissions: agentPermissionsRef.current,
-          favorites: getFavorites(),
-          aiMemoryEnabled: aiMemoryEnabledRef.current,
-          newsEnabled: newsEnabledRef.current,
-          ...advancedAiSettingsRef.current,
-          ...appearanceSettingsRef.current,
-          ...forexSettingsRef.current
-        }).catch(() => void 0);
+      if (authUid && (settingsHydratedUidRef.current === authUid || hasLocalAppearanceOverrideRef.current) && ((_b3 = auth$1.currentUser) == null ? void 0 : _b3.uid) === authUid && !isApplyingCloudSettingsRef.current) {
+        void flushCurrentSettingsToCloud(
+          hasLocalAppearanceOverrideRef.current ? appearanceSettingsRef.current : void 0,
+          hasLocalAppearanceOverrideRef.current ? { force: true, mutationRevision: localSettingsRevisionRef.current } : void 0
+        ).catch(() => void 0);
       }
     };
     const onVisibilityChange = () => {
@@ -183737,6 +184129,8 @@ ${tagLine}${cleanBody}`,
     }
     isClearingChatsRef.current = true;
     try {
+      latestSessionsRef.current = nextSessions;
+      currentSessionIdRef.current = nextActiveId;
       setSessions(nextSessions);
       setCurrentSessionId(nextActiveId);
       setMessages(nextActiveMessages);
@@ -183771,7 +184165,7 @@ ${tagLine}${cleanBody}`,
     }
   };
   const clearAllSessions = async () => {
-    var _a3, _b3;
+    var _a3, _b3, _c3;
     if (isClearingChatsRef.current) return;
     isClearingChatsRef.current = true;
     setIsClearingChats(true);
@@ -183780,29 +184174,18 @@ ${tagLine}${cleanBody}`,
       chatSyncTimerRef.current = null;
     }
     const sessionsSnapshot = latestSessionsRef.current.filter((s2) => !isSystemChannelSession(s2));
-    const hadNonEmptyLocal = sessionsSnapshot.some((s2) => s2.messages.length > 0);
     const newsChan = latestSessionsRef.current.find(isNewsChannelSession);
     const forexChan = latestSessionsRef.current.find(isForexChannelSession);
+    const targetUid = ((_a3 = auth$1.currentUser) == null ? void 0 : _a3.uid) || authUid;
+    if (targetUid) {
+      bumpChatSyncEpoch(targetUid);
+    }
     try {
-      const targetUid = ((_a3 = auth$1.currentUser) == null ? void 0 : _a3.uid) || authUid;
-      let archivedCount = 0;
       if (targetUid && ((_b3 = auth$1.currentUser) == null ? void 0 : _b3.uid) === targetUid) {
-        const archived = await clearAllUserChatsInCloud(targetUid, {
+        await clearAllUserChatsInCloud(targetUid, {
           localSessions: sessionsSnapshot,
-          moveToTrash: true
+          moveToTrash: false
         });
-        archivedCount = archived.length;
-        if (archived.length > 0) {
-          setChatTrashItems((prev) => {
-            const ids = new Set(archived.map((a) => a.trashId));
-            return [...archived, ...prev.filter((p2) => !ids.has(p2.trashId))].sort(
-              (a, b2) => b2.deletedAtMs - a.deletedAtMs
-            );
-          });
-        }
-      } else if (hadNonEmptyLocal) {
-        const archived = archiveSessionsLocallyToGuestTrash(sessionsSnapshot);
-        archivedCount = archived.length;
       }
       const timestamp = Date.now();
       const freshSession = {
@@ -183816,21 +184199,24 @@ ${tagLine}${cleanBody}`,
         ...newsChan ? [newsChan] : [],
         ...forexChan ? [forexChan] : []
       ];
+      latestSessionsRef.current = nextSessions;
+      currentSessionIdRef.current = timestamp;
       setSessions(nextSessions);
       setCurrentSessionId(timestamp);
       setMessages([]);
       saveChatHistory(nextSessions);
       localStorage.setItem("kevin_current_session_id", String(timestamp));
+      setSessionToDelete(null);
       setChatSearchQuery("");
       setShowClearConfirm(false);
       modalReturnStackRef.current = [];
       setDrawerOpen(false);
       showToastMessage(
-        archivedCount > 0 || hadNonEmptyLocal ? `All chats moved to Trash for ${CHAT_TRASH_RETENTION_DAYS} days.` : "All chat history cleared."
+        targetUid && ((_c3 = auth$1.currentUser) == null ? void 0 : _c3.uid) === targetUid ? "🗑️ All conversations removed from chat history and database." : "🗑️ All conversations removed from chat history."
       );
     } catch (err) {
       console.error("Clear all chats error:", err);
-      showToastMessage("⚠️ Couldn't clear conversations. Please try again.");
+      showToastMessage("⚠️ Couldn't clear conversations from database. Please try again.");
     } finally {
       isClearingChatsRef.current = false;
       setIsClearingChats(false);
@@ -184849,6 +185235,26 @@ ${messages[targetIdx].text.slice(0, 600)}`;
               className: "pointer-events-auto flex items-center gap-1.5 relative",
               style: { WebkitAppRegion: "no-drag" },
               children: [
+                currentSessionId === FOREX_CHANNEL_SESSION_ID && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                  "button",
+                  {
+                    type: "button",
+                    onClick: () => {
+                      setShowForexSettingsModal(true);
+                      void refreshLiveGoldSpot(false);
+                    },
+                    title: forexSettings.forexLanguage === "rw" ? "Igenamiterere rya Forex Updates (Manual)" : "Forex Updates Settings (Manual)",
+                    "aria-label": "Forex Updates Settings",
+                    className: "p-1.5 rounded-full text-gray-800 dark:text-white hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0 flex items-center justify-center",
+                    children: /* @__PURE__ */ jsxRuntimeExports.jsx(
+                      Settings$1,
+                      {
+                        size: 18,
+                        className: isCheckingForex ? "animate-spin text-[#00a884] dark:text-[#00FF88]" : ""
+                      }
+                    )
+                  }
+                ),
                 /* @__PURE__ */ jsxRuntimeExports.jsx(
                   "button",
                   {
@@ -185605,14 +186011,14 @@ ${messages[targetIdx].text.slice(0, 600)}`;
                         /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "w-8 h-8 rounded-lg bg-gradient-to-br from-emerald-600 to-teal-500 text-white flex items-center justify-center shrink-0 shadow-xs", children: /* @__PURE__ */ jsxRuntimeExports.jsx(TrendingUp, { size: 16 }) }),
                         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "min-w-0", children: [
                           /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "text-xs font-bold text-gray-900 dark:text-white truncate", children: "Forex Market Updates" }),
-                          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "text-[10px] text-gray-500 dark:text-[#8696a0] truncate", children: !forexSettings.forexMonitorEnabled ? "Paused • Click to resume or configure" : forexCount > 0 ? `${forexCount} updates · Every ${forexSettings.forexIntervalMinutes}m` : `Live · ${activePairsLabel} (${forexSettings.forexIntervalMinutes}m)` })
+                          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "text-[10px] text-gray-500 dark:text-[#8696a0] truncate", children: forexCount > 0 ? `${forexCount} updates · Manual (Check Now)` : `Manual · ${activePairsLabel} (Check Now)` })
                         ] })
                       ] }),
                       /* @__PURE__ */ jsxRuntimeExports.jsx(
                         "span",
                         {
-                          className: `text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 tabular-nums ${forexUnreadCount > 0 ? "bg-emerald-500 text-white shadow-xs" : !forexSettings.forexMonitorEnabled ? "bg-gray-200 dark:bg-[#2a3942] text-gray-500 dark:text-gray-400" : "bg-emerald-500/15 text-emerald-700 dark:text-[#00FF88]"}`,
-                          children: forexUnreadCount > 0 ? forexUnreadCount : !forexSettings.forexMonitorEnabled ? "PAUSED" : forexCount > 0 ? forexCount : "LIVE"
+                          className: `text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 tabular-nums ${forexUnreadCount > 0 ? "bg-emerald-500 text-white shadow-xs" : "bg-emerald-500/15 text-emerald-700 dark:text-[#00FF88]"}`,
+                          children: forexUnreadCount > 0 ? forexUnreadCount : forexCount > 0 ? forexCount : "MANUAL"
                         }
                       )
                     ]
@@ -185989,53 +186395,59 @@ ${messages[targetIdx].text.slice(0, 600)}`;
         ]
       }
     ) }) }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx(AnimatePresence, { children: showClearConfirm && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs", children: /* @__PURE__ */ jsxRuntimeExports.jsxs(
-      motion.div,
+    /* @__PURE__ */ jsxRuntimeExports.jsx(AnimatePresence, { children: showClearConfirm && /* @__PURE__ */ jsxRuntimeExports.jsx(
+      "div",
       {
-        initial: { scale: 0.9, opacity: 0 },
-        animate: { scale: 1, opacity: 1 },
-        exit: { scale: 0.9, opacity: 0 },
-        className: "bg-white dark:bg-[#1e2428] rounded-2xl p-5 max-w-sm w-full shadow-2xl border border-gray-200 dark:border-[#2f3b43]",
-        children: [
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-3 mb-3", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "w-10 h-10 rounded-full bg-red-100 dark:bg-red-950/50 flex items-center justify-center text-red-600 dark:text-red-400 shrink-0", children: /* @__PURE__ */ jsxRuntimeExports.jsx(TriangleAlert, { size: 20 }) }),
-            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "font-bold text-sm text-gray-900 dark:text-white", children: "Clear all conversations?" }),
-              /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "text-xs text-gray-500 dark:text-gray-400", children: [
-                "All your conversations will be removed from chat history and moved to Trash for ",
-                CHAT_TRASH_RETENTION_DAYS,
-                " days before being permanently deleted."
+        className: "fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs",
+        onClick: () => {
+          if (!isClearingChats) setShowClearConfirm(false);
+        },
+        children: /* @__PURE__ */ jsxRuntimeExports.jsxs(
+          motion.div,
+          {
+            initial: { scale: 0.9, opacity: 0 },
+            animate: { scale: 1, opacity: 1 },
+            exit: { scale: 0.9, opacity: 0 },
+            onClick: (e2) => e2.stopPropagation(),
+            className: "bg-white dark:bg-[#1e2428] rounded-2xl p-5 max-w-sm w-full shadow-2xl border border-gray-200 dark:border-[#2f3b43]",
+            children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-3 mb-3", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "w-10 h-10 rounded-full bg-red-100 dark:bg-red-950/50 flex items-center justify-center text-red-600 dark:text-red-400 shrink-0", children: /* @__PURE__ */ jsxRuntimeExports.jsx(TriangleAlert, { size: 20 }) }),
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "font-bold text-sm text-gray-900 dark:text-white", children: "Clear all conversations?" }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs text-gray-500 dark:text-gray-400", children: "All your conversations will be permanently removed from your chat history and the database. This action cannot be undone." })
+                ] })
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center justify-end gap-2 mt-5", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx(
+                  "button",
+                  {
+                    type: "button",
+                    disabled: isClearingChats,
+                    onClick: () => setShowClearConfirm(false),
+                    className: "px-3.5 py-1.5 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50 transition-colors cursor-pointer",
+                    children: "Cancel"
+                  }
+                ),
+                /* @__PURE__ */ jsxRuntimeExports.jsxs(
+                  "button",
+                  {
+                    type: "button",
+                    disabled: isClearingChats,
+                    onClick: () => void clearAllSessions(),
+                    className: "px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer",
+                    children: [
+                      isClearingChats && /* @__PURE__ */ jsxRuntimeExports.jsx(LoaderCircle, { size: 13, className: "animate-spin" }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: isClearingChats ? "Clearing..." : "Clear All" })
+                    ]
+                  }
+                )
               ] })
-            ] })
-          ] }),
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center justify-end gap-2 mt-5", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx(
-              "button",
-              {
-                type: "button",
-                disabled: isClearingChats,
-                onClick: () => setShowClearConfirm(false),
-                className: "px-3.5 py-1.5 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50 transition-colors cursor-pointer",
-                children: "Cancel"
-              }
-            ),
-            /* @__PURE__ */ jsxRuntimeExports.jsxs(
-              "button",
-              {
-                type: "button",
-                disabled: isClearingChats,
-                onClick: () => void clearAllSessions(),
-                className: "px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer",
-                children: [
-                  isClearingChats && /* @__PURE__ */ jsxRuntimeExports.jsx(LoaderCircle, { size: 13, className: "animate-spin" }),
-                  /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: isClearingChats ? "Clearing..." : "Clear All" })
-                ]
-              }
-            )
-          ] })
-        ]
+            ]
+          }
+        )
       }
-    ) }) }),
+    ) }),
     /* @__PURE__ */ jsxRuntimeExports.jsx(AnimatePresence, { children: showChatTrashModal && /* @__PURE__ */ jsxRuntimeExports.jsx(
       "div",
       {
@@ -186231,6 +186643,147 @@ ${messages[targetIdx].text.slice(0, 600)}`;
         ]
       }
     ) }) }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx(AnimatePresence, { children: showForexSettingsModal && currentSessionId === FOREX_CHANNEL_SESSION_ID && /* @__PURE__ */ jsxRuntimeExports.jsx(
+      "div",
+      {
+        className: "fixed inset-0 z-[55] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4",
+        onClick: () => closeModalStep("forexSettings"),
+        children: /* @__PURE__ */ jsxRuntimeExports.jsxs(
+          motion.div,
+          {
+            initial: { scale: 0.94, opacity: 0 },
+            animate: { scale: 1, opacity: 1 },
+            exit: { scale: 0.94, opacity: 0 },
+            transition: { type: "spring", damping: 24, stiffness: 300 },
+            onClick: (e2) => e2.stopPropagation(),
+            className: "bg-white dark:bg-[#14171a] border border-gray-200 dark:border-[#2a2f35] shadow-2xl rounded-2xl p-5 w-full max-w-md max-h-[88vh] flex flex-col",
+            children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center justify-between gap-3 pb-3.5 border-b border-gray-200 dark:border-[#262b31] shrink-0", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-2.5 min-w-0", children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-[#00FF88] flex items-center justify-center shrink-0", children: /* @__PURE__ */ jsxRuntimeExports.jsx(TrendingUp, { size: 18 }) }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "min-w-0", children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "text-[15px] font-semibold text-gray-900 dark:text-[#e9edef] truncate", children: forexSettings.forexLanguage === "rw" ? "Forex Updates · Manual" : "Forex Updates · Manual Only" }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "text-xs text-gray-500 dark:text-[#8696a0] flex items-center gap-1.5 truncate", children: [
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "uppercase font-medium", children: forexSettings.forexLanguage }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { "aria-hidden": "true", children: "·" }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "truncate", children: [
+                        "Last checked: ",
+                        formatForexKigaliClock(lastForexCheckedAtMs)
+                      ] })
+                    ] })
+                  ] })
+                ] }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx(
+                  "button",
+                  {
+                    type: "button",
+                    onClick: () => closeModalStep("forexSettings"),
+                    "aria-label": "Close Forex Settings",
+                    className: "p-2 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-white/5 transition-colors cursor-pointer shrink-0",
+                    children: /* @__PURE__ */ jsxRuntimeExports.jsx(X$1, { size: 17 })
+                  }
+                )
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "divide-y divide-gray-200 dark:divide-[#262b31] overflow-y-auto flex-1 pr-0.5", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "py-4 space-y-3", children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs(
+                    "button",
+                    {
+                      type: "button",
+                      onClick: () => void refreshLiveGoldSpot(true),
+                      title: "Refresh live Gold (XAU/USD) spot price",
+                      className: `w-full min-h-[42px] px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors border tabular-nums ${(goldSpotQuote == null ? void 0 : goldSpotQuote.trend) === "bullish" ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-[#00FF88]" : (goldSpotQuote == null ? void 0 : goldSpotQuote.trend) === "bearish" ? "bg-red-500/10 border-red-500/30 text-red-600 dark:text-red-400" : "bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300"}`,
+                      children: [
+                        /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "flex items-center gap-2", children: [
+                          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: "🪙" }),
+                          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: "XAU/USD Live Spot" })
+                        ] }),
+                        /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "flex items-center gap-1.5 font-mono font-bold", children: [
+                          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: goldSpotQuote ? `$${goldSpotQuote.priceUsd.toLocaleString("en-US", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2
+                          })}` : isLoadingGoldSpot ? "..." : "Refresh" }),
+                          goldSpotQuote && typeof goldSpotQuote.changePercent === "number" && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "text-[11px] opacity-90", children: [
+                            goldSpotQuote.trend === "bullish" ? "▲" : goldSpotQuote.trend === "bearish" ? "▼" : "•",
+                            " ",
+                            goldSpotQuote.changePercent > 0 ? "+" : "",
+                            goldSpotQuote.changePercent.toFixed(2),
+                            "%"
+                          ] })
+                        ] })
+                      ]
+                    }
+                  ),
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "grid grid-cols-2 gap-2.5", children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsxs(
+                      "button",
+                      {
+                        type: "button",
+                        disabled: isCheckingForex,
+                        onClick: () => void runForexMonitorCycle(true),
+                        className: "min-h-[42px] px-4 py-2 rounded-xl bg-[#00a884] hover:bg-[#008f6f] text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50",
+                        children: [
+                          /* @__PURE__ */ jsxRuntimeExports.jsx(RefreshCw, { size: 14, className: isCheckingForex ? "animate-spin" : "" }),
+                          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: isCheckingForex ? "Checking..." : "Check Now" })
+                        ]
+                      }
+                    ),
+                    /* @__PURE__ */ jsxRuntimeExports.jsxs(
+                      "button",
+                      {
+                        type: "button",
+                        disabled: isClearingForex,
+                        onClick: () => setShowClearForexConfirm(true),
+                        className: "min-h-[42px] px-4 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 border border-red-500/25 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50",
+                        children: [
+                          /* @__PURE__ */ jsxRuntimeExports.jsx(Trash2, { size: 14 }),
+                          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: forexSettings.forexLanguage === "rw" ? "Siba Yose" : "Clear Data" })
+                        ]
+                      }
+                    )
+                  ] })
+                ] }),
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "py-4 flex items-center justify-between gap-4", children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "min-w-0", children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "text-[13px] font-semibold text-gray-900 dark:text-[#e9edef]", children: forexSettings.forexLanguage === "rw" ? "Ururimi rw’amakuru" : "Update language" }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs text-gray-500 dark:text-[#8696a0] mt-0.5", children: forexSettings.forexLanguage === "rw" ? "Hitamo ururimi rw’isesengura rya Forex" : "Choose language for Forex updates & commentary" })
+                  ] }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    "select",
+                    {
+                      "aria-label": "Forex update language",
+                      value: forexSettings.forexLanguage,
+                      onChange: (e2) => handleChangeAppLanguage(e2.target.value),
+                      className: "min-h-[40px] text-xs font-semibold rounded-xl px-3 py-2 bg-gray-100 dark:bg-[#1b1f24] border border-gray-300 dark:border-[#343a42] text-gray-900 dark:text-[#e9edef] focus:outline-none focus:border-[#00a884] shrink-0 cursor-pointer",
+                      children: FOREX_LANGUAGE_OPTIONS.map((lang) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: lang.id, children: lang.label }, lang.id))
+                    }
+                  )
+                ] }),
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "py-4 space-y-2.5", children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "text-[13px] font-semibold text-gray-900 dark:text-[#e9edef]", children: "Watched Pairs & Macro Filters" }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs text-gray-500 dark:text-[#8696a0] mt-0.5", children: "Manual Fetch — choose pairs & macro topics to include" })
+                  ] }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "flex flex-wrap gap-2 pt-1", children: FOREX_PAIR_FILTER_OPTIONS.map((opt) => {
+                    const active = forexSettings.forexWatchedPairs.includes(opt.id);
+                    return /* @__PURE__ */ jsxRuntimeExports.jsx(
+                      "button",
+                      {
+                        type: "button",
+                        onClick: () => handleToggleForexWatchedPair(opt.id),
+                        className: `min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${active ? "bg-emerald-500/15 border-emerald-500/50 text-emerald-700 dark:text-[#00FF88]" : "bg-gray-100 dark:bg-[#1b1f24] border-gray-200 dark:border-[#2c333c] text-gray-700 dark:text-[#aeb5bc] hover:text-gray-900 dark:hover:text-white"}`,
+                        children: opt.shortLabel
+                      },
+                      opt.id
+                    );
+                  }) })
+                ] })
+              ] })
+            ]
+          }
+        )
+      }
+    ) }),
     /* @__PURE__ */ jsxRuntimeExports.jsx(AnimatePresence, { children: showClearForexConfirm && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "fixed inset-0 z-[60] bg-black/65 flex items-center justify-center p-4 backdrop-blur-xs", children: /* @__PURE__ */ jsxRuntimeExports.jsxs(
       motion.div,
       {
@@ -186305,10 +186858,16 @@ ${messages[targetIdx].text.slice(0, 600)}`;
                 type: "button",
                 onClick: async () => {
                   var _a3, _b3;
+                  const committedAppearance = commitAppearanceFontDrafts();
                   const logoutFlushTasks = [];
                   const currentUid = ((_a3 = auth$1.currentUser) == null ? void 0 : _a3.uid) || authUid;
                   if (currentUid && ((_b3 = auth$1.currentUser) == null ? void 0 : _b3.uid) === currentUid) {
-                    logoutFlushTasks.push(flushCurrentSettingsToCloud().catch(() => void 0));
+                    logoutFlushTasks.push(
+                      flushCurrentSettingsToCloud(committedAppearance, {
+                        force: true,
+                        mutationRevision: localSettingsRevisionRef.current
+                      }).catch(() => void 0)
+                    );
                     if (cloudHydratedUidRef.current === currentUid) {
                       logoutFlushTasks.push(
                         syncChatSessionsToCloud(currentUid, latestSessionsRef.current).catch(() => void 0)
@@ -186318,13 +186877,14 @@ ${messages[targetIdx].text.slice(0, 600)}`;
                   if (logoutFlushTasks.length > 0) {
                     await Promise.race([
                       Promise.allSettled(logoutFlushTasks),
-                      new Promise((resolve) => window.setTimeout(resolve, 1500))
+                      new Promise((resolve) => window.setTimeout(resolve, 4500))
                     ]);
                   }
                   localStorage.removeItem("kevin_user_name");
                   localStorage.removeItem("kevin_ai_user_name");
                   localStorage.removeItem("kevin_user_account");
                   localStorage.removeItem("kevin_cloud_migrated_uid");
+                  localStorage.removeItem(LAST_AUTHENTICATED_UID_KEY);
                   setAuthUid(null);
                   resetAccountEphemeralState();
                   setChatSearchQuery("");
@@ -186342,6 +186902,9 @@ ${messages[targetIdx].text.slice(0, 600)}`;
                   setCountryDropdownOpen(false);
                   setAuthMode("login");
                   setShowLogoutConfirm(false);
+                  setShowGoogleChooserModal(false);
+                  setIsGoogleSigningIn(false);
+                  setActiveGoogleChooserEmail(null);
                   setShowProfileModal(true);
                   await signOutFirebaseAuth();
                   showToastMessage("⚠️ Wasohotse muri konti yawe.");
@@ -186358,160 +186921,11 @@ ${messages[targetIdx].text.slice(0, 600)}`;
       }
     ) }) }),
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "relative flex-1 min-h-0 flex flex-col", children: [
-      currentSessionId === FOREX_CHANNEL_SESSION_ID && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "shrink-0 z-20 pt-12 sm:pt-14 px-3 sm:px-4 pb-2.5 bg-[#ECE5DD]/95 dark:bg-[#111b21]/95 backdrop-blur-md border-b border-black/10 dark:border-[#222e35] shadow-xs", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "p-2.5 sm:p-3 rounded-2xl bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#2f3b43] space-y-2.5 shadow-xs", children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5", children: [
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-2.5 min-w-0", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-[#00FF88] flex items-center justify-center shrink-0", children: /* @__PURE__ */ jsxRuntimeExports.jsx(TrendingUp, { size: 16 }) }),
-            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "min-w-0", children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "text-xs font-bold text-gray-900 dark:text-white truncate flex items-center gap-1.5", children: [
-                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "truncate", children: forexSettings.forexMonitorEnabled ? `Forex Monitor Active · Every ${forexSettings.forexIntervalMinutes}m` : "Forex Monitor Paused" }),
-                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-[#00FF88] uppercase shrink-0", children: forexSettings.forexLanguage })
-              ] }),
-              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "text-[11px] text-gray-500 dark:text-[#8696a0] truncate", children: [
-                "Last checked: ",
-                formatForexKigaliClock(lastForexCheckedAtMs),
-                " ·",
-                " ",
-                forexSettings.forexWatchedPairs.includes("ALL") ? "All Majors & Macro (incl. XAU/USD)" : forexSettings.forexWatchedPairs.join(", ")
-              ] })
-            ] })
-          ] }),
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex flex-wrap items-center gap-1.5 shrink-0 pt-1 sm:pt-0 border-t sm:border-t-0 border-gray-100 dark:border-[#28353d]", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsxs(
-              "button",
-              {
-                type: "button",
-                onClick: () => void refreshLiveGoldSpot(true),
-                title: "Refresh live Gold (XAU/USD) spot price",
-                className: `px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors border ${(goldSpotQuote == null ? void 0 : goldSpotQuote.trend) === "bullish" ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-[#00FF88]" : (goldSpotQuote == null ? void 0 : goldSpotQuote.trend) === "bearish" ? "bg-red-500/10 border-red-500/30 text-red-600 dark:text-red-400" : "bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300"}`,
-                children: [
-                  /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: "🪙 XAU/USD:" }),
-                  /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: goldSpotQuote ? `$${goldSpotQuote.priceUsd.toLocaleString("en-US", {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2
-                  })}` : isLoadingGoldSpot ? "..." : "Live" }),
-                  goldSpotQuote && typeof goldSpotQuote.changePercent === "number" && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "text-[10px] opacity-90", children: [
-                    goldSpotQuote.trend === "bullish" ? "▲" : goldSpotQuote.trend === "bearish" ? "▼" : "•",
-                    " ",
-                    goldSpotQuote.changePercent > 0 ? "+" : "",
-                    goldSpotQuote.changePercent.toFixed(2),
-                    "%"
-                  ] })
-                ]
-              }
-            ),
-            /* @__PURE__ */ jsxRuntimeExports.jsxs(
-              "button",
-              {
-                type: "button",
-                disabled: isCheckingForex,
-                onClick: () => void runForexMonitorCycle(true),
-                title: "Check approved Forex feeds now",
-                className: "px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-[#00FF88] text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50",
-                children: [
-                  /* @__PURE__ */ jsxRuntimeExports.jsx(RefreshCw, { size: 12, className: isCheckingForex ? "animate-spin" : "" }),
-                  /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: isCheckingForex ? "Checking" : "Check Now" })
-                ]
-              }
-            ),
-            /* @__PURE__ */ jsxRuntimeExports.jsxs(
-              "button",
-              {
-                type: "button",
-                disabled: isClearingForex,
-                onClick: () => setShowClearForexConfirm(true),
-                title: forexSettings.forexLanguage === "rw" ? "Siba amakuru yose ya Forex" : "Clear all stored Forex updates",
-                className: "px-2.5 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50",
-                children: [
-                  /* @__PURE__ */ jsxRuntimeExports.jsx(Trash2, { size: 12 }),
-                  /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: forexSettings.forexLanguage === "rw" ? "Siba" : "Clear" })
-                ]
-              }
-            ),
-            /* @__PURE__ */ jsxRuntimeExports.jsxs(
-              "button",
-              {
-                type: "button",
-                onClick: () => setShowForexControlsExpanded((prev) => !prev),
-                className: "px-2.5 py-1.5 rounded-lg bg-gray-100 dark:bg-[#111b21] hover:bg-gray-200 dark:hover:bg-[#182229] text-gray-700 dark:text-gray-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors",
-                children: [
-                  /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: "Filters" }),
-                  /* @__PURE__ */ jsxRuntimeExports.jsx(ChevronDown, { size: 12, className: showForexControlsExpanded ? "rotate-180 transition-transform" : "transition-transform" })
-                ]
-              }
-            ),
-            /* @__PURE__ */ jsxRuntimeExports.jsx(
-              "button",
-              {
-                type: "button",
-                role: "switch",
-                "aria-checked": forexSettings.forexMonitorEnabled,
-                "aria-label": "Toggle Forex Monitoring",
-                onClick: () => updateForexMonitorSettings(
-                  { forexMonitorEnabled: !forexSettings.forexMonitorEnabled },
-                  !forexSettings.forexMonitorEnabled ? "💱 Forex monitoring resumed." : "⏸️ Forex monitoring paused."
-                ),
-                className: `relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${forexSettings.forexMonitorEnabled ? "bg-[#00a884]" : "bg-gray-300 dark:bg-[#444]"}`,
-                children: /* @__PURE__ */ jsxRuntimeExports.jsx(
-                  "span",
-                  {
-                    className: `pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${forexSettings.forexMonitorEnabled ? "translate-x-5" : "translate-x-0"}`
-                  }
-                )
-              }
-            )
-          ] })
-        ] }),
-        showForexControlsExpanded && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "pt-2 border-t border-gray-200/80 dark:border-[#2f3b43] space-y-2", children: [
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex flex-wrap items-center justify-between gap-2", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "text-[11px] font-semibold text-gray-600 dark:text-[#8696a0]", children: "Watched Pairs & Macro Filters" }),
-            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-2", children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx(
-                "select",
-                {
-                  "aria-label": "Forex polling interval",
-                  value: forexSettings.forexIntervalMinutes,
-                  onChange: (e2) => updateForexMonitorSettings({ forexIntervalMinutes: Number(e2.target.value) }),
-                  className: "text-[11px] font-semibold rounded-lg px-2 py-1 bg-gray-100 dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] text-gray-800 dark:text-gray-200",
-                  children: [5, 10, 15, 30, 60].map((m) => /* @__PURE__ */ jsxRuntimeExports.jsxs("option", { value: m, children: [
-                    "Every ",
-                    m,
-                    "m"
-                  ] }, m))
-                }
-              ),
-              /* @__PURE__ */ jsxRuntimeExports.jsx(
-                "select",
-                {
-                  "aria-label": "Forex update language",
-                  value: forexSettings.forexLanguage,
-                  onChange: (e2) => handleChangeAppLanguage(e2.target.value),
-                  className: "text-[11px] font-semibold rounded-lg px-2 py-1 bg-gray-100 dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] text-gray-800 dark:text-gray-200",
-                  children: FOREX_LANGUAGE_OPTIONS.map((lang) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: lang.id, children: lang.label }, lang.id))
-                }
-              )
-            ] })
-          ] }),
-          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "flex flex-wrap gap-1.5", children: FOREX_PAIR_FILTER_OPTIONS.map((opt) => {
-            const active = forexSettings.forexWatchedPairs.includes(opt.id);
-            return /* @__PURE__ */ jsxRuntimeExports.jsx(
-              "button",
-              {
-                type: "button",
-                onClick: () => handleToggleForexWatchedPair(opt.id),
-                className: `px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${active ? "bg-emerald-500/15 border-emerald-500/50 text-emerald-700 dark:text-[#00FF88]" : "bg-gray-100 dark:bg-[#111b21] border-gray-200 dark:border-[#2f3b43] text-gray-600 dark:text-[#8696a0] hover:text-gray-900 dark:hover:text-white"}`,
-                children: opt.shortLabel
-              },
-              opt.id
-            );
-          }) })
-        ] })
-      ] }) }),
       /* @__PURE__ */ jsxRuntimeExports.jsx(
         "main",
         {
           ref: chatContainerRef,
-          className: `flex-1 overflow-y-auto ${currentSessionId === FOREX_CHANNEL_SESSION_ID ? "pt-3" : "pt-14"} px-4 pb-4 relative chat-scroll-area`,
+          className: "flex-1 overflow-y-auto pt-14 px-4 pb-4 relative chat-scroll-area",
           children: messages.length === 0 || messages.length === 1 && messages[0].sender === "kevin" && messages[0].text.includes("Hello! I'm Izi AI") ? currentSessionId === NEWS_CHANNEL_SESSION_ID ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex flex-col items-center justify-center min-h-[75%] text-center py-10 px-4", children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "w-20 h-20 rounded-3xl bg-gradient-to-br from-[#075E54] to-[#00a884] text-white flex items-center justify-center shadow-xl mb-5", children: /* @__PURE__ */ jsxRuntimeExports.jsx(Newspaper, { size: 36 }) }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "text-2xl sm:text-3xl font-black text-gray-900 dark:text-white mb-2", children: "📰 Amakuru ya Izi AI" }),
@@ -186542,23 +186956,8 @@ ${messages[targetIdx].text.slice(0, 600)}`;
           ] }) : currentSessionId === FOREX_CHANNEL_SESSION_ID ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex flex-col items-center justify-center min-h-[75%] text-center py-8 px-4 max-w-xl mx-auto", children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "w-20 h-20 rounded-3xl bg-gradient-to-br from-emerald-600 to-teal-500 text-white flex items-center justify-center shadow-xl mb-5", children: /* @__PURE__ */ jsxRuntimeExports.jsx(TrendingUp, { size: 36 }) }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "text-2xl sm:text-3xl font-black text-gray-900 dark:text-white mb-2", children: "💱 Forex Market Updates" }),
-            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-gray-600 dark:text-[#b1bcc2] max-w-md leading-relaxed", children: forexSettings.forexMonitorEnabled ? `Automatically monitoring FXStreet, ForexLive, DailyFX, Reuters, CNBC, and Bloomberg every ${forexSettings.forexIntervalMinutes} minutes in ${getForexLanguageLabel(forexSettings.forexLanguage)}. Verified market-moving releases post here without duplicating prior stories.` : "Background Forex monitoring is currently paused. Use the pinned controls above or click Resume Monitoring below to receive live verified updates." }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-gray-600 dark:text-[#b1bcc2] max-w-md leading-relaxed", children: forexSettings.forexLanguage === "rw" ? 'Amakuru ya Forex ari mu buryo bwa Manual / On-Demand gusa (nta background polling). Kanda "Check Now", ufungure Settings hejuru, cyangwa ubaze Izi AI ikibazo cy’isoko muri iyi chat.' : `Forex updates run strictly on Manual / On-Demand mode (background auto-polling disabled). Tap "Check Now", open Settings above, or ask directly in this chat for verified market-moving news and live XAU/USD analysis in ${getForexLanguageLabel(forexSettings.forexLanguage)}.` }),
             /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "mt-5 flex flex-wrap items-center justify-center gap-2.5", children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                "button",
-                {
-                  type: "button",
-                  onClick: () => updateForexMonitorSettings(
-                    { forexMonitorEnabled: !forexSettings.forexMonitorEnabled },
-                    !forexSettings.forexMonitorEnabled ? "💱 Forex monitoring resumed." : "⏸️ Forex monitoring paused."
-                  ),
-                  className: `px-4 py-2 rounded-xl text-xs font-bold shadow-sm transition-colors cursor-pointer flex items-center gap-1.5 ${forexSettings.forexMonitorEnabled ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 hover:bg-amber-500/25" : "izi-accent-btn"}`,
-                  children: [
-                    forexSettings.forexMonitorEnabled ? /* @__PURE__ */ jsxRuntimeExports.jsx(Pause, { size: 14 }) : /* @__PURE__ */ jsxRuntimeExports.jsx(Play, { size: 14 }),
-                    /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: forexSettings.forexMonitorEnabled ? "Pause Monitoring" : "Resume Monitoring" })
-                  ]
-                }
-              ),
               /* @__PURE__ */ jsxRuntimeExports.jsxs(
                 "button",
                 {
@@ -186569,6 +186968,21 @@ ${messages[targetIdx].text.slice(0, 600)}`;
                   children: [
                     /* @__PURE__ */ jsxRuntimeExports.jsx(RefreshCw, { size: 14, className: isCheckingForex ? "animate-spin" : "" }),
                     /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: isCheckingForex ? "Checking feeds..." : "Check Now" })
+                  ]
+                }
+              ),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs(
+                "button",
+                {
+                  type: "button",
+                  onClick: () => {
+                    setShowForexSettingsModal(true);
+                    void refreshLiveGoldSpot(false);
+                  },
+                  className: "px-4 py-2 rounded-xl text-xs font-bold bg-gray-200 dark:bg-[#2a3942] hover:bg-gray-300 dark:hover:bg-[#374248] text-gray-800 dark:text-white shadow-sm transition-colors cursor-pointer flex items-center gap-1.5",
+                  children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx(Settings$1, { size: 14 }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: "Settings" })
                   ]
                 }
               ),
@@ -188123,12 +188537,13 @@ ${messages[targetIdx].text.slice(0, 600)}`;
                       "button",
                       {
                         type: "button",
-                        onClick: () => handleGoogleAuthLogin(),
+                        onClick: () => handleOpenGoogleChooser(),
+                        disabled: isGoogleSigningIn,
                         title: "Continue with Google",
                         "aria-label": "Continue with Google",
-                        className: "flex flex-col items-center gap-1 group cursor-pointer",
+                        className: "flex flex-col items-center gap-1 group cursor-pointer disabled:opacity-70 disabled:cursor-wait",
                         children: [
-                          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "w-12 h-12 rounded-full bg-white shadow-lg flex items-center justify-center group-hover:scale-105 group-active:scale-95 transition-transform border border-white/20", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("svg", { className: "w-6 h-6", viewBox: "0 0 48 48", children: [
+                          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "w-12 h-12 rounded-full bg-white shadow-lg flex items-center justify-center group-hover:scale-105 group-active:scale-95 transition-transform border border-white/20", children: isGoogleSigningIn && !showGoogleChooserModal ? /* @__PURE__ */ jsxRuntimeExports.jsx(LoaderCircle, { size: 22, className: "animate-spin text-[#00a884]" }) : /* @__PURE__ */ jsxRuntimeExports.jsxs("svg", { className: "w-6 h-6", viewBox: "0 0 48 48", children: [
                             /* @__PURE__ */ jsxRuntimeExports.jsx("path", { fill: "#EA4335", d: "M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" }),
                             /* @__PURE__ */ jsxRuntimeExports.jsx("path", { fill: "#4285F4", d: "M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" }),
                             /* @__PURE__ */ jsxRuntimeExports.jsx("path", { fill: "#FBBC05", d: "M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" }),
@@ -188198,6 +188613,103 @@ ${messages[targetIdx].text.slice(0, 600)}`;
             }
           )
         ]
+      }
+    ) }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx(AnimatePresence, { children: showGoogleChooserModal && /* @__PURE__ */ jsxRuntimeExports.jsx(
+      "div",
+      {
+        className: "fixed inset-0 z-[70] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 select-none",
+        onClick: () => {
+          if (!isGoogleSigningIn) setShowGoogleChooserModal(false);
+        },
+        children: /* @__PURE__ */ jsxRuntimeExports.jsxs(
+          motion.div,
+          {
+            initial: { scale: 0.92, opacity: 0, y: 10 },
+            animate: { scale: 1, opacity: 1, y: 0 },
+            exit: { scale: 0.92, opacity: 0, y: 10 },
+            transition: { type: "spring", damping: 26, stiffness: 300 },
+            onClick: (e2) => e2.stopPropagation(),
+            className: "w-full max-w-[340px] rounded-[24px] bg-white dark:bg-[#2b2d30] text-gray-900 dark:text-[#e8eaed] border border-gray-200 dark:border-white/10 shadow-2xl px-5 py-6",
+            children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "text-center mb-5", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx(
+                  "img",
+                  {
+                    src: "/favicon.png",
+                    alt: "Izi AI",
+                    className: "w-10 h-10 rounded-xl object-cover mx-auto mb-3 shadow-md border border-black/10 dark:border-white/10"
+                  }
+                ),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("h4", { className: "text-[20px] font-bold tracking-tight text-gray-900 dark:text-white", children: "Choose an account" }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-[13px] text-gray-500 dark:text-[#9aa0a6] mt-0.5", children: "to continue to Izi AI" })
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "space-y-1 max-h-64 overflow-y-auto pr-0.5", children: [
+                savedAccounts.filter((a) => a.method === "google").map((acct, idx) => {
+                  const avatarColors = [
+                    "bg-emerald-600",
+                    "bg-sky-600",
+                    "bg-indigo-600",
+                    "bg-amber-600",
+                    "bg-rose-600"
+                  ];
+                  const initial2 = (acct.displayName || acct.identifier || "G")[0].toUpperCase();
+                  const isRowLoading = isGoogleSigningIn && activeGoogleChooserEmail === acct.identifier;
+                  return /* @__PURE__ */ jsxRuntimeExports.jsxs(
+                    "button",
+                    {
+                      type: "button",
+                      disabled: isGoogleSigningIn,
+                      onClick: () => {
+                        void handleGoogleAuthLogin(acct.identifier);
+                      },
+                      className: "w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-white/[0.07] active:scale-[0.99] transition-all text-left cursor-pointer disabled:opacity-60 disabled:cursor-wait",
+                      children: [
+                        acct.photoURL ? /* @__PURE__ */ jsxRuntimeExports.jsx(
+                          "img",
+                          {
+                            src: acct.photoURL,
+                            alt: acct.displayName || acct.identifier,
+                            referrerPolicy: "no-referrer",
+                            className: "w-9 h-9 rounded-full object-cover shrink-0 border border-black/10 dark:border-white/15"
+                          }
+                        ) : /* @__PURE__ */ jsxRuntimeExports.jsx(
+                          "span",
+                          {
+                            className: `w-9 h-9 rounded-full ${avatarColors[idx % avatarColors.length]} text-white flex items-center justify-center text-sm font-bold shrink-0`,
+                            children: initial2
+                          }
+                        ),
+                        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "min-w-0 flex-1", children: [
+                          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "text-[13.5px] font-semibold text-gray-900 dark:text-white truncate", children: acct.displayName || acct.identifier }),
+                          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "text-[12px] text-gray-500 dark:text-[#9aa0a6] truncate", children: acct.identifier })
+                        ] }),
+                        isRowLoading && /* @__PURE__ */ jsxRuntimeExports.jsx(LoaderCircle, { size: 16, className: "animate-spin text-[#00a884] shrink-0" })
+                      ]
+                    },
+                    `${acct.uid}-${acct.identifier}`
+                  );
+                }),
+                /* @__PURE__ */ jsxRuntimeExports.jsxs(
+                  "button",
+                  {
+                    type: "button",
+                    disabled: isGoogleSigningIn,
+                    onClick: () => {
+                      void handleGoogleAuthLogin(void 0, { forceAccountSelect: true });
+                    },
+                    className: "w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-white/[0.07] active:scale-[0.99] transition-all text-left cursor-pointer disabled:opacity-60 disabled:cursor-wait",
+                    children: [
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "w-9 h-9 rounded-full flex items-center justify-center text-gray-600 dark:text-[#c4c7c5] shrink-0", children: /* @__PURE__ */ jsxRuntimeExports.jsx(UserPlus, { size: 18 }) }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "text-[13.5px] font-semibold text-gray-800 dark:text-[#e8eaed] flex-1", children: "Add another account" }),
+                      isGoogleSigningIn && activeGoogleChooserEmail === "__add__" && /* @__PURE__ */ jsxRuntimeExports.jsx(LoaderCircle, { size: 16, className: "animate-spin text-[#00a884] shrink-0" })
+                    ]
+                  }
+                )
+              ] })
+            ]
+          }
+        )
       }
     ) }),
     /* @__PURE__ */ jsxRuntimeExports.jsx(AnimatePresence, { children: showCustomInstructionsModal && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4", onClick: () => closeModalStep("customInstructions"), children: /* @__PURE__ */ jsxRuntimeExports.jsxs(
@@ -189417,8 +189929,9 @@ ${messages[targetIdx].text.slice(0, 600)}`;
                       }
                     },
                     onBlur: () => {
-                      const parsed = Number(uiFontDraft);
-                      const next = Number.isFinite(parsed) ? Math.min(20, Math.max(11, Math.round(parsed))) : appearanceSettings.uiFontSize;
+                      const trimmed = uiFontDraft.trim();
+                      const parsed = Number(trimmed);
+                      const next = trimmed !== "" && Number.isFinite(parsed) ? Math.min(20, Math.max(11, Math.round(parsed))) : appearanceSettings.uiFontSize;
                       setUiFontDraft(String(next));
                       if (next !== appearanceSettings.uiFontSize) {
                         handleUpdateAppearanceSettings({ uiFontSize: next });
@@ -189491,8 +190004,9 @@ ${messages[targetIdx].text.slice(0, 600)}`;
                       }
                     },
                     onBlur: () => {
-                      const parsed = Number(codeFontDraft);
-                      const next = Number.isFinite(parsed) ? Math.min(20, Math.max(10, Math.round(parsed))) : appearanceSettings.codeFontSize;
+                      const trimmed = codeFontDraft.trim();
+                      const parsed = Number(trimmed);
+                      const next = trimmed !== "" && Number.isFinite(parsed) ? Math.min(20, Math.max(10, Math.round(parsed))) : appearanceSettings.codeFontSize;
                       setCodeFontDraft(String(next));
                       if (next !== appearanceSettings.codeFontSize) {
                         handleUpdateAppearanceSettings({ codeFontSize: next });

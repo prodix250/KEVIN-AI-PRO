@@ -1,6 +1,6 @@
 {
   "name": "izi-ai-desktop",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Izi AI Windows Desktop Application",
   "main": "main.js",
   "private": true,
@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "pack": "electron-builder --dir",
-    "build:win": "electron-builder --win"
+    "build:win": "npm --prefix .. run build && electron-builder --win"
   },
   "devDependencies": {
     "electron": "^35.0.0",

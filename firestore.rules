@@ -991,7 +991,8 @@ service cloud.firestore {
             isValidId(messageId) &&
             isOwner(userId) &&
             existing().userId == request.auth.uid &&
-            get(/databases/$(database)/documents/users/$(userId)/chatTrash/$(trashId)).data.userId == request.auth.uid;
+            (!exists(/databases/$(database)/documents/users/$(userId)/chatTrash/$(trashId)) ||
+             get(/databases/$(database)/documents/users/$(userId)/chatTrash/$(trashId)).data.userId == request.auth.uid);
         }
       }
     }
@@ -1027,10 +1028,54 @@ service cloud.firestore {
         isValidId(userId) &&
         isValidUserSettings(incoming(), userId) &&
         isOwner(userId) &&
-        incoming().userId == existing().userId &&
-        incoming().createdAt == existing().createdAt &&
+        (!('userId' in existing()) || incoming().userId == existing().userId) &&
+        ((('createdAt' in existing()) && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt) ||
+         ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)) &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
+        incoming().diff(existing()).addedKeys().hasOnly([
+          'userId',
+          'displayName',
+          'customInstructions',
+          'newsCustomInstructions',
+          'theme',
+          'selectedModel',
+          'autoSend',
+          'autoCall',
+          'autoPlayYouTube',
+          'whatsappAutoReply',
+          'whatsappAutoReplyPausedUntil',
+          'whatsappReplyStyle',
+          'favoriteMatches',
+          'favoriteTeams',
+          'favoriteLeagues',
+          'aiMemoryEnabled',
+          'newsEnabled',
+          'fastAnswers',
+          'personalizedSuggestions',
+          'webSearchEnabled',
+          'voiceAudioOutput',
+          'referenceRecordHistory',
+          'uiFontSize',
+          'codeFontSize',
+          'separateLightDarkModes',
+          'appearanceContrast',
+          'accentColor',
+          'customAccentHex',
+          'lightAccentColor',
+          'darkAccentColor',
+          'lightCustomAccentHex',
+          'darkCustomAccentHex',
+          'lightFontStyle',
+          'darkFontStyle',
+          'forexMonitorEnabled',
+          'forexIntervalMinutes',
+          'forexWatchedPairs',
+          'forexLanguage',
+          'forexSeenHashes',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        incoming().diff(existing()).changedKeys().hasOnly([
           'displayName',
           'customInstructions',
           'newsCustomInstructions',
@@ -1185,7 +1230,8 @@ service cloud.firestore {
           isValidId(chatId) &&
           isValidId(messageId) &&
           existing().userId == request.auth.uid &&
-          get(/databases/$(database)/documents/chats/$(chatId)).data.userId == request.auth.uid;
+          (!exists(/databases/$(database)/documents/chats/$(chatId)) ||
+           get(/databases/$(database)/documents/chats/$(chatId)).data.userId == request.auth.uid);
       }
     }
   }

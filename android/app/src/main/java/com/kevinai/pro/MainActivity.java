@@ -241,7 +241,7 @@ public class MainActivity extends BridgeActivity {
 
         KevinWakeWordService.syncWithPreferences(this);
         DailyNewsManager.init(this);
-        ForexBackgroundManager.init(this);
+        ForexBackgroundManager.cancelScheduledChecks(this);
         handleNewsIntent(getIntent());
         handleLiveScoreIntent(getIntent());
         handleForexIntent(getIntent());
@@ -262,9 +262,8 @@ public class MainActivity extends BridgeActivity {
         KevinWakeWordService.setMainVisible(true);
         KevinWakeWordService.syncWithPreferences(this);
         DailyNewsManager.checkAndDeliverNewsAsync(this);
-        ForexBackgroundManager.checkAndDeliverForexAsync(this);
+        ForexBackgroundManager.cancelScheduledChecks(this);
         dispatchPendingNativeBriefings();
-        dispatchPendingNativeForexUpdates();
     }
 
     @Override

@@ -32,16 +32,14 @@ public class DailyNewsAlarmReceiver extends BroadcastReceiver {
         final PowerManager.WakeLock finalLock = wakeLock;
         try {
             if (ForexBackgroundManager.ACTION_CHECK_FOREX_UPDATES.equals(action)) {
-                ForexBackgroundManager.checkAndDeliverForexAsync(context);
-                ForexBackgroundManager.scheduleNextCheck(context);
+                ForexBackgroundManager.cancelScheduledChecks(context);
             } else {
                 // Check due news and deliver
                 DailyNewsManager.checkAndDeliverNewsAsync(context);
                 DailyNewsManager.scheduleNextAlarms(context);
 
-                // Also check due Forex updates in background on boot/network/scheduled tick
-                ForexBackgroundManager.checkAndDeliverForexAsync(context);
-                ForexBackgroundManager.scheduleNextCheck(context);
+                // Background Forex polling is disabled (Manual / On-Demand only)
+                ForexBackgroundManager.cancelScheduledChecks(context);
             }
         } finally {
             if (finalLock != null) {

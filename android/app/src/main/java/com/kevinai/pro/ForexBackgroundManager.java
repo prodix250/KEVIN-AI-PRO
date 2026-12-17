@@ -61,79 +61,56 @@ public final class ForexBackgroundManager {
 
     private ForexBackgroundManager() {}
 
-    public static void init(Context context) {
+    public static void cancelScheduledChecks(Context context) {
         if (context == null) return;
         Context appCtx = context.getApplicationContext();
-        scheduleNextCheck(appCtx);
-        registerNetworkCallback(appCtx);
+        try {
+            AlarmManager am = (AlarmManager) appCtx.getSystemService(Context.ALARM_SERVICE);
+            if (am != null) {
+                Intent alarmIntent = new Intent(appCtx, DailyNewsAlarmReceiver.class);
+                alarmIntent.setAction(ACTION_CHECK_FOREX_UPDATES);
+                PendingIntent pi = PendingIntent.getBroadcast(
+                        appCtx,
+                        ALARM_REQUEST_CODE,
+                        alarmIntent,
+                        PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
+                );
+                if (pi != null) {
+                    am.cancel(pi);
+                    pi.cancel();
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "cancelScheduledChecks failed: " + t.getMessage());
+        }
+        try {
+            KevinAgentPrefs.consumePendingForexUpdatesJson(appCtx);
+        } catch (Throwable ignored) {}
+    }
+
+    public static void init(Context context) {
+        // Automatic background Forex polling disabled (Manual / On-Demand mode only).
+        cancelScheduledChecks(context);
     }
 
     public static void scheduleNextCheck(Context context) {
-        if (context == null) return;
-        try {
-            if (!KevinAgentPrefs.isForexMonitorEnabled(context)) {
-                return;
-            }
-            AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-            if (am == null) return;
-
-            int intervalMinutes = KevinAgentPrefs.getForexIntervalMinutes(context);
-            long intervalMs = Math.max(5, intervalMinutes) * 60_000L;
-            long triggerAtMs = System.currentTimeMillis() + intervalMs;
-
-            Intent alarmIntent = new Intent(context, DailyNewsAlarmReceiver.class);
-            alarmIntent.setAction(ACTION_CHECK_FOREX_UPDATES);
-
-            PendingIntent pi = PendingIntent.getBroadcast(
-                    context,
-                    ALARM_REQUEST_CODE,
-                    alarmIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-            );
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
-            } else {
-                am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "scheduleNextCheck failed: " + t.getMessage());
-        }
+        // Automatic background Forex polling disabled (Manual / On-Demand mode only).
+        cancelScheduledChecks(context);
     }
 
     private static void registerNetworkCallback(Context context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
-        if (isNetworkCallbackRegistered.getAndSet(true)) return;
-        try {
-            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (cm == null) return;
-            NetworkRequest request = new NetworkRequest.Builder()
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    .build();
-            cm.registerNetworkCallback(request, new ConnectivityManager.NetworkCallback() {
-                @Override
-                public void onAvailable(Network network) {
-                    checkAndDeliverForexAsync(context);
-                }
-            });
-        } catch (Throwable t) {
-            Log.w(TAG, "registerNetworkCallback failed: " + t.getMessage());
-        }
+        // Disabled in Manual / On-Demand mode.
     }
 
     public static void checkAndDeliverForexAsync(Context context) {
-        if (context == null) return;
-        Context appCtx = context.getApplicationContext();
-        executor.execute(() -> {
-            try {
-                checkAndDeliverForexSync(appCtx);
-            } catch (Throwable t) {
-                Log.w(TAG, "checkAndDeliverForexSync error: " + t.getMessage());
-            }
-        });
+        // Automatic background Forex polling disabled (Manual / On-Demand mode only).
+        cancelScheduledChecks(context);
     }
 
     public static synchronized void checkAndDeliverForexSync(Context context) {
+        // Automatic background Forex polling disabled (Manual / On-Demand mode only).
+        cancelScheduledChecks(context);
+        if (true) return;
         if (context == null) return;
         if (!KevinAgentPrefs.isForexMonitorEnabled(context)) return;
 

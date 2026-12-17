@@ -28,7 +28,10 @@ if not exist "node_modules" (
 )
 
 echo.
-echo [3/6] Building compiled Vite web assets (dist/)...
+echo [3/6] Cleaning stale outputs & building Vite web assets (dist/)...
+taskkill /F /IM "Izi AI.exe" >nul 2>nul
+if exist "dist" rmdir /s /q "dist"
+if exist "electron\dist-electron" rmdir /s /q "electron\dist-electron"
 call npm run build
 if errorlevel 1 (
   echo [ERROR] Web build failed.
@@ -83,7 +86,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-call npm run build:win
+call npx electron-builder --win
 if errorlevel 1 (
   popd
   echo [ERROR] Electron Windows build failed.

@@ -20,7 +20,7 @@ import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import LibraryModal from './components/LibraryModal';
 import GoogleDriveModal from './components/GoogleDriveModal';
 import LiveVoiceModal, { type LiveTranscriptTurn } from './components/LiveVoiceModal';
-import { signInWithGoogleForGmail } from './services/gmailService';
+import { signInWithGoogleAccount } from './services/gmailService';
 import {
   backfillLibraryFromChatSessions,
   compressImageDataUrlForLibrary,
@@ -193,6 +193,7 @@ import {
   upsertSavedDeviceAccount,
 } from './services/firebaseClient';
 import {
+  bumpChatSyncEpoch,
   CHAT_TRASH_RETENTION_DAYS,
   CHAT_TRASH_RETENTION_MS,
   clearAllUserChatsInCloud,
@@ -953,12 +954,8 @@ function saveLocalAppearanceSettings(
   try {
     const serialized = JSON.stringify(normalized);
     localStorage.setItem(APPEARANCE_SETTINGS_STORAGE_KEY, serialized);
-    const resolvedUid =
-      (typeof explicitUid === 'string' && explicitUid.trim()) ||
-      auth.currentUser?.uid ||
-      localStorage.getItem(LAST_AUTHENTICATED_UID_KEY) ||
-      null;
-    const perUidKey = getAppearanceStorageKeyForUid(resolvedUid);
+    const cleanExplicitUid = typeof explicitUid === 'string' ? explicitUid.trim() : '';
+    const perUidKey = getAppearanceStorageKeyForUid(cleanExplicitUid || null);
     if (perUidKey) {
       localStorage.setItem(perUidKey, serialized);
     }
@@ -1081,10 +1078,6 @@ export default function App() {
   }, [showAccentDropdown]);
 
   useEffect(() => {
-    saveLocalAppearanceSettings(
-      appearanceSettings,
-      authUid || auth.currentUser?.uid || activeApiKeysUidRef.current
-    );
     const rootStyle = document.documentElement.style;
     rootStyle.setProperty('--izi-ui-font-size', `${appearanceSettings.uiFontSize}px`);
     rootStyle.setProperty('--izi-code-font-size', `${appearanceSettings.codeFontSize}px`);
@@ -1668,6 +1661,20 @@ export default function App() {
   const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
   const [savedAccounts, setSavedAccounts] = useState<SavedDeviceAccount[]>(() => getSavedDeviceAccounts());
   const [switchingAccountTarget, setSwitchingAccountTarget] = useState<SavedDeviceAccount | null>(null);
+  const [showGoogleChooserModal, setShowGoogleChooserModal] = useState(false);
+  const [isGoogleSigningIn, setIsGoogleSigningIn] = useState(false);
+  const [activeGoogleChooserEmail, setActiveGoogleChooserEmail] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!showGoogleChooserModal) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isGoogleSigningIn) {
+        setShowGoogleChooserModal(false);
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [showGoogleChooserModal, isGoogleSigningIn]);
 
   const selectedCountry =
     COUNTRY_CODES.find((c) => c.code === loginCountryCode) || COUNTRY_CODES[0];
@@ -1905,16 +1912,24 @@ export default function App() {
     showToastMessage(`✨ Izina ryahinduwe neza: ${trimmed}`);
   };
 
-  const handleGoogleAuthLogin = async (loginHint?: unknown) => {
+  const handleGoogleAuthLogin = async (
+    loginHint?: unknown,
+    options?: { forceAccountSelect?: boolean }
+  ) => {
+    if (isGoogleSigningIn) return;
     const resolvedHint = typeof loginHint === 'string' && loginHint.trim() ? loginHint.trim() : undefined;
+    const forceAccountSelect = Boolean(options?.forceAccountSelect);
     setLoginError('');
+    setIsGoogleSigningIn(true);
+    setActiveGoogleChooserEmail(forceAccountSelect ? '__add__' : (resolvedHint || '__direct__'));
     try {
-      const result = await signInWithGoogleForGmail(resolvedHint);
+      const result = await signInWithGoogleAccount(resolvedHint, { forceAccountSelect });
       const firebaseUser = auth.currentUser;
       if (!firebaseUser?.uid) {
         const msg = 'Kwinjira na Google muri konti ya Izi AI ntibyarangiye (Firebase Auth). Ongera ugerageze.';
         setLoginError(msg);
         showToastMessage(`⚠️ ${msg}`);
+        setShowGoogleChooserModal(false);
         return;
       }
       try {
@@ -1945,6 +1960,7 @@ export default function App() {
       setSwitchingAccountTarget(null);
       setLoginError('');
       setCountryDropdownOpen(false);
+      setShowGoogleChooserModal(false);
       if (modalReturnStackRef.current.length > 0) {
         closeModalStep('profileModal');
       } else {
@@ -1953,6 +1969,7 @@ export default function App() {
       }
       showToastMessage(`✨ Ikaze kuri Izi AI, ${nameToUse}!`);
     } catch (err: any) {
+      setShowGoogleChooserModal(false);
       if (err?.code === 'auth/unauthorized-domain') {
         const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
         const domainMsg = currentHost
@@ -1969,6 +1986,21 @@ export default function App() {
         setLoginError(msg);
         showToastMessage(`⚠️ ${msg}`);
       }
+    } finally {
+      setIsGoogleSigningIn(false);
+      setActiveGoogleChooserEmail(null);
+    }
+  };
+
+  const handleOpenGoogleChooser = () => {
+    if (isGoogleSigningIn) return;
+    setLoginError('');
+    setLoginSuccessMsg('');
+    const googleAccounts = savedAccounts.filter((a) => a.method === 'google');
+    if (googleAccounts.length > 0) {
+      setShowGoogleChooserModal(true);
+    } else {
+      void handleGoogleAuthLogin(undefined, { forceAccountSelect: true });
     }
   };
 
@@ -2095,7 +2127,7 @@ export default function App() {
   const [forexUnreadCount, setForexUnreadCount] = useState<number>(() => loadLocalForexUnreadCount());
   const [isCheckingForex, setIsCheckingForex] = useState<boolean>(false);
   const [lastForexCheckedAtMs, setLastForexCheckedAtMs] = useState<number>(() => loadLocalForexLastCheckMs());
-  const [showForexControlsExpanded, setShowForexControlsExpanded] = useState<boolean>(false);
+  const [showForexSettingsModal, setShowForexSettingsModal] = useState<boolean>(false);
   const [goldSpotQuote, setGoldSpotQuote] = useState<XauUsdSpotQuote | null>(null);
   const [isLoadingGoldSpot, setIsLoadingGoldSpot] = useState<boolean>(false);
   const [showClearForexConfirm, setShowClearForexConfirm] = useState<boolean>(false);
@@ -2192,6 +2224,7 @@ export default function App() {
       }
 
       setShowClearForexConfirm(false);
+      setShowForexSettingsModal(false);
       const isRw = resetForex.forexLanguage === 'rw';
       showToastMessage(
         isRw
@@ -2211,13 +2244,10 @@ export default function App() {
     patch: Partial<ForexMonitorSettings>,
     toastText?: string
   ) => {
-    const saved = saveLocalForexSettings(patch);
+    const saved = saveLocalForexSettings({ ...patch, forexMonitorEnabled: false });
     forexSettingsRef.current = saved;
     setForexSettings(saved);
     syncForexConfigToNative(saved);
-    if (patch.forexMonitorEnabled === true) {
-      void requestForexNotificationPermission();
-    }
     void flushCurrentSettingsToCloud(saved).catch((err) => {
       console.warn('Cloud Forex settings sync warning:', err);
     });
@@ -2460,9 +2490,7 @@ export default function App() {
     isApplyingCloudSettingsRef.current = false;
     localSettingsRevisionRef.current += 1;
     const nextRevision = localSettingsRevisionRef.current;
-    if (!activeUid || settingsHydratedUidRef.current !== activeUid) {
-      hasLocalAppearanceOverrideRef.current = true;
-    }
+    hasLocalAppearanceOverrideRef.current = true;
 
     const updated = saveLocalAppearanceSettings(
       {
@@ -2476,8 +2504,12 @@ export default function App() {
     void flushCurrentSettingsToCloud(updated, {
       force: true,
       mutationRevision: nextRevision,
-    }).catch((err) => {
+    }).catch((err: any) => {
       console.warn('Cloud appearance settings sync warning:', err);
+      const errMsg = String(err?.message || '');
+      if (errMsg !== 'AUTH_REQUIRED' && errMsg !== 'INVALID_AUTH_UID') {
+        showToastMessage('⚠️ Ntibyakunze kubika Appearance muri Firestore. Ongera ugerageze.');
+      }
     });
   };
 
@@ -2490,9 +2522,7 @@ export default function App() {
     isApplyingCloudSettingsRef.current = false;
     localSettingsRevisionRef.current += 1;
     const nextRevision = localSettingsRevisionRef.current;
-    if (!activeUid || settingsHydratedUidRef.current !== activeUid) {
-      hasLocalAppearanceOverrideRef.current = true;
-    }
+    hasLocalAppearanceOverrideRef.current = true;
 
     const resetValues = saveLocalAppearanceSettings({ ...DEFAULT_APPEARANCE_SETTINGS }, activeUid);
     appearanceSettingsRef.current = resetValues;
@@ -2500,21 +2530,30 @@ export default function App() {
     void flushCurrentSettingsToCloud(resetValues, {
       force: true,
       mutationRevision: nextRevision,
-    }).catch((err) => {
+    }).catch((err: any) => {
       console.warn('Cloud appearance reset sync warning:', err);
+      const errMsg = String(err?.message || '');
+      if (errMsg !== 'AUTH_REQUIRED' && errMsg !== 'INVALID_AUTH_UID') {
+        showToastMessage('⚠️ Ntibyakunze kubika Appearance muri Firestore. Ongera ugerageze.');
+      }
     });
     showToastMessage('Appearance yasubijwe ku murongo wa mbere.');
   };
 
-  const commitAppearanceFontDrafts = () => {
-    const parsedUi = Number(uiFontDraft);
-    const nextUi = Number.isFinite(parsedUi)
-      ? Math.min(20, Math.max(11, Math.round(parsedUi)))
-      : appearanceSettingsRef.current.uiFontSize;
-    const parsedCode = Number(codeFontDraft);
-    const nextCode = Number.isFinite(parsedCode)
-      ? Math.min(20, Math.max(10, Math.round(parsedCode)))
-      : appearanceSettingsRef.current.codeFontSize;
+  const commitAppearanceFontDrafts = (): AppearanceSettings => {
+    const trimmedUi = uiFontDraft.trim();
+    const parsedUi = Number(trimmedUi);
+    const nextUi =
+      trimmedUi !== '' && Number.isFinite(parsedUi)
+        ? Math.min(20, Math.max(11, Math.round(parsedUi)))
+        : appearanceSettingsRef.current.uiFontSize;
+
+    const trimmedCode = codeFontDraft.trim();
+    const parsedCode = Number(trimmedCode);
+    const nextCode =
+      trimmedCode !== '' && Number.isFinite(parsedCode)
+        ? Math.min(20, Math.max(10, Math.round(parsedCode)))
+        : appearanceSettingsRef.current.codeFontSize;
 
     setUiFontDraft(String(nextUi));
     setCodeFontDraft(String(nextCode));
@@ -2528,7 +2567,12 @@ export default function App() {
     }
     if (Object.keys(patch).length > 0) {
       handleUpdateAppearanceSettings(patch);
+      return {
+        ...appearanceSettingsRef.current,
+        ...patch,
+      };
     }
+    return appearanceSettingsRef.current;
   };
 
   const handleMemoryAskOrUpdate = async () => {
@@ -3289,6 +3333,7 @@ export default function App() {
     | 'email'
     | 'whatsapp'
     | 'liveScore'
+    | 'forexSettings'
     | 'library'
     | 'googleDrive'
     | 'chatTrash'
@@ -3318,6 +3363,7 @@ export default function App() {
       case 'email': setShowEmailModal(open); break;
       case 'whatsapp': setShowWhatsAppModal(open); break;
       case 'liveScore': setShowLiveScoreModal(open); break;
+      case 'forexSettings': setShowForexSettingsModal(open); break;
       case 'library': setShowLibraryModal(open); break;
       case 'googleDrive': setShowGoogleDriveModal(open); break;
       case 'chatTrash': setShowChatTrashModal(open); break;
@@ -3669,9 +3715,9 @@ export default function App() {
   const runForexMonitorCycle = async (mode: boolean | 'online' | 'manual' = false): Promise<void> => {
     if (isDedicatedAssistantOverlay) return;
     const isManual = mode === true || mode === 'manual';
-    const isForce = isManual || mode === 'online';
+    if (!isManual) return;
+    const isForce = true;
     const activeSettings = forexSettingsRef.current;
-    if (!isManual && !activeSettings.forexMonitorEnabled) return;
 
     if (isManual) {
       void requestForexNotificationPermission();
@@ -3766,32 +3812,17 @@ export default function App() {
   useEffect(() => {
     if (isDedicatedAssistantOverlay) return;
 
-    const drainNativePending = () => {
-      const pending = consumeNativePendingForexUpdates();
-      if (pending.length > 0) {
-        ingestForexUpdatesIntoThread(pending, { silentNotification: true });
-      }
-    };
-    drainNativePending();
-
-    const onNativeForex = (e: Event) => {
-      const detail = (e as CustomEvent<ForexMarketUpdate | ForexMarketUpdate[]>).detail;
-      if (detail) {
-        const list = Array.isArray(detail) ? detail : [detail];
-        ingestForexUpdatesIntoThread(list, { silentNotification: true });
-        (window as any).__kevinPendingNativeForexUpdates = [];
-        try {
-          (window as any).KevinAgentBridge?.consumePendingForexUpdatesJson?.();
-        } catch {}
-      }
-    };
+    // Clear any stale native background queue without auto-posting updates in Manual / On-Demand mode
+    try {
+      consumeNativePendingForexUpdates();
+      (window as any).__kevinPendingNativeForexUpdates = [];
+    } catch {}
 
     const onForexNotificationTap = () => {
       setActiveForexPopup(null);
       openForexChannel();
     };
 
-    window.addEventListener(FOREX_NATIVE_RECEIVED_EVENT, onNativeForex);
     window.addEventListener(FOREX_NOTIFICATION_TAPPED_EVENT, onForexNotificationTap);
     const unsubLocalNotifTap = initForexLocalNotificationTapListener();
 
@@ -3802,7 +3833,6 @@ export default function App() {
     }
 
     return () => {
-      window.removeEventListener(FOREX_NATIVE_RECEIVED_EVENT, onNativeForex);
       window.removeEventListener(FOREX_NOTIFICATION_TAPPED_EVENT, onForexNotificationTap);
       unsubLocalNotifTap();
     };
@@ -4471,6 +4501,7 @@ export default function App() {
   const backButtonHandlerRef = useRef<() => void>(() => {});
   backButtonHandlerRef.current = () => {
     if (previewImage) { setPreviewImage(null); return; }
+    if (showGoogleChooserModal) { if (!isGoogleSigningIn) setShowGoogleChooserModal(false); return; }
     if (showProfileModal && Boolean(authUid || userName)) { closeModalStep('profileModal'); return; }
     if (showEmailModal) { closeModalStep('email'); return; }
     if (showWhatsAppModal) { closeModalStep('whatsapp'); return; }
@@ -4493,6 +4524,8 @@ export default function App() {
     if (showHelpModal) { closeModalStep('help'); return; }
     if (editingSessionId !== null) { setEditingSessionId(null); return; }
     if (sessionToDelete !== null) { setSessionToDelete(null); return; }
+    if (showClearForexConfirm) { setShowClearForexConfirm(false); return; }
+    if (showForexSettingsModal) { closeModalStep('forexSettings'); return; }
     if (showLogoutConfirm) { setShowLogoutConfirm(false); return; }
     if (showClearConfirm) { setShowClearConfirm(false); return; }
     if (menuOpen) { setMenuOpen(false); return; }
@@ -4758,6 +4791,8 @@ export default function App() {
   forexSettingsRef.current = forexSettings;
   const showSettingsModalRef = useRef(showSettingsModal);
   showSettingsModalRef.current = showSettingsModal;
+  const showAppearanceModalRef = useRef(showAppearanceModal);
+  showAppearanceModalRef.current = showAppearanceModal;
   const showCustomInstructionsModalRef = useRef(showCustomInstructionsModal);
   showCustomInstructionsModalRef.current = showCustomInstructionsModal;
   const showNewsInstructionsModalRef = useRef(showNewsInstructionsModal);
@@ -4776,6 +4811,7 @@ export default function App() {
   const localSettingsRevisionRef = useRef<number>(0);
   const syncedSettingsRevisionRef = useRef<number>(0);
   const hasLocalAppearanceOverrideRef = useRef<boolean>(false);
+  const isHydratingSettingsForUidRef = useRef<string | null>(null);
 
   const applyCloudSettingsToApp = (
     uid: string,
@@ -4907,12 +4943,13 @@ export default function App() {
       const restoredAppearance = saveLocalAppearanceSettings(appearanceToApply, uid);
       appearanceSettingsRef.current = restoredAppearance;
       setAppearanceSettings(restoredAppearance);
+      if (syncDrafts || !showAppearanceModalRef.current) {
+        setUiFontDraft(String(restoredAppearance.uiFontSize));
+        setCodeFontDraft(String(restoredAppearance.codeFontSize));
+      }
 
       const restoredForex = saveLocalForexSettings({
-        forexMonitorEnabled:
-          typeof cloudSettings.forexMonitorEnabled === 'boolean'
-            ? cloudSettings.forexMonitorEnabled
-            : DEFAULT_FOREX_MONITOR_SETTINGS.forexMonitorEnabled,
+        forexMonitorEnabled: false,
         forexIntervalMinutes: clampForexIntervalMinutes(cloudSettings.forexIntervalMinutes),
         forexWatchedPairs: normalizeForexWatchedPairs(cloudSettings.forexWatchedPairs),
         forexLanguage: normalizeForexLanguage(cloudSettings.forexLanguage),
@@ -4923,9 +4960,8 @@ export default function App() {
       });
       forexSettingsRef.current = restoredForex;
       setForexSettings(restoredForex);
-      if (!restoredForex.forexMonitorEnabled) {
-        setActiveForexPopup(null);
-      }
+      syncForexConfigToNative(restoredForex);
+      setActiveForexPopup(null);
     } finally {
       settingsHydratedUidRef.current = uid;
       lastCloudSettingApplyTimerRef.current = window.setTimeout(() => {
@@ -4982,39 +5018,43 @@ export default function App() {
       return;
     }
     const targetRevision = options?.mutationRevision ?? localSettingsRevisionRef.current;
-    await saveUserSettingsToCloud(targetUid, {
-      displayName: overrides?.displayName ?? userNameRef.current,
-      customInstructions: overrides?.customInstructions ?? customInstructionsRef.current,
-      newsCustomInstructions: overrides?.newsCustomInstructions ?? newsCustomInstructionsRef.current,
-      theme: overrides?.theme ?? themeRef.current,
-      selectedModel: overrides?.selectedModel ?? selectedModelRef.current,
-      permissions: overrides?.permissions ?? agentPermissionsRef.current,
-      favorites: overrides?.favorites ?? getFavorites(),
-      aiMemoryEnabled: overrides?.aiMemoryEnabled ?? aiMemoryEnabledRef.current,
-      newsEnabled: overrides?.newsEnabled ?? newsEnabledRef.current,
-      fastAnswers: overrides?.fastAnswers ?? advancedAiSettingsRef.current.fastAnswers,
-      personalizedSuggestions: overrides?.personalizedSuggestions ?? advancedAiSettingsRef.current.personalizedSuggestions,
-      webSearchEnabled: overrides?.webSearchEnabled ?? advancedAiSettingsRef.current.webSearchEnabled,
-      voiceAudioOutput: overrides?.voiceAudioOutput ?? advancedAiSettingsRef.current.voiceAudioOutput,
-      referenceRecordHistory: overrides?.referenceRecordHistory ?? advancedAiSettingsRef.current.referenceRecordHistory,
-      uiFontSize: overrides?.uiFontSize ?? appearanceSettingsRef.current.uiFontSize,
-      codeFontSize: overrides?.codeFontSize ?? appearanceSettingsRef.current.codeFontSize,
-      separateLightDarkModes: overrides?.separateLightDarkModes ?? appearanceSettingsRef.current.separateLightDarkModes,
-      appearanceContrast: overrides?.appearanceContrast ?? appearanceSettingsRef.current.appearanceContrast,
-      accentColor: overrides?.accentColor ?? appearanceSettingsRef.current.accentColor,
-      customAccentHex: overrides?.customAccentHex ?? appearanceSettingsRef.current.customAccentHex,
-      lightAccentColor: overrides?.lightAccentColor ?? appearanceSettingsRef.current.lightAccentColor,
-      darkAccentColor: overrides?.darkAccentColor ?? appearanceSettingsRef.current.darkAccentColor,
-      lightCustomAccentHex: overrides?.lightCustomAccentHex ?? appearanceSettingsRef.current.lightCustomAccentHex,
-      darkCustomAccentHex: overrides?.darkCustomAccentHex ?? appearanceSettingsRef.current.darkCustomAccentHex,
-      lightFontStyle: overrides?.lightFontStyle ?? appearanceSettingsRef.current.lightFontStyle,
-      darkFontStyle: overrides?.darkFontStyle ?? appearanceSettingsRef.current.darkFontStyle,
-      forexMonitorEnabled: overrides?.forexMonitorEnabled ?? forexSettingsRef.current.forexMonitorEnabled,
-      forexIntervalMinutes: overrides?.forexIntervalMinutes ?? forexSettingsRef.current.forexIntervalMinutes,
-      forexWatchedPairs: overrides?.forexWatchedPairs ?? forexSettingsRef.current.forexWatchedPairs,
-      forexLanguage: overrides?.forexLanguage ?? forexSettingsRef.current.forexLanguage,
-      forexSeenHashes: overrides?.forexSeenHashes ?? forexSettingsRef.current.forexSeenHashes,
-    });
+    await saveUserSettingsToCloud(
+      targetUid,
+      {
+        displayName: overrides?.displayName ?? userNameRef.current,
+        customInstructions: overrides?.customInstructions ?? customInstructionsRef.current,
+        newsCustomInstructions: overrides?.newsCustomInstructions ?? newsCustomInstructionsRef.current,
+        theme: overrides?.theme ?? themeRef.current,
+        selectedModel: overrides?.selectedModel ?? selectedModelRef.current,
+        permissions: overrides?.permissions ?? agentPermissionsRef.current,
+        favorites: overrides?.favorites ?? getFavorites(),
+        aiMemoryEnabled: overrides?.aiMemoryEnabled ?? aiMemoryEnabledRef.current,
+        newsEnabled: overrides?.newsEnabled ?? newsEnabledRef.current,
+        fastAnswers: overrides?.fastAnswers ?? advancedAiSettingsRef.current.fastAnswers,
+        personalizedSuggestions: overrides?.personalizedSuggestions ?? advancedAiSettingsRef.current.personalizedSuggestions,
+        webSearchEnabled: overrides?.webSearchEnabled ?? advancedAiSettingsRef.current.webSearchEnabled,
+        voiceAudioOutput: overrides?.voiceAudioOutput ?? advancedAiSettingsRef.current.voiceAudioOutput,
+        referenceRecordHistory: overrides?.referenceRecordHistory ?? advancedAiSettingsRef.current.referenceRecordHistory,
+        uiFontSize: overrides?.uiFontSize ?? appearanceSettingsRef.current.uiFontSize,
+        codeFontSize: overrides?.codeFontSize ?? appearanceSettingsRef.current.codeFontSize,
+        separateLightDarkModes: overrides?.separateLightDarkModes ?? appearanceSettingsRef.current.separateLightDarkModes,
+        appearanceContrast: overrides?.appearanceContrast ?? appearanceSettingsRef.current.appearanceContrast,
+        accentColor: overrides?.accentColor ?? appearanceSettingsRef.current.accentColor,
+        customAccentHex: overrides?.customAccentHex ?? appearanceSettingsRef.current.customAccentHex,
+        lightAccentColor: overrides?.lightAccentColor ?? appearanceSettingsRef.current.lightAccentColor,
+        darkAccentColor: overrides?.darkAccentColor ?? appearanceSettingsRef.current.darkAccentColor,
+        lightCustomAccentHex: overrides?.lightCustomAccentHex ?? appearanceSettingsRef.current.lightCustomAccentHex,
+        darkCustomAccentHex: overrides?.darkCustomAccentHex ?? appearanceSettingsRef.current.darkCustomAccentHex,
+        lightFontStyle: overrides?.lightFontStyle ?? appearanceSettingsRef.current.lightFontStyle,
+        darkFontStyle: overrides?.darkFontStyle ?? appearanceSettingsRef.current.darkFontStyle,
+        forexMonitorEnabled: false,
+        forexIntervalMinutes: overrides?.forexIntervalMinutes ?? forexSettingsRef.current.forexIntervalMinutes,
+        forexWatchedPairs: overrides?.forexWatchedPairs ?? forexSettingsRef.current.forexWatchedPairs,
+        forexLanguage: overrides?.forexLanguage ?? forexSettingsRef.current.forexLanguage,
+        forexSeenHashes: overrides?.forexSeenHashes ?? forexSettingsRef.current.forexSeenHashes,
+      },
+      { force: options?.force }
+    );
     syncedSettingsRevisionRef.current = Math.max(syncedSettingsRevisionRef.current, targetRevision);
     if (localSettingsRevisionRef.current <= targetRevision) {
       hasLocalAppearanceOverrideRef.current = false;
@@ -5054,6 +5094,7 @@ export default function App() {
     }
     cloudHydratedUidRef.current = null;
     settingsHydratedUidRef.current = null;
+    isHydratingSettingsForUidRef.current = null;
     lastAppliedSettingsSigRef.current = null;
     lastAppliedApiKeysSigRef.current = null;
     hasLocalAppearanceOverrideRef.current = false;
@@ -5121,6 +5162,7 @@ export default function App() {
     setForexSettings(resetForex);
     setForexUnreadCount(0);
     setLastForexCheckedAtMs(0);
+    setShowForexSettingsModal(false);
 
     selectedModelRef.current = 'Kevin pro';
     setSelectedModel('Kevin pro');
@@ -5169,7 +5211,12 @@ export default function App() {
         const startSettingsRevision = localSettingsRevisionRef.current;
         const startApiKeysRevision = localApiKeysRevisionRef.current;
 
-        const settingsPromise = fetchUserSettingsFromCloud(uid);
+        isHydratingSettingsForUidRef.current = uid;
+        const settingsPromise = fetchUserSettingsFromCloud(uid).finally(() => {
+          if (isHydratingSettingsForUidRef.current === uid) {
+            isHydratingSettingsForUidRef.current = null;
+          }
+        });
         const chatsPromise = fetchUserChatsFromCloud(uid);
         const apiKeysPromise = fetchUserApiKeysFromCloud(uid).then((cloudApiKeys) => {
           if (
@@ -5211,9 +5258,14 @@ export default function App() {
               ignorePendingGuard: true,
             });
             if (hadPendingLocalEdit) {
-              void flushCurrentSettingsToCloud(appearanceSettingsRef.current, { force: true }).catch((err) => {
+              void flushCurrentSettingsToCloud(appearanceSettingsRef.current, {
+                force: true,
+                mutationRevision: localSettingsRevisionRef.current,
+              }).catch((err) => {
                 console.warn('Pending local appearance flush warning:', err);
               });
+            } else {
+              hasLocalAppearanceOverrideRef.current = false;
             }
           } else {
             settingsHydratedUidRef.current = uid;
@@ -5308,16 +5360,32 @@ export default function App() {
                 ...advancedAiSettingsRef.current,
                 ...appearanceSettingsRef.current,
                 ...forexSettingsRef.current,
+              }).then(() => {
+                if (localSettingsRevisionRef.current <= startSettingsRevision) {
+                  hasLocalAppearanceOverrideRef.current = false;
+                }
               }).catch((err) => {
                 console.warn('Initial cloud settings save warning:', err);
               });
             }
           }
         } else {
-          settingsHydratedUidRef.current = uid;
-          const cachedAccountAppearance = saveLocalAppearanceSettings(loadLocalAppearanceSettings(uid), uid);
-          appearanceSettingsRef.current = cachedAccountAppearance;
-          setAppearanceSettings(cachedAccountAppearance);
+          // Do not mark settingsHydratedUidRef when boot cloud fetch failed so auto-sync cannot overwrite Firestore with defaults.
+          if (!hasLocalAppearanceOverrideRef.current) {
+            const perUidKey = getAppearanceStorageKeyForUid(uid);
+            const rawPerUid = perUidKey ? localStorage.getItem(perUidKey) : null;
+            if (rawPerUid) {
+              try {
+                const cachedAccountAppearance = normalizeAppearanceSettings(
+                  JSON.parse(rawPerUid) as Partial<AppearanceSettings>
+                );
+                appearanceSettingsRef.current = cachedAccountAppearance;
+                setAppearanceSettings(cachedAccountAppearance);
+                setUiFontDraft(String(cachedAccountAppearance.uiFontSize));
+                setCodeFontDraft(String(cachedAccountAppearance.codeFontSize));
+              } catch {}
+            }
+          }
         }
 
         // 1b. Restore Per-User Gemini API Keys Pool exclusively from Firestore Account (never keep in localStorage)
@@ -5597,8 +5665,11 @@ export default function App() {
 
     const unsubSettings = subscribeToUserSettingsInCloud(authUid, (cloudSettings) => {
       if (!active || auth.currentUser?.uid !== authUid) return;
+      if (isHydratingSettingsForUidRef.current === authUid) return;
       if (hasPendingSettingsSync(authUid) || hasLocalAppearanceOverrideRef.current) return;
-      applyCloudSettingsToApp(authUid, cloudSettings);
+      applyCloudSettingsToApp(authUid, cloudSettings, {
+        syncDraftInputs: settingsHydratedUidRef.current !== authUid,
+      });
     });
 
     const unsubApiKeys = subscribeToUserApiKeysInCloud(authUid, (cloudKeys) => {
@@ -5655,12 +5726,19 @@ export default function App() {
       if (now - lastResumeSyncAt < 4000) return;
       lastResumeSyncAt = now;
 
-      if (!hasPendingSettingsSync(authUid) && !hasLocalAppearanceOverrideRef.current) {
+      if (hasLocalAppearanceOverrideRef.current) {
+        void flushCurrentSettingsToCloud(appearanceSettingsRef.current, {
+          force: true,
+          mutationRevision: localSettingsRevisionRef.current,
+        }).catch(() => undefined);
+      } else if (!hasPendingSettingsSync(authUid) && isHydratingSettingsForUidRef.current !== authUid) {
         void fetchUserSettingsFromCloud(authUid)
           .then((cloudSettings) => {
             if (!active || auth.currentUser?.uid !== authUid || !cloudSettings) return;
             if (hasPendingSettingsSync(authUid) || hasLocalAppearanceOverrideRef.current) return;
-            applyCloudSettingsToApp(authUid, cloudSettings);
+            applyCloudSettingsToApp(authUid, cloudSettings, {
+              syncDraftInputs: settingsHydratedUidRef.current !== authUid,
+            });
           })
           .catch(() => undefined);
       }
@@ -5684,6 +5762,7 @@ export default function App() {
       }
     };
     window.addEventListener('focus', syncOnResumeOrFocus);
+    window.addEventListener('online', syncOnResumeOrFocus);
     document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
@@ -5695,6 +5774,7 @@ export default function App() {
       unsubChatTrash();
       unsubLibrary();
       window.removeEventListener('focus', syncOnResumeOrFocus);
+      window.removeEventListener('online', syncOnResumeOrFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [authUid]);
@@ -5733,24 +5813,16 @@ export default function App() {
       }
       if (
         authUid &&
-        settingsHydratedUidRef.current === authUid &&
+        (settingsHydratedUidRef.current === authUid || hasLocalAppearanceOverrideRef.current) &&
         auth.currentUser?.uid === authUid &&
         !isApplyingCloudSettingsRef.current
       ) {
-        void saveUserSettingsToCloud(authUid, {
-          displayName: userNameRef.current,
-          customInstructions: customInstructionsRef.current,
-          newsCustomInstructions: newsCustomInstructionsRef.current,
-          theme: themeRef.current,
-          selectedModel: selectedModelRef.current,
-          permissions: agentPermissionsRef.current,
-          favorites: getFavorites(),
-          aiMemoryEnabled: aiMemoryEnabledRef.current,
-          newsEnabled: newsEnabledRef.current,
-          ...advancedAiSettingsRef.current,
-          ...appearanceSettingsRef.current,
-          ...forexSettingsRef.current,
-        }).catch(() => undefined);
+        void flushCurrentSettingsToCloud(
+          hasLocalAppearanceOverrideRef.current ? appearanceSettingsRef.current : undefined,
+          hasLocalAppearanceOverrideRef.current
+            ? { force: true, mutationRevision: localSettingsRevisionRef.current }
+            : undefined
+        ).catch(() => undefined);
       }
     };
     const onVisibilityChange = () => {
@@ -6263,6 +6335,8 @@ export default function App() {
 
     isClearingChatsRef.current = true;
     try {
+      latestSessionsRef.current = nextSessions;
+      currentSessionIdRef.current = nextActiveId;
       setSessions(nextSessions);
       setCurrentSessionId(nextActiveId);
       setMessages(nextActiveMessages);
@@ -6312,31 +6386,20 @@ export default function App() {
     }
 
     const sessionsSnapshot = latestSessionsRef.current.filter((s) => !isSystemChannelSession(s));
-    const hadNonEmptyLocal = sessionsSnapshot.some((s) => s.messages.length > 0);
     const newsChan = latestSessionsRef.current.find(isNewsChannelSession);
     const forexChan = latestSessionsRef.current.find(isForexChannelSession);
+    const targetUid = auth.currentUser?.uid || authUid;
+
+    if (targetUid) {
+      bumpChatSyncEpoch(targetUid);
+    }
 
     try {
-      const targetUid = auth.currentUser?.uid || authUid;
-      let archivedCount = 0;
-
       if (targetUid && auth.currentUser?.uid === targetUid) {
-        const archived = await clearAllUserChatsInCloud(targetUid, {
+        await clearAllUserChatsInCloud(targetUid, {
           localSessions: sessionsSnapshot,
-          moveToTrash: true,
+          moveToTrash: false,
         });
-        archivedCount = archived.length;
-        if (archived.length > 0) {
-          setChatTrashItems((prev) => {
-            const ids = new Set(archived.map((a) => a.trashId));
-            return [...archived, ...prev.filter((p) => !ids.has(p.trashId))].sort(
-              (a, b) => b.deletedAtMs - a.deletedAtMs
-            );
-          });
-        }
-      } else if (hadNonEmptyLocal) {
-        const archived = archiveSessionsLocallyToGuestTrash(sessionsSnapshot);
-        archivedCount = archived.length;
       }
 
       const timestamp = Date.now();
@@ -6352,24 +6415,27 @@ export default function App() {
         ...(forexChan ? [forexChan] : []),
       ];
 
+      latestSessionsRef.current = nextSessions;
+      currentSessionIdRef.current = timestamp;
       setSessions(nextSessions);
       setCurrentSessionId(timestamp);
       setMessages([]);
       saveChatHistory(nextSessions);
       localStorage.setItem('kevin_current_session_id', String(timestamp));
+      setSessionToDelete(null);
       setChatSearchQuery('');
       setShowClearConfirm(false);
       modalReturnStackRef.current = [];
       setDrawerOpen(false);
 
       showToastMessage(
-        archivedCount > 0 || hadNonEmptyLocal
-          ? `All chats moved to Trash for ${CHAT_TRASH_RETENTION_DAYS} days.`
-          : "All chat history cleared."
+        targetUid && auth.currentUser?.uid === targetUid
+          ? "🗑️ All conversations removed from chat history and database."
+          : "🗑️ All conversations removed from chat history."
       );
     } catch (err) {
       console.error('Clear all chats error:', err);
-      showToastMessage("⚠️ Couldn't clear conversations. Please try again.");
+      showToastMessage("⚠️ Couldn't clear conversations from database. Please try again.");
     } finally {
       isClearingChatsRef.current = false;
       setIsClearingChats(false);
@@ -7552,6 +7618,27 @@ export default function App() {
             className="pointer-events-auto flex items-center gap-1.5 relative"
             style={{ WebkitAppRegion: 'no-drag' } as any}
           >
+            {currentSessionId === FOREX_CHANNEL_SESSION_ID && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowForexSettingsModal(true);
+                  void refreshLiveGoldSpot(false);
+                }}
+                title={
+                  forexSettings.forexLanguage === 'rw'
+                    ? 'Igenamiterere rya Forex Updates (Manual)'
+                    : 'Forex Updates Settings (Manual)'
+                }
+                aria-label="Forex Updates Settings"
+                className="p-1.5 rounded-full text-gray-800 dark:text-white hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0 flex items-center justify-center"
+              >
+                <Settings
+                  size={18}
+                  className={isCheckingForex ? 'animate-spin text-[#00a884] dark:text-[#00FF88]' : ''}
+                />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setMenuOpen(!menuOpen)}
@@ -8301,11 +8388,9 @@ export default function App() {
                           Forex Market Updates
                         </div>
                         <div className="text-[10px] text-gray-500 dark:text-[#8696a0] truncate">
-                          {!forexSettings.forexMonitorEnabled
-                            ? 'Paused • Click to resume or configure'
-                            : forexCount > 0
-                              ? `${forexCount} updates · Every ${forexSettings.forexIntervalMinutes}m`
-                              : `Live · ${activePairsLabel} (${forexSettings.forexIntervalMinutes}m)`}
+                          {forexCount > 0
+                            ? `${forexCount} updates · Manual (Check Now)`
+                            : `Manual · ${activePairsLabel} (Check Now)`}
                         </div>
                       </div>
                     </div>
@@ -8313,18 +8398,14 @@ export default function App() {
                       className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 tabular-nums ${
                         forexUnreadCount > 0
                           ? 'bg-emerald-500 text-white shadow-xs'
-                          : !forexSettings.forexMonitorEnabled
-                            ? 'bg-gray-200 dark:bg-[#2a3942] text-gray-500 dark:text-gray-400'
-                            : 'bg-emerald-500/15 text-emerald-700 dark:text-[#00FF88]'
+                          : 'bg-emerald-500/15 text-emerald-700 dark:text-[#00FF88]'
                       }`}
                     >
                       {forexUnreadCount > 0
                         ? forexUnreadCount
-                        : !forexSettings.forexMonitorEnabled
-                          ? 'PAUSED'
-                          : forexCount > 0
-                            ? forexCount
-                            : 'LIVE'}
+                        : forexCount > 0
+                          ? forexCount
+                          : 'MANUAL'}
                     </span>
                   </button>
                 );
@@ -8764,11 +8845,17 @@ export default function App() {
       {/* Clear All Chats Confirmation Modal */}
       <AnimatePresence>
         {showClearConfirm && (
-          <div className="fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs">
+          <div
+            className="fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs"
+            onClick={() => {
+              if (!isClearingChats) setShowClearConfirm(false);
+            }}
+          >
             <motion.div 
               initial={{ scale: 0.9, opacity: 0 }} 
               animate={{ scale: 1, opacity: 1 }} 
               exit={{ scale: 0.9, opacity: 0 }} 
+              onClick={(e) => e.stopPropagation()}
               className="bg-white dark:bg-[#1e2428] rounded-2xl p-5 max-w-sm w-full shadow-2xl border border-gray-200 dark:border-[#2f3b43]"
             >
               <div className="flex items-center gap-3 mb-3">
@@ -8778,7 +8865,7 @@ export default function App() {
                 <div>
                   <h3 className="font-bold text-sm text-gray-900 dark:text-white">Clear all conversations?</h3>
                   <p className="text-xs text-gray-500 dark:text-gray-400">
-                    All your conversations will be removed from chat history and moved to Trash for {CHAT_TRASH_RETENTION_DAYS} days before being permanently deleted.
+                    All your conversations will be permanently removed from your chat history and the database. This action cannot be undone.
                   </p>
                 </div>
               </div>
@@ -9002,6 +9089,173 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {/* Forex Updates Manual Settings Modal */}
+      <AnimatePresence>
+        {showForexSettingsModal && currentSessionId === FOREX_CHANNEL_SESSION_ID && (
+          <div
+            className="fixed inset-0 z-[55] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => closeModalStep('forexSettings')}
+          >
+            <motion.div
+              initial={{ scale: 0.94, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.94, opacity: 0 }}
+              transition={{ type: 'spring', damping: 24, stiffness: 300 }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white dark:bg-[#14171a] border border-gray-200 dark:border-[#2a2f35] shadow-2xl rounded-2xl p-5 w-full max-w-md max-h-[88vh] flex flex-col"
+            >
+              {/* Modal Header */}
+              <div className="flex items-center justify-between gap-3 pb-3.5 border-b border-gray-200 dark:border-[#262b31] shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-[#00FF88] flex items-center justify-center shrink-0">
+                    <TrendingUp size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-[15px] font-semibold text-gray-900 dark:text-[#e9edef] truncate">
+                      {forexSettings.forexLanguage === 'rw'
+                        ? 'Forex Updates · Manual'
+                        : 'Forex Updates · Manual Only'}
+                    </h3>
+                    <div className="text-xs text-gray-500 dark:text-[#8696a0] flex items-center gap-1.5 truncate">
+                      <span className="uppercase font-medium">{forexSettings.forexLanguage}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="truncate">Last checked: {formatForexKigaliClock(lastForexCheckedAtMs)}</span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => closeModalStep('forexSettings')}
+                  aria-label="Close Forex Settings"
+                  className="p-2 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-white/5 transition-colors cursor-pointer shrink-0"
+                >
+                  <X size={17} />
+                </button>
+              </div>
+
+              {/* Scrollable Controls */}
+              <div className="divide-y divide-gray-200 dark:divide-[#262b31] overflow-y-auto flex-1 pr-0.5">
+                {/* 1. Live XAU/USD + Check Now + Clear */}
+                <div className="py-4 space-y-3">
+                  <button
+                    type="button"
+                    onClick={() => void refreshLiveGoldSpot(true)}
+                    title="Refresh live Gold (XAU/USD) spot price"
+                    className={`w-full min-h-[42px] px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors border tabular-nums ${
+                      goldSpotQuote?.trend === 'bullish'
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-[#00FF88]'
+                        : goldSpotQuote?.trend === 'bearish'
+                          ? 'bg-red-500/10 border-red-500/30 text-red-600 dark:text-red-400'
+                          : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span>🪙</span>
+                      <span>XAU/USD Live Spot</span>
+                    </span>
+                    <span className="flex items-center gap-1.5 font-mono font-bold">
+                      <span>
+                        {goldSpotQuote
+                          ? `$${goldSpotQuote.priceUsd.toLocaleString('en-US', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}`
+                          : isLoadingGoldSpot
+                            ? '...'
+                            : 'Refresh'}
+                      </span>
+                      {goldSpotQuote && typeof goldSpotQuote.changePercent === 'number' && (
+                        <span className="text-[11px] opacity-90">
+                          {goldSpotQuote.trend === 'bullish' ? '▲' : goldSpotQuote.trend === 'bearish' ? '▼' : '•'}{' '}
+                          {goldSpotQuote.changePercent > 0 ? '+' : ''}
+                          {goldSpotQuote.changePercent.toFixed(2)}%
+                        </span>
+                      )}
+                    </span>
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={isCheckingForex}
+                      onClick={() => void runForexMonitorCycle(true)}
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-[#00a884] hover:bg-[#008f6f] text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50"
+                    >
+                      <RefreshCw size={14} className={isCheckingForex ? 'animate-spin' : ''} />
+                      <span>{isCheckingForex ? 'Checking...' : 'Check Now'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isClearingForex}
+                      onClick={() => setShowClearForexConfirm(true)}
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 border border-red-500/25 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50"
+                    >
+                      <Trash2 size={14} />
+                      <span>{forexSettings.forexLanguage === 'rw' ? 'Siba Yose' : 'Clear Data'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* 2. Language Selector */}
+                <div className="py-4 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold text-gray-900 dark:text-[#e9edef]">
+                      {forexSettings.forexLanguage === 'rw' ? 'Ururimi rw’amakuru' : 'Update language'}
+                    </div>
+                    <p className="text-xs text-gray-500 dark:text-[#8696a0] mt-0.5">
+                      {forexSettings.forexLanguage === 'rw'
+                        ? 'Hitamo ururimi rw’isesengura rya Forex'
+                        : 'Choose language for Forex updates & commentary'}
+                    </p>
+                  </div>
+                  <select
+                    aria-label="Forex update language"
+                    value={forexSettings.forexLanguage}
+                    onChange={(e) => handleChangeAppLanguage(e.target.value)}
+                    className="min-h-[40px] text-xs font-semibold rounded-xl px-3 py-2 bg-gray-100 dark:bg-[#1b1f24] border border-gray-300 dark:border-[#343a42] text-gray-900 dark:text-[#e9edef] focus:outline-none focus:border-[#00a884] shrink-0 cursor-pointer"
+                  >
+                    {FOREX_LANGUAGE_OPTIONS.map((lang) => (
+                      <option key={lang.id} value={lang.id}>{lang.label}</option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* 3. Watched Pairs & Macro Filters */}
+                <div className="py-4 space-y-2.5">
+                  <div>
+                    <div className="text-[13px] font-semibold text-gray-900 dark:text-[#e9edef]">
+                      Watched Pairs &amp; Macro Filters
+                    </div>
+                    <p className="text-xs text-gray-500 dark:text-[#8696a0] mt-0.5">
+                      Manual Fetch — choose pairs &amp; macro topics to include
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {FOREX_PAIR_FILTER_OPTIONS.map((opt) => {
+                      const active = forexSettings.forexWatchedPairs.includes(opt.id);
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleToggleForexWatchedPair(opt.id)}
+                          className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-700 dark:text-[#00FF88]'
+                              : 'bg-gray-100 dark:bg-[#1b1f24] border-gray-200 dark:border-[#2c333c] text-gray-700 dark:text-[#aeb5bc] hover:text-gray-900 dark:hover:text-white'
+                          }`}
+                        >
+                          {opt.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       {/* Clear All Forex Data Confirmation Modal */}
       <AnimatePresence>
         {showClearForexConfirm && (
@@ -9095,10 +9349,16 @@ export default function App() {
                 <button 
                   type="button"
                   onClick={async () => {
+                    const committedAppearance = commitAppearanceFontDrafts();
                     const logoutFlushTasks: Promise<unknown>[] = [];
                     const currentUid = auth.currentUser?.uid || authUid;
                     if (currentUid && auth.currentUser?.uid === currentUid) {
-                      logoutFlushTasks.push(flushCurrentSettingsToCloud().catch(() => undefined));
+                      logoutFlushTasks.push(
+                        flushCurrentSettingsToCloud(committedAppearance, {
+                          force: true,
+                          mutationRevision: localSettingsRevisionRef.current,
+                        }).catch(() => undefined)
+                      );
                       if (cloudHydratedUidRef.current === currentUid) {
                         logoutFlushTasks.push(
                           syncChatSessionsToCloud(currentUid, latestSessionsRef.current).catch(() => undefined)
@@ -9108,7 +9368,7 @@ export default function App() {
                     if (logoutFlushTasks.length > 0) {
                       await Promise.race([
                         Promise.allSettled(logoutFlushTasks),
-                        new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+                        new Promise<void>((resolve) => window.setTimeout(resolve, 4500)),
                       ]);
                     }
 
@@ -9116,6 +9376,7 @@ export default function App() {
                     localStorage.removeItem('kevin_ai_user_name');
                     localStorage.removeItem('kevin_user_account');
                     localStorage.removeItem('kevin_cloud_migrated_uid');
+                    localStorage.removeItem(LAST_AUTHENTICATED_UID_KEY);
                     setAuthUid(null);
                     resetAccountEphemeralState();
                     setChatSearchQuery('');
@@ -9133,6 +9394,9 @@ export default function App() {
                     setCountryDropdownOpen(false);
                     setAuthMode('login');
                     setShowLogoutConfirm(false);
+                    setShowGoogleChooserModal(false);
+                    setIsGoogleSigningIn(false);
+                    setActiveGoogleChooserEmail(null);
                     setShowProfileModal(true);
                     await signOutFirebaseAuth();
                     showToastMessage("⚠️ Wasohotse muri konti yawe.");
@@ -9150,181 +9414,9 @@ export default function App() {
 
       {/* Chat Area */}
       <div className="relative flex-1 min-h-0 flex flex-col">
-      {currentSessionId === FOREX_CHANNEL_SESSION_ID && (
-        <div className="shrink-0 z-20 pt-12 sm:pt-14 px-3 sm:px-4 pb-2.5 bg-[#ECE5DD]/95 dark:bg-[#111b21]/95 backdrop-blur-md border-b border-black/10 dark:border-[#222e35] shadow-xs">
-          <div className="p-2.5 sm:p-3 rounded-2xl bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#2f3b43] space-y-2.5 shadow-xs">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-[#00FF88] flex items-center justify-center shrink-0">
-                  <TrendingUp size={16} />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-gray-900 dark:text-white truncate flex items-center gap-1.5">
-                    <span className="truncate">
-                      {forexSettings.forexMonitorEnabled
-                        ? `Forex Monitor Active · Every ${forexSettings.forexIntervalMinutes}m`
-                        : 'Forex Monitor Paused'}
-                    </span>
-                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-[#00FF88] uppercase shrink-0">
-                      {forexSettings.forexLanguage}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-gray-500 dark:text-[#8696a0] truncate">
-                    Last checked: {formatForexKigaliClock(lastForexCheckedAtMs)} ·{' '}
-                    {forexSettings.forexWatchedPairs.includes('ALL')
-                      ? 'All Majors & Macro (incl. XAU/USD)'
-                      : forexSettings.forexWatchedPairs.join(', ')}
-                  </div>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0 pt-1 sm:pt-0 border-t sm:border-t-0 border-gray-100 dark:border-[#28353d]">
-                <button
-                  type="button"
-                  onClick={() => void refreshLiveGoldSpot(true)}
-                  title="Refresh live Gold (XAU/USD) spot price"
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors border ${
-                    goldSpotQuote?.trend === 'bullish'
-                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-[#00FF88]'
-                      : goldSpotQuote?.trend === 'bearish'
-                        ? 'bg-red-500/10 border-red-500/30 text-red-600 dark:text-red-400'
-                        : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
-                  }`}
-                >
-                  <span>🪙 XAU/USD:</span>
-                  <span>
-                    {goldSpotQuote
-                      ? `$${goldSpotQuote.priceUsd.toLocaleString('en-US', {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}`
-                      : isLoadingGoldSpot
-                        ? '...'
-                        : 'Live'}
-                  </span>
-                  {goldSpotQuote && typeof goldSpotQuote.changePercent === 'number' && (
-                    <span className="text-[10px] opacity-90">
-                      {goldSpotQuote.trend === 'bullish' ? '▲' : goldSpotQuote.trend === 'bearish' ? '▼' : '•'}{' '}
-                      {goldSpotQuote.changePercent > 0 ? '+' : ''}
-                      {goldSpotQuote.changePercent.toFixed(2)}%
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  disabled={isCheckingForex}
-                  onClick={() => void runForexMonitorCycle(true)}
-                  title="Check approved Forex feeds now"
-                  className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-[#00FF88] text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50"
-                >
-                  <RefreshCw size={12} className={isCheckingForex ? 'animate-spin' : ''} />
-                  <span>{isCheckingForex ? 'Checking' : 'Check Now'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isClearingForex}
-                  onClick={() => setShowClearForexConfirm(true)}
-                  title={
-                    forexSettings.forexLanguage === 'rw'
-                      ? 'Siba amakuru yose ya Forex'
-                      : 'Clear all stored Forex updates'
-                  }
-                  className="px-2.5 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50"
-                >
-                  <Trash2 size={12} />
-                  <span>{forexSettings.forexLanguage === 'rw' ? 'Siba' : 'Clear'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowForexControlsExpanded((prev) => !prev)}
-                  className="px-2.5 py-1.5 rounded-lg bg-gray-100 dark:bg-[#111b21] hover:bg-gray-200 dark:hover:bg-[#182229] text-gray-700 dark:text-gray-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-                >
-                  <span>Filters</span>
-                  <ChevronDown size={12} className={showForexControlsExpanded ? 'rotate-180 transition-transform' : 'transition-transform'} />
-                </button>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={forexSettings.forexMonitorEnabled}
-                  aria-label="Toggle Forex Monitoring"
-                  onClick={() =>
-                    updateForexMonitorSettings(
-                      { forexMonitorEnabled: !forexSettings.forexMonitorEnabled },
-                      !forexSettings.forexMonitorEnabled
-                        ? '💱 Forex monitoring resumed.'
-                        : '⏸️ Forex monitoring paused.'
-                    )
-                  }
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
-                    forexSettings.forexMonitorEnabled ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#444]'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
-                      forexSettings.forexMonitorEnabled ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
-            </div>
-
-            {showForexControlsExpanded && (
-              <div className="pt-2 border-t border-gray-200/80 dark:border-[#2f3b43] space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-gray-600 dark:text-[#8696a0]">
-                    Watched Pairs & Macro Filters
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <select
-                      aria-label="Forex polling interval"
-                      value={forexSettings.forexIntervalMinutes}
-                      onChange={(e) => updateForexMonitorSettings({ forexIntervalMinutes: Number(e.target.value) })}
-                      className="text-[11px] font-semibold rounded-lg px-2 py-1 bg-gray-100 dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] text-gray-800 dark:text-gray-200"
-                    >
-                      {[5, 10, 15, 30, 60].map((m) => (
-                        <option key={m} value={m}>Every {m}m</option>
-                      ))}
-                    </select>
-                    <select
-                      aria-label="Forex update language"
-                      value={forexSettings.forexLanguage}
-                      onChange={(e) => handleChangeAppLanguage(e.target.value)}
-                      className="text-[11px] font-semibold rounded-lg px-2 py-1 bg-gray-100 dark:bg-[#111b21] border border-gray-200 dark:border-[#2f3b43] text-gray-800 dark:text-gray-200"
-                    >
-                      {FOREX_LANGUAGE_OPTIONS.map((lang) => (
-                        <option key={lang.id} value={lang.id}>{lang.label}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {FOREX_PAIR_FILTER_OPTIONS.map((opt) => {
-                    const active = forexSettings.forexWatchedPairs.includes(opt.id);
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => handleToggleForexWatchedPair(opt.id)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-700 dark:text-[#00FF88]'
-                            : 'bg-gray-100 dark:bg-[#111b21] border-gray-200 dark:border-[#2f3b43] text-gray-600 dark:text-[#8696a0] hover:text-gray-900 dark:hover:text-white'
-                        }`}
-                      >
-                        {opt.shortLabel}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
       <main
         ref={chatContainerRef}
-        className={`flex-1 overflow-y-auto ${
-          currentSessionId === FOREX_CHANNEL_SESSION_ID ? 'pt-3' : 'pt-14'
-        } px-4 pb-4 relative chat-scroll-area`}
+        className="flex-1 overflow-y-auto pt-14 px-4 pb-4 relative chat-scroll-area"
       >
         {(messages.length === 0 || (messages.length === 1 && messages[0].sender === 'kevin' && messages[0].text.includes("Hello! I'm Izi AI"))) ? (
           currentSessionId === NEWS_CHANNEL_SESSION_ID ? (
@@ -9373,31 +9465,12 @@ export default function App() {
                 💱 Forex Market Updates
               </h2>
               <p className="text-sm text-gray-600 dark:text-[#b1bcc2] max-w-md leading-relaxed">
-                {forexSettings.forexMonitorEnabled
-                  ? `Automatically monitoring FXStreet, ForexLive, DailyFX, Reuters, CNBC, and Bloomberg every ${forexSettings.forexIntervalMinutes} minutes in ${getForexLanguageLabel(forexSettings.forexLanguage)}. Verified market-moving releases post here without duplicating prior stories.`
-                  : 'Background Forex monitoring is currently paused. Use the pinned controls above or click Resume Monitoring below to receive live verified updates.'}
+                {forexSettings.forexLanguage === 'rw'
+                  ? 'Amakuru ya Forex ari mu buryo bwa Manual / On-Demand gusa (nta background polling). Kanda "Check Now", ufungure Settings hejuru, cyangwa ubaze Izi AI ikibazo cy’isoko muri iyi chat.'
+                  : `Forex updates run strictly on Manual / On-Demand mode (background auto-polling disabled). Tap "Check Now", open Settings above, or ask directly in this chat for verified market-moving news and live XAU/USD analysis in ${getForexLanguageLabel(forexSettings.forexLanguage)}.`}
               </p>
 
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateForexMonitorSettings(
-                      { forexMonitorEnabled: !forexSettings.forexMonitorEnabled },
-                      !forexSettings.forexMonitorEnabled
-                        ? '💱 Forex monitoring resumed.'
-                        : '⏸️ Forex monitoring paused.'
-                    )
-                  }
-                  className={`px-4 py-2 rounded-xl text-xs font-bold shadow-sm transition-colors cursor-pointer flex items-center gap-1.5 ${
-                    forexSettings.forexMonitorEnabled
-                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 hover:bg-amber-500/25'
-                      : 'izi-accent-btn'
-                  }`}
-                >
-                  {forexSettings.forexMonitorEnabled ? <Pause size={14} /> : <Play size={14} />}
-                  <span>{forexSettings.forexMonitorEnabled ? 'Pause Monitoring' : 'Resume Monitoring'}</span>
-                </button>
                 <button
                   type="button"
                   disabled={isCheckingForex}
@@ -9406,6 +9479,17 @@ export default function App() {
                 >
                   <RefreshCw size={14} className={isCheckingForex ? 'animate-spin' : ''} />
                   <span>{isCheckingForex ? 'Checking feeds...' : 'Check Now'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowForexSettingsModal(true);
+                    void refreshLiveGoldSpot(false);
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-gray-200 dark:bg-[#2a3942] hover:bg-gray-300 dark:hover:bg-[#374248] text-gray-800 dark:text-white shadow-sm transition-colors cursor-pointer flex items-center gap-1.5"
+                >
+                  <Settings size={14} />
+                  <span>Settings</span>
                 </button>
                 <button
                   type="button"
@@ -11086,19 +11170,24 @@ export default function App() {
                 <div className="flex items-center justify-center gap-5">
                   <button
                     type="button"
-                    onClick={() => handleGoogleAuthLogin()}
+                    onClick={() => handleOpenGoogleChooser()}
+                    disabled={isGoogleSigningIn}
                     title="Continue with Google"
                     aria-label="Continue with Google"
-                    className="flex flex-col items-center gap-1 group cursor-pointer"
+                    className="flex flex-col items-center gap-1 group cursor-pointer disabled:opacity-70 disabled:cursor-wait"
                   >
                     <span className="w-12 h-12 rounded-full bg-white shadow-lg flex items-center justify-center group-hover:scale-105 group-active:scale-95 transition-transform border border-white/20">
-                      <svg className="w-6 h-6" viewBox="0 0 48 48">
-                        <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
-                        <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
-                        <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
-                        <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
-                        <path fill="none" d="M0 0h48v48H0z" />
-                      </svg>
+                      {isGoogleSigningIn && !showGoogleChooserModal ? (
+                        <Loader2 size={22} className="animate-spin text-[#00a884]" />
+                      ) : (
+                        <svg className="w-6 h-6" viewBox="0 0 48 48">
+                          <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                          <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                          <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                          <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                          <path fill="none" d="M0 0h48v48H0z" />
+                        </svg>
+                      )}
                     </span>
                     <span className="text-[10px] font-semibold text-gray-300 group-hover:text-white">Google</span>
                   </button>
@@ -11161,6 +11250,113 @@ export default function App() {
                     </>
                   )}
                 </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Lightweight Centered Google Account Chooser Popup */}
+      <AnimatePresence>
+        {showGoogleChooserModal && (
+          <div
+            className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 select-none"
+            onClick={() => {
+              if (!isGoogleSigningIn) setShowGoogleChooserModal(false);
+            }}
+          >
+            <motion.div
+              initial={{ scale: 0.92, opacity: 0, y: 10 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.92, opacity: 0, y: 10 }}
+              transition={{ type: 'spring', damping: 26, stiffness: 300 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[340px] rounded-[24px] bg-white dark:bg-[#2b2d30] text-gray-900 dark:text-[#e8eaed] border border-gray-200 dark:border-white/10 shadow-2xl px-5 py-6"
+            >
+              <div className="text-center mb-5">
+                <img
+                  src="/favicon.png"
+                  alt="Izi AI"
+                  className="w-10 h-10 rounded-xl object-cover mx-auto mb-3 shadow-md border border-black/10 dark:border-white/10"
+                />
+                <h4 className="text-[20px] font-bold tracking-tight text-gray-900 dark:text-white">
+                  Choose an account
+                </h4>
+                <p className="text-[13px] text-gray-500 dark:text-[#9aa0a6] mt-0.5">
+                  to continue to Izi AI
+                </p>
+              </div>
+
+              <div className="space-y-1 max-h-64 overflow-y-auto pr-0.5">
+                {savedAccounts
+                  .filter((a) => a.method === 'google')
+                  .map((acct, idx) => {
+                    const avatarColors = [
+                      'bg-emerald-600',
+                      'bg-sky-600',
+                      'bg-indigo-600',
+                      'bg-amber-600',
+                      'bg-rose-600',
+                    ];
+                    const initial = (acct.displayName || acct.identifier || 'G')[0].toUpperCase();
+                    const isRowLoading = isGoogleSigningIn && activeGoogleChooserEmail === acct.identifier;
+                    return (
+                      <button
+                        key={`${acct.uid}-${acct.identifier}`}
+                        type="button"
+                        disabled={isGoogleSigningIn}
+                        onClick={() => {
+                          void handleGoogleAuthLogin(acct.identifier);
+                        }}
+                        className="w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-white/[0.07] active:scale-[0.99] transition-all text-left cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                      >
+                        {acct.photoURL ? (
+                          <img
+                            src={acct.photoURL}
+                            alt={acct.displayName || acct.identifier}
+                            referrerPolicy="no-referrer"
+                            className="w-9 h-9 rounded-full object-cover shrink-0 border border-black/10 dark:border-white/15"
+                          />
+                        ) : (
+                          <span
+                            className={`w-9 h-9 rounded-full ${avatarColors[idx % avatarColors.length]} text-white flex items-center justify-center text-sm font-bold shrink-0`}
+                          >
+                            {initial}
+                          </span>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13.5px] font-semibold text-gray-900 dark:text-white truncate">
+                            {acct.displayName || acct.identifier}
+                          </div>
+                          <div className="text-[12px] text-gray-500 dark:text-[#9aa0a6] truncate">
+                            {acct.identifier}
+                          </div>
+                        </div>
+                        {isRowLoading && (
+                          <Loader2 size={16} className="animate-spin text-[#00a884] shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+
+                <button
+                  type="button"
+                  disabled={isGoogleSigningIn}
+                  onClick={() => {
+                    void handleGoogleAuthLogin(undefined, { forceAccountSelect: true });
+                  }}
+                  className="w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-white/[0.07] active:scale-[0.99] transition-all text-left cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                >
+                  <span className="w-9 h-9 rounded-full flex items-center justify-center text-gray-600 dark:text-[#c4c7c5] shrink-0">
+                    <UserPlus size={18} />
+                  </span>
+                  <span className="text-[13.5px] font-semibold text-gray-800 dark:text-[#e8eaed] flex-1">
+                    Add another account
+                  </span>
+                  {isGoogleSigningIn && activeGoogleChooserEmail === '__add__' && (
+                    <Loader2 size={16} className="animate-spin text-[#00a884] shrink-0" />
+                  )}
+                </button>
               </div>
             </motion.div>
           </div>
@@ -12495,10 +12691,12 @@ export default function App() {
                         }
                       }}
                       onBlur={() => {
-                        const parsed = Number(uiFontDraft);
-                        const next = Number.isFinite(parsed)
-                          ? Math.min(20, Math.max(11, Math.round(parsed)))
-                          : appearanceSettings.uiFontSize;
+                        const trimmed = uiFontDraft.trim();
+                        const parsed = Number(trimmed);
+                        const next =
+                          trimmed !== '' && Number.isFinite(parsed)
+                            ? Math.min(20, Math.max(11, Math.round(parsed)))
+                            : appearanceSettings.uiFontSize;
                         setUiFontDraft(String(next));
                         if (next !== appearanceSettings.uiFontSize) {
                           handleUpdateAppearanceSettings({ uiFontSize: next });
@@ -12570,10 +12768,12 @@ export default function App() {
                         }
                       }}
                       onBlur={() => {
-                        const parsed = Number(codeFontDraft);
-                        const next = Number.isFinite(parsed)
-                          ? Math.min(20, Math.max(10, Math.round(parsed)))
-                          : appearanceSettings.codeFontSize;
+                        const trimmed = codeFontDraft.trim();
+                        const parsed = Number(trimmed);
+                        const next =
+                          trimmed !== '' && Number.isFinite(parsed)
+                            ? Math.min(20, Math.max(10, Math.round(parsed)))
+                            : appearanceSettings.codeFontSize;
                         setCodeFontDraft(String(next));
                         if (next !== appearanceSettings.codeFontSize) {
                           handleUpdateAppearanceSettings({ codeFontSize: next });

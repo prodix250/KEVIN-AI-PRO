@@ -10,6 +10,7 @@ const {
   session,
   shell,
 } = require('electron');
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -117,7 +118,9 @@ function startLocalStaticServer(distDir) {
           const ext = path.extname(filePath).toLowerCase();
           res.writeHead(200, {
             'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-            'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+            'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+            Pragma: 'no-cache',
+            Expires: '0',
           });
           res.end(content);
         });
@@ -273,9 +276,33 @@ function createTray() {
   }
 }
 
+async function clearStaleCacheIfNeeded(distDir) {
+  try {
+    const indexPath = path.join(distDir, 'index.html');
+    const html = fs.existsSync(indexPath) ? fs.readFileSync(indexPath, 'utf8') : '';
+    const buildHash = crypto.createHash('sha256').update(`${app.getVersion()}:${html}`).digest('hex').slice(0, 16);
+    const stampPath = path.join(app.getPath('userData'), 'izi-build-stamp.txt');
+    let previousStamp = '';
+    try {
+      if (fs.existsSync(stampPath)) {
+        previousStamp = fs.readFileSync(stampPath, 'utf8').trim();
+      }
+    } catch {}
+    if (previousStamp !== buildHash) {
+      await session.defaultSession.clearCache().catch(() => {});
+      await session.defaultSession.clearCodeCaches({}).catch(() => {});
+      await session.defaultSession.clearStorageData({ storages: ['cachestorage', 'serviceworkers'] }).catch(() => {});
+      fs.writeFileSync(stampPath, buildHash, 'utf8');
+    }
+  } catch (err) {
+    console.warn('[Izi AI Desktop] Cache invalidation check warning:', err);
+  }
+}
+
 async function createWindow({ startHidden = false } = {}) {
   const distDir = resolveDistDir();
   const indexPath = path.join(distDir, 'index.html');
+  await clearStaleCacheIfNeeded(distDir);
 
   if (!localServer) {
     try {

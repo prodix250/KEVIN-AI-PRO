@@ -1,4 +1,4 @@
-import { W as WebPlugin } from "./index-BGA4YJSk.js";
+import { W as WebPlugin } from "./index-DCCN4Gbv.js";
 class AppWeb extends WebPlugin {
   constructor() {
     super();

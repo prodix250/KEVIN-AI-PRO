@@ -79,10 +79,7 @@ export function loadLocalForexSettings(): ForexMonitorSettings {
     const raw = window.localStorage.getItem(FOREX_SETTINGS_STORAGE_KEY);
     const parsed = raw ? (JSON.parse(raw) as Partial<ForexMonitorSettings>) : {};
     return {
-      forexMonitorEnabled:
-        typeof parsed.forexMonitorEnabled === 'boolean'
-          ? parsed.forexMonitorEnabled
-          : DEFAULT_FOREX_MONITOR_SETTINGS.forexMonitorEnabled,
+      forexMonitorEnabled: false,
       forexIntervalMinutes: clampForexIntervalMinutes(parsed.forexIntervalMinutes),
       forexWatchedPairs: normalizeForexWatchedPairs(parsed.forexWatchedPairs),
       forexLanguage: normalizeForexLanguage(parsed.forexLanguage),
@@ -109,10 +106,7 @@ export function saveLocalForexSettings(
       ]);
 
   const merged: ForexMonitorSettings = {
-    forexMonitorEnabled:
-      typeof settings.forexMonitorEnabled === 'boolean'
-        ? settings.forexMonitorEnabled
-        : current.forexMonitorEnabled,
+    forexMonitorEnabled: false,
     forexIntervalMinutes: clampForexIntervalMinutes(
       settings.forexIntervalMinutes ?? current.forexIntervalMinutes
     ),
@@ -394,7 +388,7 @@ export function syncForexConfigToNative(settings: ForexMonitorSettings): void {
     const bridge = (window as any).KevinAgentBridge;
     if (bridge?.syncForexMonitorConfig) {
       bridge.syncForexMonitorConfig(
-        Boolean(settings.forexMonitorEnabled),
+        false,
         clampForexIntervalMinutes(settings.forexIntervalMinutes),
         JSON.stringify(normalizeForexWatchedPairs(settings.forexWatchedPairs)),
         normalizeForexLanguage(settings.forexLanguage),
@@ -1070,7 +1064,7 @@ export async function pollForexUpdatesOnce(params: {
   if (typeof window === 'undefined') {
     return { status: 'no_updates', checkedAtMs: Date.now(), updates: [], seenHashesAdded: [] };
   }
-  if (!params.force && !params.settings.forexMonitorEnabled) {
+  if (!params.force) {
     return { status: 'no_updates', checkedAtMs: Date.now(), updates: [], seenHashesAdded: [] };
   }
   if (inFlightForexPoll && (!params.force || inFlightForexPollIsForce)) {

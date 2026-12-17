@@ -255,7 +255,7 @@
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
             android:exported="false"
             android:label="Izi AI Google Sign-In"
-            android:theme="@style/AppTheme.NoActionBar"
+            android:theme="@style/Theme.IziGooglePopupDialog"
             android:windowSoftInputMode="adjustResize" />
 
         <!-- Main Activity -->

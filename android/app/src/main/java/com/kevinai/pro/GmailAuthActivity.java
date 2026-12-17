@@ -6,11 +6,13 @@ import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Message;
 import android.text.TextUtils;
+import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -23,6 +25,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -49,6 +52,8 @@ public class GmailAuthActivity extends AppCompatActivity {
     public static final String EXTRA_AUTH_URL = "auth_url";
     public static final String EXTRA_REDIRECT_PREFIX = "redirect_prefix";
     public static final String EXTRA_EXPECTED_STATE = "expected_state";
+    public static final String EXTRA_COMPACT_DIALOG = "compact_dialog";
+    public static final String EXTRA_DIALOG_TITLE = "dialog_title";
 
     public static final String EXTRA_OK = "ok";
     public static final String EXTRA_CANCELLED = "cancelled";
@@ -84,18 +89,109 @@ public class GmailAuthActivity extends AppCompatActivity {
             redirectPrefix = DEFAULT_REDIRECT_PREFIX;
         }
         expectedState = getIntent().getStringExtra(EXTRA_EXPECTED_STATE);
+        boolean compactDialog = getIntent().getBooleanExtra(EXTRA_COMPACT_DIALOG, false);
+        String customDialogTitle = getIntent().getStringExtra(EXTRA_DIALOG_TITLE);
 
         if (TextUtils.isEmpty(authUrl)) {
             deliverError("invalid_request", "Missing Google authorization URL.");
             return;
         }
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.WHITE);
-        root.setFitsSystemWindows(true);
+        LinearLayout cardContent = new LinearLayout(this);
+        cardContent.setOrientation(LinearLayout.VERTICAL);
+        cardContent.setBackgroundColor(Color.WHITE);
 
-        ViewCompat.setOnApplyWindowInsetsListener(root, (v, windowInsets) -> {
+        if (compactDialog) {
+            GradientDrawable cardBg = new GradientDrawable();
+            cardBg.setColor(Color.WHITE);
+            cardBg.setCornerRadius(dpToPx(24));
+            cardContent.setBackground(cardBg);
+            cardContent.setClipToOutline(true);
+            cardContent.setElevation(dpToPx(16));
+
+            LinearLayout compactHeader = new LinearLayout(this);
+            compactHeader.setOrientation(LinearLayout.HORIZONTAL);
+            compactHeader.setGravity(Gravity.CENTER_VERTICAL);
+            compactHeader.setBackgroundColor(Color.parseColor("#F8FAFC"));
+            compactHeader.setPadding(dpToPx(18), dpToPx(12), dpToPx(10), dpToPx(12));
+
+            TextView titleView = new TextView(this);
+            titleView.setText(!TextUtils.isEmpty(customDialogTitle) ? customDialogTitle : "Choose an account");
+            titleView.setTextColor(Color.parseColor("#111827"));
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            titleView.setTypeface(null, android.graphics.Typeface.BOLD);
+            titleView.setSingleLine(true);
+            titleView.setEllipsize(TextUtils.TruncateAt.END);
+            compactHeader.addView(titleView, new LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
+            ));
+
+            Button closeBtn = new Button(this);
+            closeBtn.setText("✕");
+            closeBtn.setAllCaps(false);
+            closeBtn.setTextColor(Color.parseColor("#4B5563"));
+            closeBtn.setBackgroundColor(Color.TRANSPARENT);
+            closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            closeBtn.setMinWidth(0);
+            closeBtn.setMinimumWidth(0);
+            closeBtn.setPadding(dpToPx(10), dpToPx(4), dpToPx(10), dpToPx(4));
+            closeBtn.setOnClickListener(v -> deliverCancelled());
+            compactHeader.addView(closeBtn);
+
+            cardContent.addView(compactHeader, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
+
+            progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            progressBar.setIndeterminate(true);
+            progressBar.setVisibility(View.VISIBLE);
+            cardContent.addView(progressBar, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dpToPx(3)
+            ));
+
+            webView = new WebView(this);
+            configureAuthWebView(webView);
+            cardContent.addView(webView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+            ));
+
+            FrameLayout backdrop = new FrameLayout(this);
+            backdrop.setBackgroundColor(Color.parseColor("#88000000"));
+            backdrop.setClickable(true);
+            backdrop.setOnClickListener(v -> deliverCancelled());
+
+            ViewCompat.setOnApplyWindowInsetsListener(backdrop, (v, windowInsets) -> {
+                Insets insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
+                v.setPadding(
+                        insets.left + dpToPx(18),
+                        insets.top + dpToPx(24),
+                        insets.right + dpToPx(18),
+                        insets.bottom + dpToPx(24)
+                );
+                return WindowInsetsCompat.CONSUMED;
+            });
+
+            DisplayMetrics dm = getResources().getDisplayMetrics();
+            int cardWidth = Math.min(dpToPx(390), Math.round(dm.widthPixels * 0.92f));
+            int cardHeight = Math.min(dpToPx(560), Math.round(dm.heightPixels * 0.74f));
+            FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(cardWidth, cardHeight, Gravity.CENTER);
+            cardContent.setClickable(true);
+            backdrop.addView(cardContent, cardLp);
+
+            setContentView(backdrop);
+            webView.loadUrl(authUrl);
+            return;
+        }
+
+        cardContent.setFitsSystemWindows(true);
+
+        ViewCompat.setOnApplyWindowInsetsListener(cardContent, (v, windowInsets) -> {
             Insets insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
             v.setPadding(insets.left, insets.top, insets.right, insets.bottom);
             return WindowInsetsCompat.CONSUMED;
@@ -155,7 +251,7 @@ public class GmailAuthActivity extends AppCompatActivity {
         closeBtn.setOnClickListener(v -> deliverCancelled());
         header.addView(closeBtn);
 
-        root.addView(header, new LinearLayout.LayoutParams(
+        cardContent.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ));
@@ -170,7 +266,7 @@ public class GmailAuthActivity extends AppCompatActivity {
                 "Iyi konti ntiremererwa kuko porogaramu iri muri Testing muri Google Cloud Console. "
                 + "Ongeramo iyi Gmail muri 'Test users' (cyangwa wemeze App Verification), cyangwa ukande 'Hindura konti' winjire na konti yemewe."
         );
-        root.addView(helperBanner, new LinearLayout.LayoutParams(
+        cardContent.addView(helperBanner, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ));
@@ -178,20 +274,20 @@ public class GmailAuthActivity extends AppCompatActivity {
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setIndeterminate(true);
         progressBar.setVisibility(View.VISIBLE);
-        root.addView(progressBar, new LinearLayout.LayoutParams(
+        cardContent.addView(progressBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dpToPx(4)
         ));
 
         webView = new WebView(this);
         configureAuthWebView(webView);
-        root.addView(webView, new LinearLayout.LayoutParams(
+        cardContent.addView(webView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
                 1f
         ));
 
-        setContentView(root);
+        setContentView(cardContent);
         webView.loadUrl(authUrl);
     }
 
@@ -435,7 +531,7 @@ public class GmailAuthActivity extends AppCompatActivity {
             return true;
         }
 
-        if (!TextUtils.isEmpty(accessToken)) {
+        if (!TextUtils.isEmpty(accessToken) || !TextUtils.isEmpty(idToken)) {
             if (!TextUtils.isEmpty(expectedState) && !expectedState.equals(state)) {
                 deliverError("state_mismatch", "Google OAuth state verification failed.");
                 return true;
@@ -443,7 +539,7 @@ public class GmailAuthActivity extends AppCompatActivity {
             finishedWithResult = true;
             Intent out = new Intent();
             out.putExtra(EXTRA_OK, true);
-            out.putExtra(EXTRA_ACCESS_TOKEN, accessToken);
+            out.putExtra(EXTRA_ACCESS_TOKEN, accessToken != null ? accessToken : "");
             out.putExtra(EXTRA_ID_TOKEN, idToken != null ? idToken : "");
             out.putExtra(EXTRA_SCOPE, scope != null ? scope : "");
             out.putExtra(EXTRA_EXPIRES_IN, expiresIn != null ? expiresIn : "");

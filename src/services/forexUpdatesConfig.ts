@@ -57,7 +57,7 @@ export interface ForexMonitorSettings {
 }
 
 export const DEFAULT_FOREX_MONITOR_SETTINGS: ForexMonitorSettings = {
-  forexMonitorEnabled: true,
+  forexMonitorEnabled: false,
   forexIntervalMinutes: DEFAULT_FOREX_INTERVAL_MINUTES,
   forexWatchedPairs: ['ALL'],
   forexLanguage: 'rw',

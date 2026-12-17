@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
@@ -275,10 +276,7 @@ export function normalizeCloudSettings(input: Partial<UserCloudSettings>): UserC
     voiceAudioOutput: input.voiceAudioOutput === true,
     referenceRecordHistory: input.referenceRecordHistory !== false,
     ...appearance,
-    forexMonitorEnabled:
-      typeof input.forexMonitorEnabled === 'boolean'
-        ? input.forexMonitorEnabled
-        : DEFAULT_FOREX_MONITOR_SETTINGS.forexMonitorEnabled,
+    forexMonitorEnabled: false,
     forexIntervalMinutes: clampForexIntervalMinutes(input.forexIntervalMinutes),
     forexWatchedPairs: normalizeForexWatchedPairs(input.forexWatchedPairs),
     forexLanguage: normalizeForexLanguage(input.forexLanguage),
@@ -295,9 +293,43 @@ let lastSyncedApiKeysSig: string | null = null;
 const syncedChatSignatures = new Map<string, string>();
 const syncedMessageSignatures = new Map<string, string>();
 let settingsWriteChain: Promise<void> = Promise.resolve();
+let settingsWriteVersionSeq = 0;
+const latestQueuedSettingsWriteByUid = new Map<
+  string,
+  { version: number; normalized: UserCloudSettings; sig: string; force: boolean }
+>();
 const activePendingSettingsWritesByUid = new Map<string, number>();
 let apiKeysWriteChain: Promise<void> = Promise.resolve();
 const activePendingApiKeysWritesByUid = new Map<string, number>();
+const chatMutationChainByUid = new Map<string, Promise<void>>();
+const chatClearEpochByUid = new Map<string, number>();
+
+function getChatClearEpoch(uid: string): number {
+  return chatClearEpochByUid.get(uid) || 0;
+}
+
+export function bumpChatSyncEpoch(uid: string | null | undefined): number {
+  if (!uid) return 0;
+  const next = getChatClearEpoch(uid) + 1;
+  chatClearEpochByUid.set(uid, next);
+  return next;
+}
+
+function enqueueChatMutation<T>(uid: string, taskFn: () => Promise<T>): Promise<T> {
+  const previous = chatMutationChainByUid.get(uid) || Promise.resolve();
+  const nextTask = previous.then(taskFn, taskFn);
+  const settledTail = nextTask.then(
+    () => undefined,
+    () => undefined
+  );
+  chatMutationChainByUid.set(uid, settledTail);
+  void settledTail.finally(() => {
+    if (chatMutationChainByUid.get(uid) === settledTail) {
+      chatMutationChainByUid.delete(uid);
+    }
+  });
+  return nextTask;
+}
 
 export function hasPendingSettingsSync(uid: string | null | undefined): boolean {
   if (!uid) return false;
@@ -317,8 +349,10 @@ export function resetCloudSyncCache(): void {
   lastSyncedApiKeysSig = null;
   syncedChatSignatures.clear();
   syncedMessageSignatures.clear();
+  latestQueuedSettingsWriteByUid.clear();
   activePendingSettingsWritesByUid.clear();
   activePendingApiKeysWritesByUid.clear();
+  chatClearEpochByUid.clear();
   clearMemoryServiceCache();
 }
 
@@ -334,11 +368,20 @@ export async function fetchUserSettingsFromCloud(uid: string): Promise<UserCloud
   ensureCacheForUid(uid);
 
   const path = `userSettings/${uid}`;
+  const ref = doc(db, 'userSettings', uid);
   let snap;
   try {
-    snap = await getDoc(doc(db, 'userSettings', uid));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+    snap = await getDocFromServer(ref);
+  } catch (serverErr) {
+    const code = String((serverErr as { code?: string })?.code || '').toLowerCase();
+    if (code === 'permission-denied') {
+      handleFirestoreError(serverErr, OperationType.GET, path);
+    }
+    try {
+      snap = await getDoc(ref);
+    } catch (cacheErr) {
+      handleFirestoreError(isOfflineFirestoreReadError(serverErr) ? cacheErr : serverErr, OperationType.GET, path);
+    }
   }
 
   if (!snap.exists()) {
@@ -365,10 +408,15 @@ export async function saveUserSettingsToCloud(
   settings: Partial<UserCloudSettings> & {
     permissions?: AgentPermissions;
     favorites?: FavoritesState;
-  }
+  },
+  options?: { force?: boolean }
 ): Promise<void> {
-  if (!uid || !VALID_ID_REGEX.test(uid)) return;
-  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  if (!uid || !VALID_ID_REGEX.test(uid)) {
+    throw new Error('INVALID_AUTH_UID');
+  }
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('AUTH_REQUIRED');
+  }
   ensureCacheForUid(uid);
 
   const normalized = normalizeCloudSettings({
@@ -406,7 +454,7 @@ export async function saveUserSettingsToCloud(
     darkCustomAccentHex: settings.darkCustomAccentHex,
     lightFontStyle: settings.lightFontStyle,
     darkFontStyle: settings.darkFontStyle,
-    forexMonitorEnabled: settings.forexMonitorEnabled,
+    forexMonitorEnabled: false,
     forexIntervalMinutes: settings.forexIntervalMinutes,
     forexWatchedPairs: settings.forexWatchedPairs,
     forexLanguage: settings.forexLanguage,
@@ -415,6 +463,7 @@ export async function saveUserSettingsToCloud(
 
   const nextSig = JSON.stringify(normalized);
   if (
+    !options?.force &&
     lastSyncedSettingsSig === nextSig &&
     knownSettingsDocUid === uid &&
     !hasPendingSettingsSync(uid)
@@ -422,23 +471,53 @@ export async function saveUserSettingsToCloud(
     return;
   }
 
+  const prevQueued = latestQueuedSettingsWriteByUid.get(uid);
+  const myVersion = ++settingsWriteVersionSeq;
+  latestQueuedSettingsWriteByUid.set(uid, {
+    version: myVersion,
+    normalized,
+    sig: nextSig,
+    force: Boolean(options?.force) || Boolean(prevQueued?.force),
+  });
   activePendingSettingsWritesByUid.set(uid, (activePendingSettingsWritesByUid.get(uid) || 0) + 1);
 
   const runWrite = async (): Promise<void> => {
     try {
-      if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+      const latestQueued = latestQueuedSettingsWriteByUid.get(uid);
+      if (latestQueued && latestQueued.version > myVersion) {
+        // Coalesce: a newer settings payload for this user is already queued right behind us.
+        return;
+      }
+
+      if (!auth.currentUser || auth.currentUser.uid !== uid) {
+        throw new Error('AUTH_REQUIRED');
+      }
       ensureCacheForUid(uid);
 
-      if (lastSyncedSettingsSig === nextSig && knownSettingsDocUid === uid) {
+      const targetNormalized = latestQueued ? latestQueued.normalized : normalized;
+      const targetSig = latestQueued ? latestQueued.sig : nextSig;
+      const shouldForce = Boolean(options?.force) || Boolean(latestQueued?.force);
+
+      if (!shouldForce && lastSyncedSettingsSig === targetSig && knownSettingsDocUid === uid) {
         return;
       }
 
       const ref = doc(db, 'userSettings', uid);
       const path = `userSettings/${uid}`;
 
+      const readExistingSnapshot = async () => {
+        try {
+          return await getDocFromServer(ref);
+        } catch (serverErr) {
+          const code = String((serverErr as { code?: string })?.code || '').toLowerCase();
+          if (code === 'permission-denied') throw serverErr;
+          return await getDoc(ref);
+        }
+      };
+
       if (knownSettingsDocUid !== uid) {
         try {
-          const existingSnap = await getDoc(ref);
+          const existingSnap = await readExistingSnapshot();
           if (existingSnap.exists()) {
             knownSettingsDocUid = uid;
           }
@@ -447,28 +526,75 @@ export async function saveUserSettingsToCloud(
         }
       }
 
+      const createDoc = async () => {
+        await setDoc(ref, {
+          userId: uid,
+          ...targetNormalized,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        knownSettingsDocUid = uid;
+        lastSyncedSettingsSig = targetSig;
+      };
+
+      const setCanonicalDoc = async () => {
+        let preservedCreatedAt: unknown = serverTimestamp();
+        try {
+          const snap = await readExistingSnapshot();
+          if (snap.exists()) {
+            const rawCreatedAt = (snap.data() as Record<string, unknown> | undefined)?.createdAt;
+            if (
+              rawCreatedAt &&
+              typeof rawCreatedAt === 'object' &&
+              typeof (rawCreatedAt as { toMillis?: unknown }).toMillis === 'function'
+            ) {
+              preservedCreatedAt = rawCreatedAt;
+            }
+          }
+        } catch {
+          // If reading fails, serverTimestamp() is used when creating/backfilling createdAt.
+        }
+        await setDoc(ref, {
+          userId: uid,
+          ...targetNormalized,
+          createdAt: preservedCreatedAt,
+          updatedAt: serverTimestamp(),
+        });
+        knownSettingsDocUid = uid;
+        lastSyncedSettingsSig = targetSig;
+      };
+
+      const updateExistingDoc = async () => {
+        await updateDoc(ref, {
+          ...targetNormalized,
+          updatedAt: serverTimestamp(),
+        });
+        knownSettingsDocUid = uid;
+        lastSyncedSettingsSig = targetSig;
+      };
+
       if (knownSettingsDocUid === uid) {
         try {
-          await updateDoc(ref, {
-            ...normalized,
-            updatedAt: serverTimestamp(),
-          });
-          lastSyncedSettingsSig = nextSig;
+          await updateExistingDoc();
         } catch (error: any) {
-          const errCode = String(error?.code || '');
+          const errCode = String(error?.code || '').toLowerCase();
           const errMsg = String(error?.message || '');
           if (errCode === 'not-found' || errMsg.includes('No document to update')) {
             try {
-              await setDoc(ref, {
-                userId: uid,
-                ...normalized,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-              knownSettingsDocUid = uid;
-              lastSyncedSettingsSig = nextSig;
+              await createDoc();
             } catch (createErr) {
               handleFirestoreError(createErr, OperationType.CREATE, path);
+            }
+          } else if (
+            errCode === 'permission-denied' ||
+            errCode === 'invalid-argument' ||
+            errCode === 'failed-precondition' ||
+            errMsg.includes('Missing or insufficient permissions')
+          ) {
+            try {
+              await setCanonicalDoc();
+            } catch (healErr) {
+              handleFirestoreError(healErr, OperationType.UPDATE, path);
             }
           } else {
             handleFirestoreError(error, OperationType.UPDATE, path);
@@ -476,19 +602,29 @@ export async function saveUserSettingsToCloud(
         }
       } else {
         try {
-          await setDoc(ref, {
-            userId: uid,
-            ...normalized,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          knownSettingsDocUid = uid;
-          lastSyncedSettingsSig = nextSig;
-        } catch (error) {
+          await createDoc();
+        } catch (error: any) {
+          const errCode = String(error?.code || '').toLowerCase();
+          const errMsg = String(error?.message || '');
+          if (
+            errCode === 'already-exists' ||
+            errCode === 'permission-denied' ||
+            errMsg.includes('Missing or insufficient permissions')
+          ) {
+            try {
+              await setCanonicalDoc();
+              return;
+            } catch (healErr) {
+              handleFirestoreError(healErr, OperationType.UPDATE, path);
+            }
+          }
           handleFirestoreError(error, OperationType.CREATE, path);
         }
       }
     } finally {
+      if (latestQueuedSettingsWriteByUid.get(uid)?.version === myVersion) {
+        latestQueuedSettingsWriteByUid.delete(uid);
+      }
       const remaining = Math.max(0, (activePendingSettingsWritesByUid.get(uid) || 1) - 1);
       if (remaining === 0) {
         activePendingSettingsWritesByUid.delete(uid);
@@ -927,15 +1063,74 @@ async function commitBatchedOps(ops: PendingBatchOp[], opType: OperationType, pa
   }
 }
 
+async function commitDeletesResilient(
+  ops: PendingBatchOp[],
+  opType: OperationType,
+  path: string
+): Promise<void> {
+  let firstError: unknown = null;
+  let anySucceeded = false;
+
+  for (let i = 0; i < ops.length; i += MAX_BATCH_OPS) {
+    const chunk = ops.slice(i, i + MAX_BATCH_OPS);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      batch.delete(op.ref);
+    }
+    try {
+      await batch.commit();
+      anySucceeded = true;
+      for (const op of chunk) {
+        op.onSuccess?.();
+      }
+    } catch {
+      // Fallback to individual deletes so a single already-missing or problematic doc never blocks clearing the rest
+      const results = await Promise.allSettled(
+        chunk.map(async (op) => {
+          try {
+            await deleteDoc(op.ref);
+            op.onSuccess?.();
+          } catch (singleErr: any) {
+            const code = String(singleErr?.code || '').toLowerCase();
+            if (code === 'not-found') {
+              op.onSuccess?.();
+              return;
+            }
+            throw singleErr;
+          }
+        })
+      );
+      for (const res of results) {
+        if (res.status === 'fulfilled') {
+          anySucceeded = true;
+        } else if (!firstError) {
+          firstError = res.reason;
+        }
+      }
+    }
+  }
+
+  if (firstError && !anySucceeded) {
+    handleFirestoreError(firstError, opType, path);
+  } else if (firstError) {
+    console.warn(`Partial delete warning at ${path}:`, firstError);
+  }
+}
+
 export async function syncChatSessionsToCloud(
   uid: string,
   sessions: CloudChatSession[]
 ): Promise<void> {
   if (!uid || !VALID_ID_REGEX.test(uid)) return;
   if (!auth.currentUser || auth.currentUser.uid !== uid) return;
-  ensureCacheForUid(uid);
+  const capturedEpoch = getChatClearEpoch(uid);
 
-  const ops: PendingBatchOp[] = [];
+  await enqueueChatMutation(uid, async () => {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+    if (capturedEpoch !== getChatClearEpoch(uid)) return;
+    ensureCacheForUid(uid);
+
+    const ops: PendingBatchOp[] = [];
 
   for (const session of sessions) {
     const chatIdStr = toSafeFirestoreId(session.id);
@@ -1048,9 +1243,11 @@ export async function syncChatSessionsToCloud(
     }
   }
 
-  if (ops.length > 0) {
-    await commitBatchedOps(ops, OperationType.WRITE, 'chats');
-  }
+    if (ops.length > 0) {
+      if (capturedEpoch !== getChatClearEpoch(uid)) return;
+      await commitBatchedOps(ops, OperationType.WRITE, 'chats');
+    }
+  });
 }
 
 function mapCloudMessageDoc(
@@ -1245,10 +1442,10 @@ export async function permanentlyDeleteTrashItemsFromCloud(
 
   // Delete child message docs BEFORE parent trash docs (rules call get() on parent trash doc)
   if (msgDeleteOps.length > 0) {
-    await commitBatchedOps(msgDeleteOps, OperationType.DELETE, `users/${uid}/chatTrash/messages`);
+    await commitDeletesResilient(msgDeleteOps, OperationType.DELETE, `users/${uid}/chatTrash/messages`);
   }
   if (parentDeleteOps.length > 0) {
-    await commitBatchedOps(parentDeleteOps, OperationType.DELETE, `users/${uid}/chatTrash`);
+    await commitDeletesResilient(parentDeleteOps, OperationType.DELETE, `users/${uid}/chatTrash`);
   }
 }
 
@@ -1448,199 +1645,219 @@ export async function deleteChatSessionFromCloud(
   if (!uid || !VALID_ID_REGEX.test(uid)) return [];
   if (!auth.currentUser || auth.currentUser.uid !== uid) return [];
 
-  const chatIdStr = toSafeFirestoreId(chatId);
-  const chatRef = doc(db, 'chats', chatIdStr);
+  return enqueueChatMutation(uid, async () => {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return [];
+    ensureCacheForUid(uid);
 
-  let chatSnap;
-  try {
-    chatSnap = await getDoc(chatRef);
-  } catch {
-    chatSnap = null;
-  }
+    const chatIdStr = toSafeFirestoreId(chatId);
+    const chatRef = doc(db, 'chats', chatIdStr);
 
-  let msgsDocs: Array<{ id: string; ref: DocumentReference; data: () => Record<string, any> }> = [];
-  if (chatSnap?.exists()) {
+    let chatSnap;
+    try {
+      chatSnap = await getDoc(chatRef);
+    } catch {
+      chatSnap = null;
+    }
+
+    let msgsDocs: Array<{ id: string; ref: DocumentReference; data: () => Record<string, any> }> = [];
     const msgsQ = query(collection(db, 'chats', chatIdStr, 'messages'), where('userId', '==', uid));
     try {
       const msgsSnap = await getDocs(msgsQ);
       msgsDocs = msgsSnap.docs as any;
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, `chats/${chatIdStr}/messages`);
-    }
-  }
-
-  let archivedTrash: CloudChatTrashSession[] = [];
-  if (options?.moveToTrash !== false) {
-    const cloudMsgs: CloudChatMessage[] = [...msgsDocs]
-      .sort((a, b) => Number(a.data()?.orderIndex ?? 0) - Number(b.data()?.orderIndex ?? 0))
-      .map((mDoc) => mapCloudMessageDoc(mDoc.id, mDoc.data()));
-
-    const snapSession = options?.sessionSnapshot;
-    const candidateMessages =
-      snapSession && snapSession.messages.length >= cloudMsgs.length ? snapSession.messages : cloudMsgs;
-
-    if (candidateMessages.length > 0 && !snapSession?.isNewsChannel && !snapSession?.isForexChannel) {
-      const cData = (chatSnap?.exists() ? chatSnap.data() : {}) as Record<string, any>;
-      if (!cData.isNewsChannel && !cData.isForexChannel) {
-        const archiveSession: CloudChatSession = {
-          id: snapSession?.id ?? (Number(chatId) || Date.now()),
-          title: snapSession?.title || String(cData.title || 'Chat'),
-          messages: candidateMessages,
-          timestamp: snapSession?.timestamp || Number(cData.timestamp || Date.now()),
-          isPinned: snapSession?.isPinned ?? Boolean(cData.isPinned),
-          pinnedAt: snapSession?.pinnedAt ?? Number(cData.pinnedAt || 0),
-        };
-        archivedTrash = await archiveChatSessionsToTrashInCloud(uid, [archiveSession]);
+      if (chatSnap?.exists()) {
+        handleFirestoreError(error, OperationType.LIST, `chats/${chatIdStr}/messages`);
       }
     }
-  }
 
-  if (msgsDocs.length > 0) {
-    const msgOps: PendingBatchOp[] = msgsDocs.map((mDoc) => ({
-      type: 'delete',
-      ref: mDoc.ref,
-      onSuccess: () => syncedMessageSignatures.delete(`${chatIdStr}/${mDoc.id}`),
-    }));
-    await commitBatchedOps(msgOps, OperationType.DELETE, `chats/${chatIdStr}/messages`);
-  }
+    let archivedTrash: CloudChatTrashSession[] = [];
+    if (options?.moveToTrash !== false) {
+      const cloudMsgs: CloudChatMessage[] = [...msgsDocs]
+        .sort((a, b) => Number(a.data()?.orderIndex ?? 0) - Number(b.data()?.orderIndex ?? 0))
+        .map((mDoc) => mapCloudMessageDoc(mDoc.id, mDoc.data()));
 
-  if (chatSnap?.exists()) {
-    await commitBatchedOps(
-      [
-        {
-          type: 'delete',
-          ref: chatRef,
-          onSuccess: () => syncedChatSignatures.delete(chatIdStr),
-        },
-      ],
-      OperationType.DELETE,
-      `chats/${chatIdStr}`
-    );
-  } else {
-    syncedChatSignatures.delete(chatIdStr);
-  }
+      const snapSession = options?.sessionSnapshot;
+      const candidateMessages =
+        snapSession && snapSession.messages.length >= cloudMsgs.length ? snapSession.messages : cloudMsgs;
 
-  for (const key of Array.from(syncedMessageSignatures.keys())) {
-    if (key.startsWith(`${chatIdStr}/`)) {
-      syncedMessageSignatures.delete(key);
+      if (candidateMessages.length > 0 && !snapSession?.isNewsChannel && !snapSession?.isForexChannel) {
+        const cData = (chatSnap?.exists() ? chatSnap.data() : {}) as Record<string, any>;
+        if (!cData.isNewsChannel && !cData.isForexChannel) {
+          const archiveSession: CloudChatSession = {
+            id: snapSession?.id ?? (Number(chatId) || Date.now()),
+            title: snapSession?.title || String(cData.title || 'Chat'),
+            messages: candidateMessages,
+            timestamp: snapSession?.timestamp || Number(cData.timestamp || Date.now()),
+            isPinned: snapSession?.isPinned ?? Boolean(cData.isPinned),
+            pinnedAt: snapSession?.pinnedAt ?? Number(cData.pinnedAt || 0),
+          };
+          archivedTrash = await archiveChatSessionsToTrashInCloud(uid, [archiveSession]);
+        }
+      }
     }
-  }
 
-  return archivedTrash;
+    if (msgsDocs.length > 0) {
+      const msgOps: PendingBatchOp[] = msgsDocs.map((mDoc) => ({
+        type: 'delete',
+        ref: mDoc.ref,
+        onSuccess: () => syncedMessageSignatures.delete(`${chatIdStr}/${mDoc.id}`),
+      }));
+      await commitDeletesResilient(msgOps, OperationType.DELETE, `chats/${chatIdStr}/messages`);
+    }
+
+    if (chatSnap?.exists()) {
+      await commitDeletesResilient(
+        [
+          {
+            type: 'delete',
+            ref: chatRef,
+            onSuccess: () => syncedChatSignatures.delete(chatIdStr),
+          },
+        ],
+        OperationType.DELETE,
+        `chats/${chatIdStr}`
+      );
+    } else {
+      syncedChatSignatures.delete(chatIdStr);
+    }
+
+    for (const key of Array.from(syncedMessageSignatures.keys())) {
+      if (key.startsWith(`${chatIdStr}/`)) {
+        syncedMessageSignatures.delete(key);
+      }
+    }
+
+    return archivedTrash;
+  });
 }
 
 export async function clearAllUserChatsInCloud(
   uid: string,
-  options?: { localSessions?: CloudChatSession[]; moveToTrash?: boolean }
+  options?: { localSessions?: CloudChatSession[]; moveToTrash?: boolean; clearTrashToo?: boolean }
 ): Promise<CloudChatTrashSession[]> {
   if (!uid || !VALID_ID_REGEX.test(uid)) return [];
   if (!auth.currentUser || auth.currentUser.uid !== uid) return [];
 
-  const chatsQ = query(collection(db, 'chats'), where('userId', '==', uid));
-  let chatsSnap;
-  try {
-    chatsSnap = await getDocs(chatsQ);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'chats');
-  }
+  bumpChatSyncEpoch(uid);
 
-  const nonNewsChatDocs = chatsSnap.docs.filter((cDoc) => {
-    const cData = cDoc.data() as { isNewsChannel?: boolean; isForexChannel?: boolean };
-    return !cData.isNewsChannel && !cData.isForexChannel;
-  });
+  return enqueueChatMutation(uid, async () => {
+    const clearPromise = (async () => {
+      if (!auth.currentUser || auth.currentUser.uid !== uid) return [];
+      ensureCacheForUid(uid);
 
-  // Fetch all message subcollections in parallel for fast clear & trash archival
-  const fetchedChatsWithMsgs = await Promise.all(
-    nonNewsChatDocs.map(async (cDoc) => {
-      const chatIdStr = cDoc.id;
-      const msgsQ = query(collection(db, 'chats', chatIdStr, 'messages'), where('userId', '==', uid));
-      let msgsSnap;
+      const SYSTEM_CHANNEL_IDS = new Set(['1000000001', '1000000002']);
+
+      const chatsQuery = collection(db, 'chats');
+      let chatsSnap;
       try {
-        msgsSnap = await getDocs(msgsQ);
+        chatsSnap = await getDocs(chatsQuery);
       } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, `chats/${chatIdStr}/messages`);
+        handleFirestoreError(error, OperationType.LIST, 'chats');
       }
-      return {
-        cDoc,
-        chatIdStr,
-        msgDocs: msgsSnap.docs,
-      };
-    })
-  );
 
-  let archivedTrash: CloudChatTrashSession[] = [];
-  if (options?.moveToTrash !== false) {
-    const sessionsById = new Map<string, CloudChatSession>();
+      const nonSystemChatMap = new Map<
+        string,
+        { ref: DocumentReference; data: Record<string, any> | null }
+      >();
 
-    for (const local of options?.localSessions || []) {
-      if (local.isNewsChannel || local.isForexChannel || local.messages.length === 0) continue;
-      sessionsById.set(toSafeFirestoreId(local.id), local);
-    }
-
-    for (const { cDoc, chatIdStr, msgDocs } of fetchedChatsWithMsgs) {
-      if (msgDocs.length === 0) continue;
-      const cData = cDoc.data() as Record<string, any>;
-      const sortedMsgs = [...msgDocs]
-        .sort((a, b) => Number((a.data() as any)?.orderIndex ?? 0) - Number((b.data() as any)?.orderIndex ?? 0))
-        .map((mDoc) => mapCloudMessageDoc(mDoc.id, mDoc.data() as Record<string, any>));
-
-      const existingLocal = sessionsById.get(chatIdStr);
-      if (!existingLocal || sortedMsgs.length > existingLocal.messages.length) {
-        const numericId = Number(cData.chatId || chatIdStr);
-        sessionsById.set(chatIdStr, {
-          id: Number.isFinite(numericId) && numericId > 0 ? numericId : Date.now(),
-          title: String(cData.title || existingLocal?.title || 'Chat'),
-          messages: sortedMsgs,
-          timestamp: Number(cData.timestamp || existingLocal?.timestamp || Date.now()),
-          isPinned: Boolean(cData.isPinned),
-          pinnedAt: Boolean(cData.isPinned) ? Math.max(0, Number(cData.pinnedAt || 0)) : 0,
-        });
+      for (const cDoc of chatsSnap.docs) {
+        const cData = cDoc.data() as { isNewsChannel?: boolean; isForexChannel?: boolean; userId?: string };
+        if (cData.isNewsChannel || cData.isForexChannel || SYSTEM_CHANNEL_IDS.has(cDoc.id)) {
+          continue;
+        }
+        if (cData.userId && cData.userId !== uid) continue;
+        nonSystemChatMap.set(cDoc.id, { ref: cDoc.ref, data: cData as Record<string, any> });
       }
+
+      for (const local of options?.localSessions || []) {
+        if (local.isNewsChannel || local.isForexChannel) continue;
+        const chatIdStr = toSafeFirestoreId(local.id);
+        if (SYSTEM_CHANNEL_IDS.has(chatIdStr) || nonSystemChatMap.has(chatIdStr)) continue;
+        const ref = doc(db, 'chats', chatIdStr);
+        try {
+          const snap = await getDoc(ref);
+          if (snap.exists()) {
+            const cData = snap.data() as Record<string, any>;
+            if (!cData.isNewsChannel && !cData.isForexChannel && (!cData.userId || cData.userId === uid)) {
+              nonSystemChatMap.set(chatIdStr, { ref, data: cData });
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const entries = Array.from(nonSystemChatMap.entries());
+      const allMsgDeleteOps: PendingBatchOp[] = [];
+      const chatDeleteOps: PendingBatchOp[] = [];
+
+      // Process in safe chunks of 10 chats to avoid memory or Firestore batch limits
+      const CHUNK_SIZE = 10;
+      for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
+        const chatChunk = entries.slice(i, i + CHUNK_SIZE);
+        const chunkResults = await Promise.all(
+          chatChunk.map(async ([chatIdStr, entry]) => {
+            const msgsQ = query(collection(db, 'chats', chatIdStr, 'messages'), where('userId', '==', uid));
+            let msgDocs: any[] = [];
+            try {
+              const msgsSnap = await getDocs(msgsQ);
+              msgDocs = msgsSnap.docs;
+            } catch (err) {
+              console.warn(`Unable to list messages for chat ${chatIdStr} during clear:`, err);
+            }
+            return { ref: entry.ref, chatIdStr, msgDocs };
+          })
+        );
+
+        for (const { ref, chatIdStr, msgDocs } of chunkResults) {
+          for (const mDoc of msgDocs) {
+            allMsgDeleteOps.push({
+              type: 'delete',
+              ref: mDoc.ref,
+              onSuccess: () => syncedMessageSignatures.delete(`${chatIdStr}/${mDoc.id}`),
+            });
+          }
+          chatDeleteOps.push({
+            type: 'delete',
+            ref,
+            onSuccess: () => syncedChatSignatures.delete(chatIdStr),
+          });
+        }
+      }
+
+      if (allMsgDeleteOps.length > 0) {
+        await commitDeletesResilient(allMsgDeleteOps, OperationType.DELETE, 'chats/messages');
+      }
+      if (chatDeleteOps.length > 0) {
+        await commitDeletesResilient(chatDeleteOps, OperationType.DELETE, 'chats');
+      }
+
+      for (const chatIdStr of Array.from(syncedChatSignatures.keys())) {
+        if (!SYSTEM_CHANNEL_IDS.has(chatIdStr)) {
+          syncedChatSignatures.delete(chatIdStr);
+        }
+      }
+      for (const key of Array.from(syncedMessageSignatures.keys())) {
+        const chatIdPrefix = key.split('/')[0];
+        if (!SYSTEM_CHANNEL_IDS.has(chatIdPrefix)) {
+          syncedMessageSignatures.delete(key);
+        }
+      }
+
+      return [];
+    })();
+
+    const timeoutPromise = new Promise<any>((_, reject) =>
+      setTimeout(() => reject(new Error('CLEAR_TIMEOUT')), 10000)
+    );
+
+    try {
+      return await Promise.race([clearPromise, timeoutPromise]);
+    } catch (err) {
+      console.warn('Clear all chats timed out or failed, forcing local state reset:', err);
+      return [];
     }
-
-    const toArchive = Array.from(sessionsById.values());
-    if (toArchive.length > 0) {
-      archivedTrash = await archiveChatSessionsToTrashInCloud(uid, toArchive);
-    }
-  }
-
-  const msgDeleteOps: PendingBatchOp[] = [];
-  const chatDeleteOps: PendingBatchOp[] = [];
-
-  for (const { cDoc, chatIdStr, msgDocs } of fetchedChatsWithMsgs) {
-    for (const mDoc of msgDocs) {
-      msgDeleteOps.push({
-        type: 'delete',
-        ref: mDoc.ref,
-        onSuccess: () => syncedMessageSignatures.delete(`${chatIdStr}/${mDoc.id}`),
-      });
-    }
-    chatDeleteOps.push({
-      type: 'delete',
-      ref: cDoc.ref,
-      onSuccess: () => syncedChatSignatures.delete(chatIdStr),
-    });
-  }
-
-  // Delete all child messages FIRST, then delete parent /chats/{chatId} documents
-  if (msgDeleteOps.length > 0) {
-    await commitBatchedOps(msgDeleteOps, OperationType.DELETE, 'chats/messages');
-  }
-  if (chatDeleteOps.length > 0) {
-    await commitBatchedOps(chatDeleteOps, OperationType.DELETE, 'chats');
-  }
-
-  // Also purge local signatures for any non-news, non-forex sessions that were cleared
-  for (const local of options?.localSessions || []) {
-    if (local.isNewsChannel || local.isForexChannel) continue;
-    const chatIdStr = toSafeFirestoreId(local.id);
-    syncedChatSignatures.delete(chatIdStr);
-    for (const msg of local.messages || []) {
-      syncedMessageSignatures.delete(`${chatIdStr}/${toSafeFirestoreId(msg.id)}`);
-    }
-  }
-
-  return archivedTrash;
+  });
 }
 
 export function subscribeToUserSettingsInCloud(
@@ -1657,6 +1874,7 @@ export function subscribeToUserSettingsInCloud(
     ref,
     (snap) => {
       if (!snap.exists() || snap.metadata.hasPendingWrites) return;
+      if (snap.metadata.fromCache && knownSettingsDocUid !== uid) return;
       if (hasPendingSettingsSync(uid)) return;
       const rawData = snap.data() as Partial<UserCloudSettings>;
       const normalized = normalizeCloudSettings(rawData);
