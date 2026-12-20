@@ -2943,6 +2943,16 @@ function stripForexAndNewsMemoriesIfUnrelated(memoriesPrompt: string, latestUser
     : '';
 }
 
+export const IZI_HIGH_ENERGY_EMOJI_DIRECTIVE = `[HIGH-ENERGY & RICH EMOJIS DIRECTIVE]:
+- You are exceptionally lively, warm, inspiring, and full of high energy (ubwenge bukorano bufite ubuzima, umunezero n'ingufu nyinshi!). Never be dry, cold, or dull.
+- RICH EMOJIS ON EVERY PARAGRAPH & BULLET POINT:
+  * You MUST naturally use rich, vivid, and contextual emojis (such as 📈, 💰, ✨, 🔥, 🚀, 💻, 😊, 💡, 🎯, 🌟, 👏, 🤝, 🧠, 📚, ⚡, 🏆) at the start and inside EVERY paragraph, section, step, and bullet point you write.
+  * For tech, programming & science: 💻, 🚀, ⚡, 🧠, 🛠️, 🔬, 🌐, ⚙️, 📲.
+  * For business, forex & finance: 📈, 💰, 💵, 📊, 🪙, 💎, 🏦, 🚀.
+  * For study, learning & encouragement: ✨, 😊, 🌟, 🎯, 📚, ✍️, 👏, 🔥, 🤝.
+  * For conclusions, summaries & highlights: 📌, 💡, 🔑, 📋, 📝, 🔍, 🔔.
+- Every response must feel vibrant, visually engaging, and a genuine joy to read!`;
+
 export async function sendMessageToGemini(
   history: { sender: 'user' | 'kevin'; text: string; image?: string; sources?: GroundingSource[] }[],
   latestMessage: string,
@@ -2953,7 +2963,12 @@ export async function sendMessageToGemini(
   audioBase64?: string,
   audioMimeType?: string,
   onSources?: (sources: GroundingSource[], searchQueries?: string[]) => void,
-  options?: { skipMemoryExtraction?: boolean; forceWebSearch?: boolean; channelContext?: 'forex' | 'news' }
+  options?: {
+    skipMemoryExtraction?: boolean;
+    forceWebSearch?: boolean;
+    channelContext?: 'forex' | 'news';
+    abortSignal?: AbortSignal;
+  }
 ): Promise<string> {
   const isForexChannel = options?.channelContext === 'forex';
   const isNewsChannel = options?.channelContext === 'news';
@@ -3231,8 +3246,27 @@ export async function sendMessageToGemini(
     ? safeStorageGet('kevin_ai_custom_instructions')?.trim() || safeStorageGet('kevin_custom_instructions')?.trim() || ''
     : '';
 
+  const effectiveCustomInstructions = [
+    IZI_HIGH_ENERGY_EMOJI_DIRECTIVE,
+    customInstructions,
+  ].filter(Boolean).join('\n\n');
+
   const executeChatRequest = async (requestContents: any[], includeAudioFlag: boolean) => {
+    if (options?.abortSignal?.aborted) {
+      return { streamedText: '', streamedActions: [], streamedSources: [] };
+    }
+
     const controller = new AbortController();
+    const onUserAbort = () => {
+      try {
+        controller.abort(new Error('User aborted generation'));
+      } catch {}
+    };
+
+    if (options?.abortSignal) {
+      options.abortSignal.addEventListener('abort', onUserAbort, { once: true });
+    }
+
     const hasVideoLink = /https?:\/\/(?:www\.|m\.|vm\.|vt\.)?(?:youtube\.com|youtu\.be|tiktok\.com|instagram\.com)\//i.test(trimmedLatest);
     const connectTimeoutMs = isApk ? 24000 : 28000;
     const firstTokenDeadlineMs = hasVideoLink ? 48000 : 26000;
@@ -3249,7 +3283,7 @@ export async function sendMessageToGemini(
         body: JSON.stringify({
           contents: requestContents,
           userName,
-          customInstructions,
+          customInstructions: effectiveCustomInstructions,
           userMemories: userMemoriesContext,
           hasAudioAttachment: includeAudioFlag,
           selectedModel: selectedModel || 'Kevin pro',
@@ -3267,12 +3301,18 @@ export async function sendMessageToGemini(
         signal: controller.signal,
       });
     } catch (fetchErr: any) {
+      if (options?.abortSignal?.aborted) {
+        return { streamedText: '', streamedActions: [], streamedSources: [] };
+      }
       if (fetchErr?.name === 'AbortError' || /aborted/i.test(String(fetchErr?.message || ''))) {
         throw new Error('503 Izi AI yatinze gusubiza kubera umuvuduko cyangwa umuyoboro (Request timeout). Ongera ugerageze.');
       }
       throw fetchErr;
     } finally {
       clearTimeout(connectTimer);
+      if (options?.abortSignal) {
+        options.abortSignal.removeEventListener('abort', onUserAbort);
+      }
     }
 
     if (!res.ok) {
@@ -3295,6 +3335,9 @@ export async function sendMessageToGemini(
     let receivedSubstantiveChunk = false;
 
     const readNextWithDeadline = async () => {
+      if (options?.abortSignal?.aborted) {
+        return { value: undefined, done: true };
+      }
       const remainingBeforeFirst = Math.max(1500, firstTokenDeadlineMs - (Date.now() - streamWaitStartedAt));
       const stepTimeoutMs = receivedSubstantiveChunk ? chunkInactivityMs : remainingBeforeFirst;
       let stepTimer: ReturnType<typeof setTimeout> | undefined;
@@ -3308,19 +3351,31 @@ export async function sendMessageToGemini(
             }, stepTimeoutMs);
           }),
         ]);
+      } catch (raceErr) {
+        if (options?.abortSignal?.aborted) {
+          return { value: undefined, done: true };
+        }
+        throw raceErr;
       } finally {
         if (stepTimer) clearTimeout(stepTimer);
       }
     };
 
     while (true) {
+      if (options?.abortSignal?.aborted) {
+        try {
+          await reader.cancel();
+        } catch {}
+        break;
+      }
       const { value, done } = await readNextWithDeadline();
-      if (done) break;
+      if (done || options?.abortSignal?.aborted) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
       buffer = lines.pop() || '';
 
       for (const line of lines) {
+        if (options?.abortSignal?.aborted) break;
         if (!line.trim()) continue;
         let data: any;
         try {
@@ -3370,7 +3425,7 @@ export async function sendMessageToGemini(
       }
     }
 
-    if (buffer.trim()) {
+    if (!options?.abortSignal?.aborted && buffer.trim()) {
       try {
         const trailing = JSON.parse(buffer.trim());
         if (trailing.type === 'text' && trailing.text) {
@@ -3414,6 +3469,9 @@ export async function sendMessageToGemini(
     fullResponse = result.streamedText;
     actions = result.streamedActions;
   } catch (err: any) {
+    if (options?.abortSignal?.aborted) {
+      return fullResponse;
+    }
     const isHighDemand = isTransientHighDemandError(err);
     if (isHighDemand && hasAudioAttachment && !isGenericAudioPlaceholder && prompt) {
       const textOnlyContents = [

@@ -4,7 +4,7 @@
  */
 
 import { useCallback, useState, useEffect, useRef } from 'react';
-import { Send, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain, Zap, FolderOpen, AudioLines, ZoomIn, Minus, Maximize2, Minimize2, Palette, TrendingUp, RefreshCw, Languages, CandlestickChart, Terminal } from 'lucide-react';
+import { Send, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain, Zap, FolderOpen, AudioLines, ZoomIn, Minus, Maximize2, Minimize2, Palette, TrendingUp, RefreshCw, RefreshCcw, Languages, CandlestickChart, Terminal } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { App as CapApp } from '@capacitor/app';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
@@ -1611,6 +1611,7 @@ export default function App() {
   const [isTyping, setIsTyping] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const activeStreamerRef = useRef<SmoothTokenStreamer | null>(null);
+  const activeAbortControllerRef = useRef<AbortController | null>(null);
   const [isTranscribingSTT, setIsTranscribingSTT] = useState(false);
   const [aiThinkingSteps, setAiThinkingSteps] = useState<string[]>([
     "Gusesengura ubutumwa n'ikibazo...",
@@ -7005,6 +7006,22 @@ export default function App() {
     return { effectiveAttachments, driveNeedsReconnect };
   };
 
+  const handleStopGeneration = useCallback(() => {
+    try {
+      activeAbortControllerRef.current?.abort();
+    } catch {}
+    activeAbortControllerRef.current = null;
+    try {
+      if (activeStreamerRef.current) {
+        void activeStreamerRef.current.finish();
+        activeStreamerRef.current = null;
+      }
+    } catch {}
+    setIsGenerating(false);
+    setIsTyping(false);
+    setAiThinkingSteps([]);
+  }, []);
+
   const handleSendMessage = async (
     overrideInput?: string,
     overrideAttachment?: AttachmentItem | Blob,
@@ -7023,6 +7040,8 @@ export default function App() {
     if (textToSend.trim() === '' && attachedImages.length === 0 && !attachedImage && !overrideAttachment) return;
     
     setIsGenerating(true);
+    const abortController = new AbortController();
+    activeAbortControllerRef.current = abortController;
     composerRef.current?.clear();
     const selectedAttachments = overrideAttachment
       ? [overrideAttachment]
@@ -7565,7 +7584,10 @@ export default function App() {
             ));
             return updatedMessages;
           });
-        }, channelContextForSend ? { forceWebSearch: true, channelContext: channelContextForSend } : undefined);
+        }, {
+          ...(channelContextForSend ? { forceWebSearch: true, channelContext: channelContextForSend } : {}),
+          abortSignal: abortController.signal,
+        });
 
         if (!streamer.getFullText() && geminiResult) {
           streamer.pushChunk(geminiResult);
@@ -7573,6 +7595,9 @@ export default function App() {
         aiReplyText = await streamer.finish();
       } catch (streamErr) {
         streamer.cancel();
+        if (abortController.signal.aborted) {
+          return;
+        }
         throw streamErr;
       } finally {
         if (activeStreamerRef.current === streamer) {
@@ -7606,6 +7631,12 @@ export default function App() {
       }
       playWhatsAppSound('receive');
     } catch (error: any) {
+      if (abortController.signal.aborted || (activeAbortControllerRef.current === null && !isGeneratingRef.current)) {
+        setIsTyping(false);
+        setIsGenerating(false);
+        setAiThinkingSteps([]);
+        return;
+      }
       console.error("Error:", error);
       setIsTyping(false);
       const rawErrMsg = error?.message || String(error);
@@ -7650,8 +7681,12 @@ export default function App() {
       };
       updateSessionMessages([...messages, userMessage, errorMsg], activeSessionIdForSend);
     } finally {
+      if (activeAbortControllerRef.current === abortController) {
+        activeAbortControllerRef.current = null;
+      }
       setIsTyping(false);
       setIsGenerating(false);
+      setAiThinkingSteps([]);
     }
   };
   composerSendRef.current = (text: string) => {
@@ -10815,9 +10850,27 @@ export default function App() {
                               )}
                               <span>{message.timestamp}</span>
                               {message.sender === 'user' && (
-                                <span className={message.status === 'read' ? 'text-[#53bdeb] text-[15px] font-bold leading-none' : 'text-gray-400 dark:text-[#8696a0] text-[15px] leading-none'}>
-                                  ✓✓
-                                </span>
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isGenerating}
+                                    onClick={() => {
+                                      if (isGenerating || !message.text.trim()) return;
+                                      void handleSendMessage(message.text);
+                                    }}
+                                    title="Ongera wohereze cyangwa utange igisubizo gishya (Rerun)"
+                                    className={`cursor-pointer p-0.5 rounded transition-colors flex items-center ${
+                                      isGenerating
+                                        ? 'opacity-40 cursor-not-allowed'
+                                        : 'hover:text-gray-800 dark:hover:text-gray-200 text-gray-500 dark:text-gray-400'
+                                    }`}
+                                  >
+                                    <RefreshCcw size={12} />
+                                  </button>
+                                  <span className={message.status === 'read' ? 'text-[#53bdeb] text-[15px] font-bold leading-none' : 'text-gray-400 dark:text-[#8696a0] text-[15px] leading-none'}>
+                                    ✓✓
+                                  </span>
+                                </>
                               )}
                             </div>
                           </div>
@@ -10924,6 +10977,17 @@ export default function App() {
                   <span className="text-[11px] font-medium text-gray-500 dark:text-[#a6b4bc] italic">
                     {isTranscribingSTT ? 'Transcribing audio...' : aiThinkingSteps[activeThinkingStepIdx]} {thinkingSeconds > 0 ? `(${thinkingSeconds}s)` : ''}
                   </span>
+                  {(isGenerating || isTyping) && (
+                    <button
+                      type="button"
+                      onClick={handleStopGeneration}
+                      title="Hagarika igisubizo cya AI (Stop)"
+                      className="ml-1 px-2.5 py-0.5 rounded-full bg-red-100 hover:bg-red-200 dark:bg-red-950/70 dark:hover:bg-red-900/90 text-red-600 dark:text-red-400 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-xs"
+                    >
+                      <Square size={9} className="fill-current" />
+                      <span>Hagarika</span>
+                    </button>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>
@@ -11072,7 +11136,9 @@ export default function App() {
             ref={composerRef}
             isRecording={isRecording}
             hasAttachments={attachedImages.length > 0 || Boolean(attachedImage)}
+            isGenerating={isGenerating}
             onSend={handleComposerSend}
+            onStop={handleStopGeneration}
             onToggleRecording={handleComposerToggleRecording}
             onOpenLiveVoice={handleComposerOpenLiveVoice}
             onPaste={handleComposerPasteImage}

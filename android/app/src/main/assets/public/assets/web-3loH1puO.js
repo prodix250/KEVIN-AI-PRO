@@ -1,4 +1,4 @@
-import { W as WebPlugin } from "./index-DCCN4Gbv.js";
+import { W as WebPlugin } from "./index--KAV9Pt-.js";
 class LocalNotificationsWeb extends WebPlugin {
   constructor() {
     super(...arguments);

@@ -8,7 +8,7 @@ import {
   type ClipboardEvent,
   type ReactNode,
 } from 'react';
-import { Mic, Send } from 'lucide-react';
+import { Mic, Send, Square } from 'lucide-react';
 
 export interface ChatComposerHandle {
   getText: () => string;
@@ -24,11 +24,13 @@ interface ChatComposerInputProps {
   onSend: (text: string) => void;
   onToggleRecording: (currentText: string) => void;
   onOpenLiveVoice: () => void;
+  onStop?: () => void;
   leftToolbar?: ReactNode;
   rightModelControl?: ReactNode;
   recordingBar?: ReactNode;
   placeholder?: string;
   onPaste?: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
+  isGenerating?: boolean;
 }
 
 function LiveVoiceWaveIcon({ className = 'w-5 h-5' }: { className?: string }) {
@@ -55,11 +57,13 @@ const ChatComposerInput = forwardRef<ChatComposerHandle, ChatComposerInputProps>
       onSend,
       onToggleRecording,
       onOpenLiveVoice,
+      onStop,
       leftToolbar,
       rightModelControl,
       recordingBar,
       placeholder = 'Type a message...',
       onPaste,
+      isGenerating,
     },
     ref
   ) {
@@ -104,14 +108,24 @@ const ChatComposerInput = forwardRef<ChatComposerHandle, ChatComposerInputProps>
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
+              if (e.key === 'Escape' && isGenerating) {
+                e.preventDefault();
+                onStop?.();
+                return;
+              }
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                onSend(latestTextRef.current);
+                if (isGenerating) {
+                  onStop?.();
+                } else {
+                  onSend(latestTextRef.current);
+                }
               }
             }}
             onPaste={onPaste}
-            placeholder={placeholder}
-            className="chat-scroll-area w-full min-w-0 px-0.5 py-0.5 bg-transparent text-[15px] sm:text-base font-medium leading-snug focus:outline-none text-gray-900 dark:text-[#e3e3e3] placeholder:text-gray-400 dark:placeholder:text-[#9aa0a6] placeholder:font-normal resize-none max-h-[136px] overflow-y-auto whitespace-pre-wrap break-words"
+            placeholder={isGenerating ? 'Izi AI irimo gutekereza...' : placeholder}
+            disabled={isGenerating}
+            className="chat-scroll-area w-full min-w-0 px-0.5 py-0.5 bg-transparent text-[15px] sm:text-base font-medium leading-snug focus:outline-none text-gray-900 dark:text-[#e3e3e3] placeholder:text-gray-400 dark:placeholder:text-[#9aa0a6] placeholder:font-normal resize-none max-h-[136px] overflow-y-auto whitespace-pre-wrap break-words disabled:opacity-75"
           />
         )}
 
@@ -134,18 +148,34 @@ const ChatComposerInput = forwardRef<ChatComposerHandle, ChatComposerInputProps>
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                onToggleRecording(latestTextRef.current);
+                if (!isGenerating) {
+                  onToggleRecording(latestTextRef.current);
+                }
               }}
             >
               <Mic className="w-[19px] h-[19px]" />
             </button>
 
             {!isRecording &&
-              (hasContent ? (
+              (isGenerating ? (
+                <button
+                  type="button"
+                  aria-label="Stop generation"
+                  title="Hagarika igisubizo cya AI (Stop)"
+                  className="pointer-events-auto z-[50] shrink-0 w-9 h-9 rounded-full bg-red-600 hover:bg-red-700 active:bg-red-800 text-white flex items-center justify-center shadow-md transition-all hover:scale-105 cursor-pointer touch-manipulation group"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onStop?.();
+                  }}
+                >
+                  <Square className="w-3.5 h-3.5 fill-current transition-transform group-hover:scale-90" />
+                </button>
+              ) : hasContent ? (
                 <button
                   type="button"
                   aria-label="Send message"
-                  className="pointer-events-auto z-[50] shrink-0 w-9 h-9 rounded-full izi-accent-btn hover:opacity-95 flex items-center justify-center cursor-pointer shadow-sm transform transition-transform hover:scale-105 touch-manipulation relative"
+                  className="pointer-events-auto z-[50] shrink-0 w-9 h-9 rounded-full izi-accent-btn flex items-center justify-center shadow-sm transition-transform touch-manipulation relative hover:opacity-95 hover:scale-105 cursor-pointer"
                   onClick={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
