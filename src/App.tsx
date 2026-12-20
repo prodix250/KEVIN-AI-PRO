@@ -4,7 +4,7 @@
  */
 
 import { useCallback, useState, useEffect, useRef } from 'react';
-import { Send, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain, Zap, FolderOpen, AudioLines, ZoomIn, Minus, Maximize2, Minimize2, Palette, TrendingUp, RefreshCw, Languages } from 'lucide-react';
+import { Send, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain, Zap, FolderOpen, AudioLines, ZoomIn, Minus, Maximize2, Minimize2, Palette, TrendingUp, RefreshCw, Languages, CandlestickChart, Terminal } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { App as CapApp } from '@capacitor/app';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
@@ -102,6 +102,27 @@ import {
 import { ChatScrollIndicator } from './components/ChatScrollIndicator';
 import { COUNTRY_CODES, CountryFlag } from './components/CountryFlag';
 import { createSmoothTokenStreamer, type SmoothTokenStreamer } from './utils/smoothTokenStreamer';
+import ChartAnalyzerModal from './components/ChartAnalyzerModal';
+import Mt5BridgeModal from './components/Mt5BridgeModal';
+import Mt5SignalCard from './components/Mt5SignalCard';
+import GeneratedDocumentCard from './components/GeneratedDocumentCard';
+import {
+  requestMultiFormatDocumentGeneration,
+  resolveDocumentIntentWithFallback,
+} from './services/documents/clientDocumentFallbackService';
+import {
+  isDocumentAttachment,
+} from './services/documents/documentIntentService';
+import {
+  getMessageGeneratedDocuments,
+  type DocumentIntentContextMessage,
+  type GeneratedDocumentArtifact,
+} from './services/documents/documentTypes';
+import {
+  extractMt5SignalFromMessage,
+  formatChartAnalysisUserPreview,
+  stripMt5SignalJsonBlock,
+} from './services/tradingChartService';
 
 function SoccerPlayerShootingIcon({
   className = 'w-5 h-5',
@@ -204,9 +225,12 @@ import {
   fetchUserChatTrashFromCloud,
   fetchUserChatsFromCloud,
   fetchUserSettingsFromCloud,
+  getPendingCloudSyncSnapshot,
   hasAnyApiKeys,
   hasPendingApiKeysSync,
   hasPendingSettingsSync,
+  markChatMessagesPendingCloudSync,
+  mergeCloudAndLocalChatSessions,
   normalizeAppearanceSettings,
   permanentlyDeleteTrashItemsFromCloud,
   resetCloudSyncCache,
@@ -220,6 +244,8 @@ import {
   subscribeToUserChatsInCloud,
   subscribeToUserSettingsInCloud,
   syncChatSessionsToCloud,
+  syncSingleChatSessionToCloudNow,
+  unmarkChatMessagesPendingCloudSync,
   updateCloudUserDisplayName,
   type AppearanceAccentColor,
   type AppearanceFontStyle,
@@ -469,6 +495,8 @@ type Message = {
   action?: DeviceAction;
   sources?: GroundingSource[];
   searchQueries?: string[];
+  generatedDocument?: GeneratedDocumentArtifact;
+  generatedDocuments?: GeneratedDocumentArtifact[];
 };
 
 const WRAPPER_SOURCE_HOSTS = new Set([
@@ -2132,6 +2160,45 @@ export default function App() {
   const [isLoadingGoldSpot, setIsLoadingGoldSpot] = useState<boolean>(false);
   const [showClearForexConfirm, setShowClearForexConfirm] = useState<boolean>(false);
   const [isClearingForex, setIsClearingForex] = useState<boolean>(false);
+  const [showChartAnalyzerModal, setShowChartAnalyzerModal] = useState<boolean>(false);
+  const [showMt5BridgeModal, setShowMt5BridgeModal] = useState<boolean>(false);
+
+  const handleComposerPasteImage = useCallback((event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = event.clipboardData?.items;
+    if (!items || items.length === 0) return;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.type && item.type.startsWith('image/')) {
+        const blob = item.getAsFile();
+        if (blob) {
+          event.preventDefault();
+          void (async () => {
+            try {
+              const attachment = await compressImageToAttachment(blob, {
+                name: `chart_paste_${Date.now()}.png`,
+                mimeType: blob.type || 'image/png',
+                maxDim: 1600,
+                quality: 0.9,
+              });
+              setAttachedImages((prev) => [...prev, attachment]);
+              showToastMessage(
+                forexSettings.forexLanguage === 'rw'
+                  ? 'Ifoto / Chart screenshot yashyizwe mu butumwa!'
+                  : 'Image / chart screenshot attached!'
+              );
+            } catch {
+              showToastMessage(
+                forexSettings.forexLanguage === 'rw'
+                  ? 'Ntibyakunze gushyiramo ifoto.'
+                  : 'Could not paste image.'
+              );
+            }
+          })();
+          return;
+        }
+      }
+    }
+  }, [forexSettings.forexLanguage]);
 
   const formatForexKigaliClock = (ms: number): string => {
     if (!ms || !Number.isFinite(ms)) return 'Not checked yet';
@@ -2481,11 +2548,53 @@ export default function App() {
     });
   };
 
-  const handleUpdateAppearanceSettings = (patch: Partial<AppearanceSettings>) => {
+  const formatAppearanceFirestoreErrorToast = (err: unknown): string | null => {
+    const rawMsg = String((err as { message?: string })?.message || err || '');
+    if (
+      rawMsg === 'AUTH_REQUIRED' ||
+      rawMsg === 'INVALID_AUTH_UID' ||
+      rawMsg === 'AUTH_UID_MISMATCH'
+    ) {
+      return '⚠️ Nyamuneka tegereza gato cyangwa wongere winjire (Login).';
+    }
+    let detail = rawMsg;
+    try {
+      const parsed = JSON.parse(rawMsg) as { error?: string };
+      if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+        detail = parsed.error;
+      }
+    } catch {
+      // keep rawMsg
+    }
+    const lower = detail.toLowerCase();
+    if (lower.includes('quota') || lower.includes('resource-exhausted')) {
+      return '⚠️ Quota ya Firestore yarangiye uyu munsi. Ongera ugerageze nyuma.';
+    }
+    if (lower.includes('offline') || lower.includes('unavailable') || lower.includes('network')) {
+      return '⚠️ Firestore ntiboneka ubu (offline). Reba interineti wongere ugerageze.';
+    }
+    if (
+      lower.includes('permission-denied') ||
+      lower.includes('missing or insufficient permissions') ||
+      lower.includes('unauthenticated')
+    ) {
+      return '⚠️ Uburenganzira bwo kubika Appearance muri Firestore bwahakanwe. Nyamuneka tegereza gato cyangwa wongere winjire (Login).';
+    }
+    return '⚠️ Ntibyakunze kubika Appearance muri Firestore. Ongera ugerageze.';
+  };
+
+  const handleUpdateAppearanceSettings = (
+    patch: Partial<AppearanceSettings>,
+    options?: { debounceMs?: number }
+  ) => {
     const activeUid = auth.currentUser?.uid || authUid || activeApiKeysUidRef.current;
     if (lastCloudSettingApplyTimerRef.current !== null) {
       window.clearTimeout(lastCloudSettingApplyTimerRef.current);
       lastCloudSettingApplyTimerRef.current = null;
+    }
+    if (appearanceCloudSaveTimerRef.current !== null) {
+      window.clearTimeout(appearanceCloudSaveTimerRef.current);
+      appearanceCloudSaveTimerRef.current = null;
     }
     isApplyingCloudSettingsRef.current = false;
     localSettingsRevisionRef.current += 1;
@@ -2501,16 +2610,28 @@ export default function App() {
     );
     appearanceSettingsRef.current = updated;
     setAppearanceSettings(updated);
-    void flushCurrentSettingsToCloud(updated, {
-      force: true,
-      mutationRevision: nextRevision,
-    }).catch((err: any) => {
-      console.warn('Cloud appearance settings sync warning:', err);
-      const errMsg = String(err?.message || '');
-      if (errMsg !== 'AUTH_REQUIRED' && errMsg !== 'INVALID_AUTH_UID') {
-        showToastMessage('⚠️ Ntibyakunze kubika Appearance muri Firestore. Ongera ugerageze.');
-      }
-    });
+
+    const runCloudFlush = () => {
+      appearanceCloudSaveTimerRef.current = null;
+      void flushCurrentSettingsToCloud(appearanceSettingsRef.current, {
+        force: false,
+        mutationRevision: nextRevision,
+        throwOnAuthMissing: true,
+      }).catch((err: unknown) => {
+        console.warn('Cloud appearance settings sync warning:', err);
+        const toastMsg = formatAppearanceFirestoreErrorToast(err);
+        if (toastMsg) {
+          showToastMessage(toastMsg);
+        }
+      });
+    };
+
+    const debounceMs = options?.debounceMs ?? 0;
+    if (debounceMs > 0) {
+      appearanceCloudSaveTimerRef.current = window.setTimeout(runCloudFlush, debounceMs);
+    } else {
+      runCloudFlush();
+    }
   };
 
   const handleResetAppearanceSettings = () => {
@@ -2518,6 +2639,10 @@ export default function App() {
     if (lastCloudSettingApplyTimerRef.current !== null) {
       window.clearTimeout(lastCloudSettingApplyTimerRef.current);
       lastCloudSettingApplyTimerRef.current = null;
+    }
+    if (appearanceCloudSaveTimerRef.current !== null) {
+      window.clearTimeout(appearanceCloudSaveTimerRef.current);
+      appearanceCloudSaveTimerRef.current = null;
     }
     isApplyingCloudSettingsRef.current = false;
     localSettingsRevisionRef.current += 1;
@@ -2530,11 +2655,12 @@ export default function App() {
     void flushCurrentSettingsToCloud(resetValues, {
       force: true,
       mutationRevision: nextRevision,
-    }).catch((err: any) => {
+      throwOnAuthMissing: true,
+    }).catch((err: unknown) => {
       console.warn('Cloud appearance reset sync warning:', err);
-      const errMsg = String(err?.message || '');
-      if (errMsg !== 'AUTH_REQUIRED' && errMsg !== 'INVALID_AUTH_UID') {
-        showToastMessage('⚠️ Ntibyakunze kubika Appearance muri Firestore. Ongera ugerageze.');
+      const toastMsg = formatAppearanceFirestoreErrorToast(err);
+      if (toastMsg) {
+        showToastMessage(toastMsg);
       }
     });
     showToastMessage('Appearance yasubijwe ku murongo wa mbere.');
@@ -4524,6 +4650,8 @@ export default function App() {
     if (showHelpModal) { closeModalStep('help'); return; }
     if (editingSessionId !== null) { setEditingSessionId(null); return; }
     if (sessionToDelete !== null) { setSessionToDelete(null); return; }
+    if (showMt5BridgeModal) { setShowMt5BridgeModal(false); return; }
+    if (showChartAnalyzerModal) { setShowChartAnalyzerModal(false); return; }
     if (showClearForexConfirm) { setShowClearForexConfirm(false); return; }
     if (showForexSettingsModal) { closeModalStep('forexSettings'); return; }
     if (showLogoutConfirm) { setShowLogoutConfirm(false); return; }
@@ -4806,6 +4934,7 @@ export default function App() {
   const isGeneratingRef = useRef(isGenerating);
   isGeneratingRef.current = isGenerating;
   const lastCloudSettingApplyTimerRef = useRef<number | null>(null);
+  const appearanceCloudSaveTimerRef = useRef<number | null>(null);
   const lastAppliedSettingsSigRef = useRef<string | null>(null);
   const lastAppliedApiKeysSigRef = useRef<string | null>(null);
   const localSettingsRevisionRef = useRef<number>(0);
@@ -5005,21 +5134,25 @@ export default function App() {
       forexLanguage: ForexMonitorLanguage;
       forexSeenHashes: string[];
     }>,
-    options?: { force?: boolean; mutationRevision?: number }
+    options?: { force?: boolean; mutationRevision?: number; throwOnAuthMissing?: boolean }
   ): Promise<void> => {
-    const targetUid = auth.currentUser?.uid || authUid;
-    if (!targetUid || auth.currentUser?.uid !== targetUid) {
-      return;
+    const currentFirebaseUid = auth.currentUser?.uid || '';
+    const candidateUid = currentFirebaseUid || authUid || '';
+    if (!currentFirebaseUid || (authUid && currentFirebaseUid !== authUid)) {
+      if (!options?.throwOnAuthMissing) {
+        return;
+      }
     }
     if (
       !options?.force &&
-      (settingsHydratedUidRef.current !== targetUid || isApplyingCloudSettingsRef.current)
+      !options?.throwOnAuthMissing &&
+      (settingsHydratedUidRef.current !== candidateUid || isApplyingCloudSettingsRef.current)
     ) {
       return;
     }
     const targetRevision = options?.mutationRevision ?? localSettingsRevisionRef.current;
     await saveUserSettingsToCloud(
-      targetUid,
+      currentFirebaseUid || candidateUid,
       {
         displayName: overrides?.displayName ?? userNameRef.current,
         customInstructions: overrides?.customInstructions ?? customInstructionsRef.current,
@@ -5101,6 +5234,10 @@ export default function App() {
     if (lastCloudSettingApplyTimerRef.current !== null) {
       window.clearTimeout(lastCloudSettingApplyTimerRef.current);
       lastCloudSettingApplyTimerRef.current = null;
+    }
+    if (appearanceCloudSaveTimerRef.current !== null) {
+      window.clearTimeout(appearanceCloudSaveTimerRef.current);
+      appearanceCloudSaveTimerRef.current = null;
     }
     isApplyingCloudSettingsRef.current = false;
     purgeLegacyLocalStorageApiKeys();
@@ -5456,18 +5593,19 @@ export default function App() {
           }
         }
 
-        // 2. Restore Cloud Chat History for this exact userId
+        // 2. Restore Cloud Chat History for this exact userId (preserving pending/unflushed messages & generated documents)
         if (chatsResult.status === 'fulfilled') {
           const cloudChats = chatsResult.value as ChatSession[];
-          const currentLocal = latestSessionsRef.current;
+          const currentLocal = isSwitchingAccounts ? [] : latestSessionsRef.current;
+          const includeUnsynced =
+            !alreadyMigratedSameUser && hadLocalAccountName && !isSwitchingAccounts;
 
-          const cloudIds = new Set(cloudChats.map((c) => c.id));
-          const unsyncedLocalWithMsgs =
-            !alreadyMigratedSameUser && hadLocalAccountName && !isSwitchingAccounts
-              ? currentLocal.filter((s) => s.messages.length > 0 && !cloudIds.has(s.id))
-              : [];
+          const { mergedSessions: rawMerged, hasPendingLocalChanges } =
+            mergeCloudAndLocalChatSessions(uid, cloudChats, currentLocal, {
+              includeUnsyncedLocalSessions: includeUnsynced,
+            });
 
-          let mergedSessions: ChatSession[] = [...cloudChats, ...unsyncedLocalWithMsgs];
+          let mergedSessions: ChatSession[] = rawMerged as ChatSession[];
           if (mergedSessions.length === 0) {
             const existingEmpty = currentLocal.find((s) => !isSystemChannelSession(s) && s.messages.length === 0);
             mergedSessions = [
@@ -5478,13 +5616,12 @@ export default function App() {
                 timestamp: Date.now(),
               },
             ];
-          } else {
-            mergedSessions.sort((a, b) => (b.timestamp || b.id) - (a.timestamp || a.id));
           }
 
           cloudHydratedUidRef.current = uid;
           localStorage.setItem('kevin_cloud_migrated_uid', uid);
 
+          latestSessionsRef.current = mergedSessions;
           setSessions(mergedSessions);
           saveChatHistory(mergedSessions);
 
@@ -5498,9 +5635,9 @@ export default function App() {
             setMessages(targetSession.messages);
           }
 
-          if (unsyncedLocalWithMsgs.length > 0) {
+          if (hasPendingLocalChanges) {
             void syncChatSessionsToCloud(uid, mergedSessions).catch((err) => {
-              console.warn('Initial cloud chat migration warning:', err);
+              console.warn('Cloud catch-up chat migration warning:', err);
             });
           }
 
@@ -5612,23 +5749,36 @@ export default function App() {
         if (!active || auth.currentUser?.uid !== authUid || isGeneratingRef.current || isClearingChatsRef.current) return;
 
         const prevLocal = latestSessionsRef.current;
-        const cloudMap = new Map(cloudChats.map((c) => [c.id, c]));
-        const localUnsavedEmptyDrafts = prevLocal.filter(
-          (s) => !cloudMap.has(s.id) && s.messages.length === 0 && !s.isPinned
-        );
-        let merged = [...cloudChats, ...localUnsavedEmptyDrafts].sort(
-          (a, b) => (b.timestamp || b.id) - (a.timestamp || a.id)
-        );
+        const { mergedSessions: rawMerged, hasPendingLocalChanges } =
+          mergeCloudAndLocalChatSessions(authUid, cloudChats, prevLocal);
+        let merged = rawMerged as ChatSession[];
         if (merged.length === 0) {
           const freshId = Date.now();
           merged = [{ id: freshId, title: 'New Chat', messages: [], timestamp: freshId }];
         }
 
+        if (hasPendingLocalChanges) {
+          void syncChatSessionsToCloud(authUid, merged).catch(() => undefined);
+        }
+
         const buildSig = (list: ChatSession[]) =>
-          list.map((s) => `${s.id}:${s.title}:${s.isPinned ? 1 : 0}:${s.messages.length}:${s.messages[s.messages.length - 1]?.text.slice(0, 60) || ''}`).join('|');
+          list
+            .map((s) => {
+              const msgSig = s.messages
+                .map((m) => {
+                  const docIds = getMessageGeneratedDocuments(m)
+                    .map((d) => d.id)
+                    .join(',');
+                  return `${m.id}:${m.text.length}:${docIds}`;
+                })
+                .join(';');
+              return `${s.id}:${s.title}:${s.isPinned ? 1 : 0}:${s.messages.length}:${msgSig}`;
+            })
+            .join('|');
 
         if (buildSig(merged) === buildSig(prevLocal)) return;
 
+        latestSessionsRef.current = merged;
         setSessions(merged);
         saveChatHistory(merged);
 
@@ -5785,13 +5935,16 @@ export default function App() {
     if (chatSyncTimerRef.current !== null) {
       window.clearTimeout(chatSyncTimerRef.current);
     }
+    const pendingSnap = getPendingCloudSyncSnapshot(authUid);
+    const hasPending = Object.keys(pendingSnap.pendingMessages).length > 0;
+    const delayMs = hasPending ? 0 : 350;
     chatSyncTimerRef.current = window.setTimeout(() => {
       chatSyncTimerRef.current = null;
       if (isClearingChatsRef.current) return;
       void syncChatSessionsToCloud(authUid, latestSessionsRef.current).catch((err) => {
         console.warn('Cloud chat sync warning:', err);
       });
-    }, 500);
+    }, delayMs);
     return () => {
       if (chatSyncTimerRef.current !== null) {
         window.clearTimeout(chatSyncTimerRef.current);
@@ -5915,10 +6068,12 @@ export default function App() {
     };
   }, [authUid]);
 
-  const updateSessionMessages = (newMessages: Message[]) => {
-    setMessages(newMessages);
-    setSessions(prev => prev.map(s => {
-      if (s.id === currentSessionId) {
+  const updateSessionMessages = (newMessages: Message[], targetSessionId?: number): ChatSession | undefined => {
+    const targetId = targetSessionId ?? currentSessionIdRef.current ?? currentSessionId;
+    const activeUid = auth.currentUser?.uid || authUid;
+
+    const computeUpdatedSession = (s: ChatSession): ChatSession => {
+      if (s.id === targetId) {
         let title = s.title;
         if ((s.title === "New Chat" || s.title === "Ibiganiro bishya") && newMessages.length > 0) {
           const firstUserMsg = newMessages.find(m => m.sender === 'user');
@@ -5930,7 +6085,40 @@ export default function App() {
         return { ...s, messages: newMessages, title, timestamp: s.timestamp || Date.now() };
       }
       return s;
-    }));
+    };
+
+    const previousSession = latestSessionsRef.current.find((s) => s.id === targetId);
+    if (activeUid) {
+      const prevById = new Map<string, Message>((previousSession?.messages || []).map((m) => [m.id, m]));
+      const nextIdSet = new Set(newMessages.map((m) => m.id));
+      const removedIds = Array.from(prevById.keys()).filter((id) => !nextIdSet.has(id));
+      if (removedIds.length > 0) {
+        unmarkChatMessagesPendingCloudSync(activeUid, targetId, removedIds);
+      }
+      const changedIds = newMessages
+        .filter((m) => {
+          const prev = prevById.get(m.id);
+          if (!prev) return true;
+          const prevDocs = getMessageGeneratedDocuments(prev).map((d) => d.id).join(',');
+          const nextDocs = getMessageGeneratedDocuments(m).map((d) => d.id).join(',');
+          return prev.text !== m.text || prevDocs !== nextDocs;
+        })
+        .map((m) => m.id);
+      if (changedIds.length > 0) {
+        markChatMessagesPendingCloudSync(activeUid, targetId, changedIds);
+      }
+    }
+
+    const nextSnapshot = latestSessionsRef.current.map(computeUpdatedSession);
+    const updatedTarget = nextSnapshot.find((s) => s.id === targetId);
+    latestSessionsRef.current = nextSnapshot;
+    saveChatHistory(nextSnapshot);
+
+    if (currentSessionIdRef.current === targetId || targetSessionId === undefined) {
+      setMessages(newMessages);
+    }
+    setSessions(prev => prev.map(computeUpdatedSession));
+    return updatedTarget;
   };
 
   const renameSession = (id: number, newTitle: string) => {
@@ -6881,7 +7069,7 @@ export default function App() {
       status: 'delivered' as MessageStatus,
     };
     
-    updateSessionMessages([...messages, userMessage]);
+    updateSessionMessages([...messages, userMessage], activeSessionIdForSend);
     requestAnimationFrame(() => scrollChatIfNearBottom(true));
 
     // Auto-save user-attached images & documents to per-user Firestore Library
@@ -6951,7 +7139,11 @@ export default function App() {
         };
 
         const newMessages = [...messages, userMessage, aiMessage];
-        updateSessionMessages(newMessages);
+        const updatedPhotoSession = updateSessionMessages(newMessages, activeSessionIdForSend);
+        const immediateUid = auth.currentUser?.uid;
+        if (immediateUid && updatedPhotoSession) {
+          void syncSingleChatSessionToCloudNow(immediateUid, updatedPhotoSession).catch(() => undefined);
+        }
         playWhatsAppSound('receive');
         return;
       } catch (err) {
@@ -6959,6 +7151,234 @@ export default function App() {
       } finally {
         setIsTyping(false);
         setIsGenerating(false);
+      }
+    }
+
+    // Document Intelligence & Generation Routing (runs BEFORE image generation so "PDF about photography" is never hijacked)
+    if (!audioBase64 && textToSend.trim().length > 0) {
+      const docAttachmentsForIntent = selectedAttachments
+        .filter((att): att is AttachmentItem => Boolean(att && !(att instanceof Blob)))
+        .filter((att) =>
+          isDocumentAttachment({
+            name: att.name || '',
+            mimeType: att.mimeType,
+          })
+        );
+
+      const previousDocNames = messages
+        .filter((m) => m.document?.name)
+        .slice(-4)
+        .map((m) => m.document!.name);
+
+      const recentIntentMessages: DocumentIntentContextMessage[] = messages
+        .slice(-4)
+        .map((m) => ({
+          sender: m.sender === 'user' ? 'user' : 'assistant',
+          text: String(m.text || '').slice(0, 350),
+          documentName: m.document?.name,
+          generatedFormat: m.generatedDocument?.format,
+        }));
+
+      const latestAssistantText =
+        [...messages]
+          .reverse()
+          .find((m) => m.sender === 'kevin' && typeof m.text === 'string' && m.text.trim().length > 0)
+          ?.text || '';
+
+      setIsTyping(true);
+      const docIntent = await resolveDocumentIntentWithFallback({
+        message: textToSend,
+        attachments: docAttachmentsForIntent.map((att) => ({
+          name: att.name || 'document',
+          mimeType: att.mimeType,
+        })),
+        previousDocumentNames: previousDocNames,
+        recentMessages: recentIntentMessages,
+        hasPreviousAssistantResponse: Boolean(latestAssistantText.trim()),
+        conversationLanguageHint: 'en',
+        customApiKeys: getGeminiApiKeysArray(),
+      });
+
+      if (
+        !channelContextForSend &&
+        docIntent.intent === 'AMBIGUOUS_DOCUMENT_REQUEST' &&
+        docIntent.clarificationQuestion
+      ) {
+        const aiMessage: Message = {
+          id: (Date.now() + 1).toString(),
+          text: docIntent.clarificationQuestion,
+          sender: 'kevin',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          status: 'read' as MessageStatus,
+        };
+        setMessages((prev) => prev.map((m) => (m.sender === 'user' ? { ...m, status: 'read' as MessageStatus } : m)));
+        const updatedClarifySession = updateSessionMessages([...messages, userMessage, aiMessage], activeSessionIdForSend);
+        const immediateUid = auth.currentUser?.uid;
+        if (immediateUid && updatedClarifySession) {
+          void syncSingleChatSessionToCloudNow(immediateUid, updatedClarifySession).catch(() => undefined);
+        }
+        playWhatsAppSound('receive');
+        setIsTyping(false);
+        setIsGenerating(false);
+        return;
+      }
+
+      if (
+        docIntent.shouldGenerateFile &&
+        (docIntent.intent === 'CREATE_DOCUMENT' ||
+          docIntent.intent === 'EDIT_DOCUMENT' ||
+          docIntent.intent === 'CONVERT_DOCUMENT' ||
+          docIntent.intent === 'CREATE_FROM_SOURCE_DOCUMENT')
+      ) {
+        try {
+          setIsTyping(true);
+          setMessages((prev) => prev.map((m) => (m.sender === 'user' ? { ...m, status: 'read' as MessageStatus } : m)));
+
+          if (
+            (docIntent.intent === 'CONVERT_DOCUMENT' ||
+              docIntent.intent === 'EDIT_DOCUMENT' ||
+              docIntent.intent === 'CREATE_FROM_SOURCE_DOCUMENT') &&
+            docAttachmentsForIntent.length === 0
+          ) {
+            throw new Error(
+              docIntent.requestedLanguage === 'rw'
+                ? 'Nyamuneka ongera ushyiremo dosiye ushaka ko mpindura cyangwa nkosora.'
+                : docIntent.requestedLanguage === 'fr'
+                  ? 'Veuillez joindre le document que vous souhaitez modifier, convertir ou utiliser comme source.'
+                  : 'Please attach the document you would like me to edit, convert, or use as the source.'
+            );
+          }
+
+          // Pass ONLY the latest assistant message text when user explicitly asked to export it
+          const previousAssistantContent = docIntent.exportsPreviousResponse ? latestAssistantText : '';
+
+          if (docIntent.exportsPreviousResponse && !previousAssistantContent.trim() && docAttachmentsForIntent.length === 0) {
+            throw new Error(
+              docIntent.requestedLanguage === 'rw'
+                ? 'Nta gisubizo cyabanjirije iki kiriho cyo gushyira muri dosiye. Nyamuneka andika ingingo wifuza cyangwa ushyiremo dosiye.'
+                : docIntent.requestedLanguage === 'fr'
+                  ? 'Aucun contenu précédent à exporter. Veuillez préciser le sujet ou joindre un document.'
+                  : 'There is no previous response to export yet. Please tell me what topic or content to include in this document.'
+            );
+          }
+
+          const fmtUpper = (docIntent.targetFormat || 'pdf').toUpperCase();
+          const stagesRw = [
+            'Gusesengura icyifuzo cyawe...',
+            ...(docIntent.usesUploadedSources ? ['Gusoma dosiye zoherejwe...'] : []),
+            ...(docIntent.intent === 'CONVERT_DOCUMENT'
+              ? [`Guhindura dosiye mu buryo bwa ${fmtUpper}...`]
+              : docIntent.intent === 'EDIT_DOCUMENT'
+                ? ['Gukosora ibirimo no kubika kopi nshya...']
+                : ['Gutegura ibirimo n\'ishusho y\'umwuga...']),
+            `Gukora no kugenzura dosiye ya ${fmtUpper}...`,
+          ];
+          const stagesFr = [
+            'Analyse de votre demande...',
+            ...(docIntent.usesUploadedSources ? ['Lecture des documents source...'] : []),
+            ...(docIntent.intent === 'CONVERT_DOCUMENT'
+              ? [`Conversion vers le format ${fmtUpper}...`]
+              : docIntent.intent === 'EDIT_DOCUMENT'
+                ? ['Application des modifications demandées...']
+                : ['Organisation du contenu et mise en forme...']),
+            `Génération et validation du fichier ${fmtUpper}...`,
+          ];
+          const stagesEn = [
+            'Understanding your request...',
+            ...(docIntent.usesUploadedSources ? ['Processing source documents...'] : []),
+            ...(docIntent.intent === 'CONVERT_DOCUMENT'
+              ? [`Converting document structure to ${fmtUpper}...`]
+              : docIntent.intent === 'EDIT_DOCUMENT'
+                ? ['Applying requested edits to a new copy...']
+                : ['Organizing content and applying professional formatting...']),
+            `Generating and validating ${fmtUpper} file...`,
+          ];
+          setAiThinkingSteps(
+            docIntent.requestedLanguage === 'rw'
+              ? stagesRw
+              : docIntent.requestedLanguage === 'fr'
+                ? stagesFr
+                : stagesEn
+          );
+          setActiveThinkingStepIdx(0);
+
+          if (getGeminiApiKeysArray().length === 0 && apiKeysHydrationPromiseRef.current) {
+            await Promise.race([
+              apiKeysHydrationPromiseRef.current.catch(() => {}),
+              new Promise<void>((resolve) => setTimeout(resolve, 900)),
+            ]);
+          }
+
+          const serializedAttachments = docIntent.usesUploadedSources
+            ? docAttachmentsForIntent.map((att) => ({
+                name: att.name || 'document',
+                mimeType: att.mimeType,
+                base64: att.base64,
+                textContent: att.textContent,
+              }))
+            : [];
+
+          const aiMessageId = (Date.now() + 1).toString();
+          const docResult = await requestMultiFormatDocumentGeneration({
+            message: textToSend,
+            intentInfo: docIntent,
+            attachments: serializedAttachments,
+            previousDocumentNames: previousDocNames,
+            recentMessages: recentIntentMessages,
+            previousAssistantContent,
+            ownerUid: auth.currentUser?.uid || authUid || null,
+            chatId: activeSessionIdForSend != null ? String(activeSessionIdForSend) : null,
+            messageId: aiMessageId,
+            customApiKeys: getGeminiApiKeysArray(),
+          });
+          const primaryArtifact = docResult.artifacts[0];
+          const completionText = docResult.message;
+
+          const aiMessage: Message = {
+            id: aiMessageId,
+            text:
+              completionText ||
+              (docIntent.requestedLanguage === 'rw'
+                ? `Dosiye yawe **${primaryArtifact.fileName}** yakozwe neza.`
+                : docIntent.requestedLanguage === 'fr'
+                  ? `Votre fichier **${primaryArtifact.fileName}** a été généré avec succès.`
+                  : `Your file **${primaryArtifact.fileName}** has been created successfully.`),
+            sender: 'kevin',
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            status: 'read' as MessageStatus,
+            generatedDocument: primaryArtifact,
+            ...(docResult.artifacts.length > 1 ? { generatedDocuments: docResult.artifacts } : {}),
+          };
+          const updatedDocSession = updateSessionMessages([...messages, userMessage, aiMessage], activeSessionIdForSend);
+          const docSyncUid = auth.currentUser?.uid;
+          if (docSyncUid && updatedDocSession) {
+            void syncSingleChatSessionToCloudNow(docSyncUid, updatedDocSession).catch((syncErr) => {
+              console.warn('Immediate generated document cloud sync warning:', syncErr);
+            });
+          }
+          playWhatsAppSound('receive');
+          return;
+        } catch (docErr) {
+          const errMsg = docErr instanceof Error ? docErr.message : 'Document generation error.';
+          const aiErrMessage: Message = {
+            id: (Date.now() + 1).toString(),
+            text:
+              docIntent.requestedLanguage === 'rw'
+                ? `Ntibyakunze gukora dosiye: ${errMsg}`
+                : docIntent.requestedLanguage === 'fr'
+                  ? `Impossible de créer le document : ${errMsg}`
+                  : `Could not create document: ${errMsg}`,
+            sender: 'kevin',
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            status: 'read' as MessageStatus,
+          };
+          updateSessionMessages([...messages, userMessage, aiErrMessage], activeSessionIdForSend);
+          return;
+        } finally {
+          setIsTyping(false);
+          setIsGenerating(false);
+          setAiThinkingSteps([]);
+        }
       }
     }
 
@@ -6989,7 +7409,11 @@ export default function App() {
         };
 
         const newMessages = [...messages, userMessage, aiMessage];
-        updateSessionMessages(newMessages);
+        const updatedImgSession = updateSessionMessages(newMessages, activeSessionIdForSend);
+        const immediateUid = auth.currentUser?.uid;
+        if (immediateUid && updatedImgSession) {
+          void syncSingleChatSessionToCloudNow(immediateUid, updatedImgSession).catch(() => undefined);
+        }
         playWhatsAppSound('receive');
         const activeImgLibUid = auth.currentUser?.uid || authUid;
         if (activeImgLibUid && imageUrl) {
@@ -7083,7 +7507,7 @@ export default function App() {
               }];
 
           setSessions(prev => prev.map(s => {
-            if (s.id === currentSessionId) {
+            if (s.id === activeSessionIdForSend) {
               let title = s.title;
               if (s.title === "New Chat" && newMessages.length > 0) {
                 const firstUserMsg = newMessages.find(m => m.sender === 'user');
@@ -7127,7 +7551,7 @@ export default function App() {
                   action
                 }];
             setSessions(prev => prev.map(session =>
-              session.id === currentSessionId ? { ...session, messages: updatedMessages } : session
+              session.id === activeSessionIdForSend ? { ...session, messages: updatedMessages } : session
             ));
             return updatedMessages;
           });
@@ -7171,12 +7595,15 @@ export default function App() {
             m.id === aiMessageId ? { ...m, action: reconnectAction } : m
           );
           setSessions((prev) =>
-            prev.map((s) => (s.id === currentSessionId ? { ...s, messages: updatedMessages } : s))
+            prev.map((s) => (s.id === activeSessionIdForSend ? { ...s, messages: updatedMessages } : s))
           );
           return updatedMessages;
         });
       }
 
+      if (auth.currentUser?.uid) {
+        markChatMessagesPendingCloudSync(auth.currentUser.uid, activeSessionIdForSend, [userMessageId, aiMessageId]);
+      }
       playWhatsAppSound('receive');
     } catch (error: any) {
       console.error("Error:", error);
@@ -7221,7 +7648,7 @@ export default function App() {
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         status: 'read' as MessageStatus
       };
-      updateSessionMessages([...messages, userMessage, errorMsg]);
+      updateSessionMessages([...messages, userMessage, errorMsg], activeSessionIdForSend);
     } finally {
       setIsTyping(false);
       setIsGenerating(false);
@@ -7304,9 +7731,59 @@ export default function App() {
 
     setIsGenerating(true);
     setIsTyping(true);
-    updateSessionMessages(baseVisibleMessages);
+    updateSessionMessages(baseVisibleMessages, activeSessionIdForRetry);
 
     try {
+      const retryPrevAssistant = [...historyForRetry]
+        .reverse()
+        .find((m) => m.sender === 'kevin' && typeof m.text === 'string' && m.text.trim().length > 0)
+        ?.text || '';
+      const retryDocIntent = await resolveDocumentIntentWithFallback({
+        message: promptForRetry,
+        recentMessages: historyForRetry.slice(-4).map((m) => ({
+          sender: m.sender === 'user' ? 'user' : 'assistant',
+          text: String(m.text || '').slice(0, 350),
+          documentName: m.document?.name,
+          generatedFormat: m.generatedDocument?.format,
+        })),
+        hasPreviousAssistantResponse: Boolean(retryPrevAssistant.trim()),
+        conversationLanguageHint: 'en',
+        customApiKeys: getGeminiApiKeysArray(),
+      });
+      if (retryDocIntent.shouldGenerateFile && retryAttachments.length === 0) {
+        const prevReply = retryDocIntent.exportsPreviousResponse ? retryPrevAssistant : '';
+        if (!retryDocIntent.exportsPreviousResponse || prevReply.trim().length > 0) {
+          const retryAiMessageId = (Date.now() + 1).toString();
+          const docRes = await requestMultiFormatDocumentGeneration({
+            message: promptForRetry,
+            intentInfo: retryDocIntent,
+            previousAssistantContent: prevReply,
+            ownerUid: auth.currentUser?.uid || authUid || null,
+            chatId: activeSessionIdForRetry != null ? String(activeSessionIdForRetry) : null,
+            messageId: retryAiMessageId,
+            customApiKeys: getGeminiApiKeysArray(),
+          });
+          const aiDocMsg: Message = {
+            id: retryAiMessageId,
+            text: docRes.message,
+            sender: 'kevin',
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            status: 'read' as MessageStatus,
+            generatedDocument: docRes.artifacts[0],
+            ...(docRes.artifacts.length > 1 ? { generatedDocuments: docRes.artifacts } : {}),
+          };
+          const updatedRetryDocSession = updateSessionMessages([...baseVisibleMessages, aiDocMsg], activeSessionIdForRetry);
+          const docSyncUid = auth.currentUser?.uid;
+          if (docSyncUid && updatedRetryDocSession) {
+            void syncSingleChatSessionToCloudNow(docSyncUid, updatedRetryDocSession).catch((syncErr) => {
+              console.warn('Immediate retry document cloud sync warning:', syncErr);
+            });
+          }
+          playWhatsAppSound('receive');
+          return;
+        }
+      }
+
       let aiReplyText = '';
       const newAiMessageId = (Date.now() + 1).toString();
       const currentSignedInUid = auth.currentUser?.uid || authUid;
@@ -7339,7 +7816,7 @@ export default function App() {
                   },
                 ];
             setSessions((prev) =>
-              prev.map((s) => (s.id === currentSessionId ? { ...s, messages: newMessages } : s))
+              prev.map((s) => (s.id === activeSessionIdForRetry ? { ...s, messages: newMessages } : s))
             );
             return newMessages;
           });
@@ -7375,7 +7852,7 @@ export default function App() {
                     },
                   ];
               setSessions((prev) =>
-                prev.map((s) => (s.id === currentSessionId ? { ...s, messages: updatedMessages } : s))
+                prev.map((s) => (s.id === activeSessionIdForRetry ? { ...s, messages: updatedMessages } : s))
               );
               return updatedMessages;
             });
@@ -7424,12 +7901,15 @@ export default function App() {
             m.id === newAiMessageId ? { ...m, action: reconnectAction } : m
           );
           setSessions((prev) =>
-            prev.map((s) => (s.id === currentSessionId ? { ...s, messages: updatedMessages } : s))
+            prev.map((s) => (s.id === activeSessionIdForRetry ? { ...s, messages: updatedMessages } : s))
           );
           return updatedMessages;
         });
       }
 
+      if (auth.currentUser?.uid) {
+        markChatMessagesPendingCloudSync(auth.currentUser.uid, activeSessionIdForRetry, [newAiMessageId]);
+      }
       playWhatsAppSound('receive');
     } catch (error: any) {
       console.error('Retry error:', error);
@@ -9250,6 +9730,39 @@ export default function App() {
                     })}
                   </div>
                 </div>
+
+                {/* 4. Advanced Chart Analyzer & MT5 Bridge */}
+                <div className="py-4 space-y-2">
+                  <div className="text-[13px] font-semibold text-gray-900 dark:text-[#e9edef]">
+                    {forexSettings.forexLanguage === 'rw'
+                      ? 'TradingView Chart & MT5 Integration'
+                      : 'TradingView Chart & MT5 Integration'}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeModalStep('forexSettings');
+                        setShowChartAnalyzerModal(true);
+                      }}
+                      className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-[#00FF88] flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <CandlestickChart size={15} />
+                      <span>{forexSettings.forexLanguage === 'rw' ? 'Sesengura Chart' : 'Analyze Chart'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeModalStep('forexSettings');
+                        setShowMt5BridgeModal(true);
+                      }}
+                      className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold bg-gray-100 dark:bg-[#1b1f24] hover:bg-gray-200 dark:hover:bg-[#232930] border border-gray-300 dark:border-[#343a42] text-gray-800 dark:text-[#e9edef] flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Terminal size={15} />
+                      <span>MT5 Bridge</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </motion.div>
           </div>
@@ -9314,6 +9827,25 @@ export default function App() {
           </div>
         )}
       </AnimatePresence>
+
+      <ChartAnalyzerModal
+        isOpen={showChartAnalyzerModal}
+        language={forexSettings.forexLanguage}
+        onClose={() => setShowChartAnalyzerModal(false)}
+        onAnalyze={(prompt, attachment) => {
+          void handleSendMessage(prompt, attachment);
+        }}
+        onOpenMt5Bridge={() => setShowMt5BridgeModal(true)}
+      />
+
+      <Mt5BridgeModal
+        isOpen={showMt5BridgeModal}
+        language={forexSettings.forexLanguage}
+        onClose={() => setShowMt5BridgeModal(false)}
+        onUsePrompt={(prompt) => {
+          void handleSendMessage(prompt);
+        }}
+      />
 
       {/* Logout Warning Confirmation Modal */}
       <AnimatePresence>
@@ -10110,13 +10642,46 @@ export default function App() {
                       const activeTranslation = message.sender === 'kevin' ? translatedMessages[message.id] : undefined;
                       const isTranslatingThis = message.sender === 'kevin' && Boolean(translatingMessageIds[message.id]);
                       const displayedMessageText = activeTranslation?.text || message.text;
+                      const mt5Signal =
+                        message.sender === 'kevin'
+                          ? extractMt5SignalFromMessage(displayedMessageText)
+                          : null;
+                      const baseMessageText =
+                        message.sender === 'user'
+                          ? formatChartAnalysisUserPreview(displayedMessageText, forexSettings.forexLanguage)
+                          : mt5Signal
+                            ? stripMt5SignalJsonBlock(displayedMessageText)
+                            : displayedMessageText;
                       const renderedMessageText =
                         currentSessionId === FOREX_CHANNEL_SESSION_ID && message.sender === 'kevin' && message.id.startsWith('forex_')
-                          ? cleanForexMarkdownText(displayedMessageText)
-                          : displayedMessageText;
+                          ? cleanForexMarkdownText(baseMessageText)
+                          : baseMessageText;
                       return (
                         <>
                           <MarkdownRenderer content={renderedMessageText} sources={message.sources} />
+                          {mt5Signal && (
+                            <Mt5SignalCard
+                              signal={mt5Signal}
+                              language={forexSettings.forexLanguage}
+                              onOpenBridge={() => setShowMt5BridgeModal(true)}
+                            />
+                          )}
+                          {(() => {
+                            const artifacts = getMessageGeneratedDocuments(message);
+                            if (artifacts.length === 0) return null;
+                            return (
+                              <div className="space-y-1.5">
+                                {artifacts.map((artifact) => (
+                                  <GeneratedDocumentCard
+                                    key={artifact.id}
+                                    artifact={artifact}
+                                    userUid={auth.currentUser?.uid || authUid || null}
+                                    language={artifact.language}
+                                  />
+                                ))}
+                              </div>
+                            );
+                          })()}
                           {((message.sources && message.sources.length > 0) || (message.searchQueries && message.searchQueries.length > 0)) && (
                             <SearchSourcesBadge sources={message.sources || []} searchQueries={message.searchQueries} />
                           )}
@@ -10510,6 +11075,7 @@ export default function App() {
             onSend={handleComposerSend}
             onToggleRecording={handleComposerToggleRecording}
             onOpenLiveVoice={handleComposerOpenLiveVoice}
+            onPaste={handleComposerPasteImage}
             placeholder={
               currentSessionId === FOREX_CHANNEL_SESSION_ID
                 ? 'Baza cyangwa usubize kuri Forex (Izi AI ibanza kureba kuri Google)...'
@@ -10580,6 +11146,24 @@ export default function App() {
                     <Smile className="w-[19px] h-[19px]" strokeWidth={1.9} />
                   </button>
                 </div>
+                <button
+                  type="button"
+                  aria-label="Analyze TradingView chart"
+                  title={
+                    forexSettings.forexLanguage === 'rw'
+                      ? 'Sesengura TradingView Chart (MT5 Signal)'
+                      : 'Analyze TradingView Chart (MT5 Signal)'
+                  }
+                  onClick={() => {
+                    setAttachmentPopupOpen(false);
+                    setEmojiPickerOpen(false);
+                    setComposerModelMenuOpen(false);
+                    setShowChartAnalyzerModal(true);
+                  }}
+                  className="w-9 h-9 rounded-full flex items-center justify-center text-[#075E54] dark:text-[#00FF88] hover:bg-emerald-500/10 transition-colors cursor-pointer touch-manipulation shrink-0"
+                >
+                  <CandlestickChart className="w-[19px] h-[19px]" strokeWidth={1.9} />
+                </button>
               </div>
             }
             rightModelControl={
@@ -12502,25 +13086,34 @@ export default function App() {
                     setCustomHexDraft(cleanHex);
                     if (appearanceSettings.separateLightDarkModes) {
                       if (theme === 'dark') {
-                        handleUpdateAppearanceSettings({
-                          darkAccentColor: 'custom',
-                          accentColor: 'custom',
-                          darkCustomAccentHex: cleanHex,
-                          customAccentHex: cleanHex,
-                        });
+                        handleUpdateAppearanceSettings(
+                          {
+                            darkAccentColor: 'custom',
+                            accentColor: 'custom',
+                            darkCustomAccentHex: cleanHex,
+                            customAccentHex: cleanHex,
+                          },
+                          { debounceMs: 400 }
+                        );
                       } else {
-                        handleUpdateAppearanceSettings({
-                          lightAccentColor: 'custom',
-                          accentColor: 'custom',
-                          lightCustomAccentHex: cleanHex,
-                          customAccentHex: cleanHex,
-                        });
+                        handleUpdateAppearanceSettings(
+                          {
+                            lightAccentColor: 'custom',
+                            accentColor: 'custom',
+                            lightCustomAccentHex: cleanHex,
+                            customAccentHex: cleanHex,
+                          },
+                          { debounceMs: 400 }
+                        );
                       }
                     } else {
-                      handleUpdateAppearanceSettings({
-                        accentColor: 'custom',
-                        customAccentHex: cleanHex,
-                      });
+                      handleUpdateAppearanceSettings(
+                        {
+                          accentColor: 'custom',
+                          customAccentHex: cleanHex,
+                        },
+                        { debounceMs: 400 }
+                      );
                     }
                   };
 
@@ -12944,10 +13537,13 @@ export default function App() {
                                         aria-label={`${modeKey} custom color`}
                                         value={selectedCustomHex}
                                         onChange={(e) =>
-                                          handleUpdateAppearanceSettings({
-                                            [accentField]: 'custom',
-                                            [customHexField]: sanitizeHexColor(e.target.value, selectedCustomHex),
-                                          })
+                                          handleUpdateAppearanceSettings(
+                                            {
+                                              [accentField]: 'custom',
+                                              [customHexField]: sanitizeHexColor(e.target.value, selectedCustomHex),
+                                            },
+                                            { debounceMs: 400 }
+                                          )
                                         }
                                         className="w-5 h-5 rounded border border-gray-300 dark:border-[#383e47] bg-transparent cursor-pointer p-0"
                                       />
@@ -13005,9 +13601,12 @@ export default function App() {
                       step={1}
                       value={appearanceSettings.appearanceContrast}
                       onChange={(e) =>
-                        handleUpdateAppearanceSettings({
-                          appearanceContrast: Number(e.target.value),
-                        })
+                        handleUpdateAppearanceSettings(
+                          {
+                            appearanceContrast: Number(e.target.value),
+                          },
+                          { debounceMs: 400 }
+                        )
                       }
                       className="w-full h-1 bg-gray-300 dark:bg-[#383e47] rounded-lg appearance-none cursor-pointer izi-accent-range"
                     />

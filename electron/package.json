@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "pack": "electron-builder --dir",
-    "build:win": "npm --prefix .. run build && electron-builder --win"
+    "build:win": "npm --prefix .. run build && electron-builder --win --clean"
   },
   "devDependencies": {
     "electron": "^35.0.0",

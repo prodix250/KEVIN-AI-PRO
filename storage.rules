@@ -52,5 +52,26 @@ service firebase.storage {
         isValidId(itemId) &&
         isSafeFileName(fileName);
     }
+
+    // Strict per-user Generated Documents permanent storage: /users/{userId}/generatedDocuments/{docId}/{fileName}
+    match /users/{userId}/generatedDocuments/{docId}/{fileName} {
+      allow read: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidId(docId) &&
+        isSafeFileName(fileName);
+
+      allow create, update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidId(docId) &&
+        isSafeFileName(fileName) &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 50 * 1024 * 1024;
+
+      allow delete: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidId(docId) &&
+        isSafeFileName(fileName);
+    }
   }
 }

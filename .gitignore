@@ -8,3 +8,4 @@ coverage/
 !.env.example
 electron/node_modules/
 electron/dist-electron/
+data/generated-documents/

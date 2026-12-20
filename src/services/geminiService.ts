@@ -2918,6 +2918,31 @@ export async function generateWhatsAppAutoReply(
   }
 }
 
+const CHANNEL_BRIEFING_DOMAIN_REGEX = /(?:^|\.)(?:fxstreet\.com|forexlive\.com|dailyfx\.com)$/i;
+const FOREX_OR_NEWS_EXPLICIT_USER_REGEX = /\b(?:forex|\bfx\b|fxstreet|forexlive|dailyfx|xau\/?usd|xauusd|eur\/?usd|eurusd|gbp\/?usd|gbpusd|usd\/?jpy|usdjpy|dxy|nfp|nonfarm|ppi|cpi|pce|fomc|ecb|boe|boj|central\s+bank|interest\s+rate|trading|news|headlines?|breaking|daily\s+news|updates?)\b|(?:ivunjisha|isoko\s+ry['’]?ivunjisha|amakuru\s+(?:mashya|y['’]?uyu|ya\s+forex|y['’]?imikino|y['’]?isi|y['’]?ubukungu|y['’]?ikoranabuhanga|agezweho|bigezweho))/i;
+
+function isIsolatedChannelBriefingText(rawText: string): boolean {
+  const t = (rawText || '').trim();
+  if (!t) return false;
+  return (
+    /(?:💱\s*Forex\s+Market\s+Updates|XAU\/USD\s+Spot\s*\(|Isesenguzi\s+rya\s+Izi\s+AI:|Izi\s+AI\s+Market\s+Insight:|Daily\s+News\s+Digest|📰\s*(?:Izi\s+AI\s+)?Daily\s+News)/i.test(t)
+  );
+}
+
+function stripForexAndNewsMemoriesIfUnrelated(memoriesPrompt: string, latestUserMessage: string): string {
+  if (!memoriesPrompt || FOREX_OR_NEWS_EXPLICIT_USER_REGEX.test(latestUserMessage)) {
+    return memoriesPrompt;
+  }
+  const filteredLines = memoriesPrompt.split('\n').filter((line) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('- [')) return true;
+    return !/\b(?:forex|\bfx\b|fxstreet|forexlive|dailyfx|xau\/?usd|eur\/?usd|gbp\/?usd|usd\/?jpy|dxy|market\s+updates?|daily\s+news|news\s+digest|forex\s+updates?)\b/i.test(trimmed);
+  });
+  return filteredLines.some((line) => line.trim().startsWith('- ['))
+    ? filteredLines.join('\n')
+    : '';
+}
+
 export async function sendMessageToGemini(
   history: { sender: 'user' | 'kevin'; text: string; image?: string; sources?: GroundingSource[] }[],
   latestMessage: string,
@@ -2930,9 +2955,17 @@ export async function sendMessageToGemini(
   onSources?: (sources: GroundingSource[], searchQueries?: string[]) => void,
   options?: { skipMemoryExtraction?: boolean; forceWebSearch?: boolean; channelContext?: 'forex' | 'news' }
 ): Promise<string> {
+  const isForexChannel = options?.channelContext === 'forex';
+  const isNewsChannel = options?.channelContext === 'news';
+  const isDedicatedChannel = isForexChannel || isNewsChannel;
+  const userExplicitlyAskedMarketOrNews = FOREX_OR_NEWS_EXPLICIT_USER_REGEX.test((latestMessage || '').trim());
+
   const advancedSettings = getAdvancedAiSettings();
   const effectiveHistory = advancedSettings.referenceRecordHistory ? history : [];
-  const shortTermWindow = buildShortTermConversationWindow(effectiveHistory, 14);
+  const isolatedHistory = isDedicatedChannel || userExplicitlyAskedMarketOrNews
+    ? effectiveHistory
+    : effectiveHistory.filter((msg) => msg.sender === 'user' || !isIsolatedChannelBriefingText(msg.text || ''));
+  const shortTermWindow = buildShortTermConversationWindow(isolatedHistory, 14);
   const cleanedHistory = shortTermWindow.historyTurns;
   const recentContextText = cleanedHistory
     .slice(-4)
@@ -2941,21 +2974,27 @@ export async function sendMessageToGemini(
 
   const recentConversationSources: GroundingSource[] = [];
   const seenRecentSourceUrls = new Set<string>();
-  for (const msg of [...cleanedHistory.slice(-4)].reverse()) {
-    if (msg?.sender !== 'user' && Array.isArray((msg as any)?.sources)) {
-      for (const s of (msg as any).sources) {
-        if (!s?.url || seenRecentSourceUrls.has(s.url)) continue;
-        seenRecentSourceUrls.add(s.url);
-        recentConversationSources.push({
-          title: s.title,
-          url: s.url,
-          ...(s.domain ? { domain: s.domain } : {}),
-          ...(s.publisherName ? { publisherName: s.publisherName } : {}),
-        });
-        if (recentConversationSources.length >= 16) break;
+  const allowRecentSourcesInPrompt = isDedicatedChannel || userExplicitlyAskedMarketOrNews;
+  if (allowRecentSourcesInPrompt) {
+    for (const msg of [...cleanedHistory.slice(-4)].reverse()) {
+      if (msg?.sender !== 'user' && Array.isArray((msg as any)?.sources)) {
+        for (const s of (msg as any).sources) {
+          if (!s?.url || seenRecentSourceUrls.has(s.url)) continue;
+          if (!isDedicatedChannel && s.domain && CHANNEL_BRIEFING_DOMAIN_REGEX.test(String(s.domain))) {
+            continue;
+          }
+          seenRecentSourceUrls.add(s.url);
+          recentConversationSources.push({
+            title: s.title,
+            url: s.url,
+            ...(s.domain ? { domain: s.domain } : {}),
+            ...(s.publisherName ? { publisherName: s.publisherName } : {}),
+          });
+          if (recentConversationSources.length >= 16) break;
+        }
       }
+      if (recentConversationSources.length >= 16) break;
     }
-    if (recentConversationSources.length >= 16) break;
   }
 
   const rawContents: any[] = cleanedHistory.map((msg: any, idx: number) => {
@@ -3158,11 +3197,14 @@ export async function sendMessageToGemini(
   if (activeUid && memoryEnabled && advancedSettings.referenceRecordHistory) {
     // Never block chat dispatch waiting on Firestore; use local cache immediately and refresh in background
     void fetchUserMemoriesFromCloud(activeUid).catch(() => {});
-    userMemoriesContext = formatMemoriesForSystemPrompt(
+    const rawMemoriesContext = formatMemoriesForSystemPrompt(
       userMemoriesList,
       trimmedLatest,
       recentContextText
     );
+    userMemoriesContext = isDedicatedChannel
+      ? rawMemoriesContext
+      : stripForexAndNewsMemoriesIfUnrelated(rawMemoriesContext, trimmedLatest);
   }
 
   let effectiveContacts = savedContacts;
@@ -3216,10 +3258,11 @@ export async function sendMessageToGemini(
           agentPermissions: perms,
           savedContacts: effectiveContacts,
           advancedSettings,
-          forceWebSearch: options?.forceWebSearch,
-          channelContext: options?.channelContext,
-          channelThreadContext: channelThreadContext || undefined,
+          forceWebSearch: isDedicatedChannel ? options?.forceWebSearch : (options?.forceWebSearch === true ? true : undefined),
+          channelContext: isDedicatedChannel ? options?.channelContext : undefined,
+          channelThreadContext: isDedicatedChannel && channelThreadContext ? channelThreadContext : undefined,
           recentSources: recentConversationSources,
+          isRegularChat: !isDedicatedChannel,
         }),
         signal: controller.signal,
       });

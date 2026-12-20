@@ -3,6 +3,12 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Mic, Camera, Keyboard, Send, X, Maximize2, Sparkles, Phone, Play, MessageSquare, RotateCcw, MonitorUp, Square, Globe, ChevronDown, ExternalLink, Info } from 'lucide-react';
 import kevin2Url from '../assets/kevin_2.jpg';
 import MarkdownRenderer from './MarkdownRenderer';
+import GeneratedDocumentCard from './GeneratedDocumentCard';
+import {
+  requestDocumentGeneration,
+  resolveDocumentIntentWithFallback,
+} from '../services/documents/clientDocumentFallbackService';
+import type { GeneratedDocumentArtifact } from '../services/documents/documentTypes';
 import { createSmoothTokenStreamer, type SmoothTokenStreamer } from '../utils/smoothTokenStreamer';
 import {
   AttachmentItem,
@@ -11,6 +17,7 @@ import {
   cleanBase64,
   compressImageToAttachment,
   getAgentPermissions,
+  getGeminiApiKeysArray,
   saveAgentPermissions,
   runDeviceAction,
   sendMessageToGemini,
@@ -283,6 +290,7 @@ export default function AssistantOverlay({
   const [liveScreenFrame, setLiveScreenFrame] = useState<string | null>(null);
   const [sources, setSources] = useState<GroundingSource[]>([]);
   const [showSources, setShowSources] = useState(false);
+  const [generatedDocument, setGeneratedDocument] = useState<GeneratedDocumentArtifact | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -680,6 +688,7 @@ export default function AssistantOverlay({
           || text
           || (effectiveAttachment ? '📺 Screen yoherejwe' : '🎤 Voice Note')
       );
+      const previousReplySnapshot = replyText.trim();
       setReplyText('');
       setAction(null);
       setIsLoading(true);
@@ -687,8 +696,45 @@ export default function AssistantOverlay({
       setAttachedImage(null);
       setSources([]);
       setShowSources(false);
+      setGeneratedDocument(null);
 
       overlayStreamerRef.current?.cancel();
+
+      // Hybrid Semantic + Deterministic Document Intent Resolution BEFORE general chat
+      if (!audioBase64 && text) {
+        const docIntent = await resolveDocumentIntentWithFallback({
+          message: text,
+          hasPreviousAssistantResponse: Boolean(previousReplySnapshot),
+          recentMessages: previousReplySnapshot
+            ? [{ sender: 'assistant', text: previousReplySnapshot.slice(0, 350) }]
+            : [],
+          conversationLanguageHint: 'en',
+          customApiKeys: getGeminiApiKeysArray(),
+        });
+        if (docIntent.shouldGenerateFile) {
+          const prevReplyForExport = docIntent.exportsPreviousResponse ? previousReplySnapshot : '';
+          if (docIntent.exportsPreviousResponse && !prevReplyForExport) {
+            setReplyText(
+              docIntent.requestedLanguage === 'rw'
+                ? 'Nta gisubizo cyabanjirije iki kiriho cyo gushyira muri dosiye. Andika ingingo wifuza.'
+                : 'There is no previous response to export yet. Please tell me what topic to include.'
+            );
+            playWhatsAppSound('receive');
+            return;
+          }
+          const docRes = await requestDocumentGeneration({
+            message: text,
+            intentInfo: docIntent,
+            previousAssistantContent: prevReplyForExport,
+            customApiKeys: getGeminiApiKeysArray(),
+          });
+          setReplyText(docRes.message);
+          setGeneratedDocument(docRes.artifact);
+          playWhatsAppSound('receive');
+          return;
+        }
+      }
+
       const streamer = createSmoothTokenStreamer({
         onUpdate: (visible) => setReplyText(visible),
       });
@@ -891,6 +937,7 @@ export default function AssistantOverlay({
     setPromptText('');
     setSources([]);
     setShowSources(false);
+    setGeneratedDocument(null);
     setTimeout(() => textareaRef.current?.focus(), 100);
   };
 
@@ -1222,6 +1269,12 @@ export default function AssistantOverlay({
                 {replyText && (
                   <div className="text-sm leading-relaxed text-gray-800 dark:text-[#e9edef] bg-gray-50 dark:bg-[#202c33]/70 rounded-2xl px-3.5 py-2.5">
                     <MarkdownRenderer content={replyText} sources={sources} />
+                    {generatedDocument && (
+                      <GeneratedDocumentCard
+                        artifact={generatedDocument}
+                        language={generatedDocument.language}
+                      />
+                    )}
                     {sources && sources.length > 0 && (
                       <div className="mt-2 pt-2 border-t border-black/5 dark:border-white/5">
                         <button

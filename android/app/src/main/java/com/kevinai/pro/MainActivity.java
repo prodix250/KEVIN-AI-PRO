@@ -72,6 +72,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(DocumentFilePlugin.class);
         super.onCreate(savedInstanceState);
 
         webFileChooserLauncher = registerForActivityResult(

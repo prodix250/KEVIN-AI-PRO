@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ClipboardEvent,
   type ReactNode,
 } from 'react';
 import { Mic, Send } from 'lucide-react';
@@ -27,6 +28,7 @@ interface ChatComposerInputProps {
   rightModelControl?: ReactNode;
   recordingBar?: ReactNode;
   placeholder?: string;
+  onPaste?: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
 }
 
 function LiveVoiceWaveIcon({ className = 'w-5 h-5' }: { className?: string }) {
@@ -57,6 +59,7 @@ const ChatComposerInput = forwardRef<ChatComposerHandle, ChatComposerInputProps>
       rightModelControl,
       recordingBar,
       placeholder = 'Type a message...',
+      onPaste,
     },
     ref
   ) {
@@ -106,6 +109,7 @@ const ChatComposerInput = forwardRef<ChatComposerHandle, ChatComposerInputProps>
                 onSend(latestTextRef.current);
               }
             }}
+            onPaste={onPaste}
             placeholder={placeholder}
             className="chat-scroll-area w-full min-w-0 px-0.5 py-0.5 bg-transparent text-[15px] sm:text-base font-medium leading-snug focus:outline-none text-gray-900 dark:text-[#e3e3e3] placeholder:text-gray-400 dark:placeholder:text-[#9aa0a6] placeholder:font-normal resize-none max-h-[136px] overflow-y-auto whitespace-pre-wrap break-words"
           />

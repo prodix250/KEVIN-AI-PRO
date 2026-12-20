@@ -464,6 +464,10 @@
           "type": "array",
           "description": "Optional grounding source titles (max 25)."
         },
+        "generatedDocuments": {
+          "type": "array",
+          "description": "Optional list of compact generated document artifact metadata maps (max 10)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -1167,6 +1171,10 @@
           "type": "array",
           "description": "Optional grounding source titles (max 25)."
         },
+        "generatedDocuments": {
+          "type": "array",
+          "description": "Optional list of compact generated document artifact metadata maps (max 10)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -1187,6 +1195,237 @@
         "timestamp",
         "orderIndex",
         "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GeneratedDocumentRecord": {
+      "title": "GeneratedDocumentRecord",
+      "description": "Permanent per-user generated document registry storing artifact metadata, ownership, conversation association, SHA-256 integrity hash, and durable storage location without automatic expiration.",
+      "type": "object",
+      "properties": {
+        "docId": {
+          "type": "string",
+          "description": "Stable unique generated document identifier (doc_<24-hex>).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the document owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chatId": {
+          "type": "string",
+          "description": "Optional associated chat session ID.",
+          "maxLength": 128
+        },
+        "messageId": {
+          "type": "string",
+          "description": "Optional associated assistant message ID.",
+          "maxLength": 128
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Download filename of the generated document.",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "format": {
+          "type": "string",
+          "description": "Generated document output format.",
+          "enum": ["pdf", "docx", "pptx", "xlsx", "txt", "md"],
+          "maxLength": 16
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "MIME type of the generated file.",
+          "maxLength": 128
+        },
+        "sizeBytes": {
+          "type": "number",
+          "description": "Exact byte size of the generated file.",
+          "minimum": 0
+        },
+        "sizeLabel": {
+          "type": "string",
+          "description": "Human-readable formatted file size.",
+          "maxLength": 32
+        },
+        "title": {
+          "type": "string",
+          "description": "Document title.",
+          "maxLength": 240
+        },
+        "templateId": {
+          "type": "string",
+          "description": "Template identifier used during generation.",
+          "maxLength": 64
+        },
+        "templateName": {
+          "type": "string",
+          "description": "Display name of the template used.",
+          "maxLength": 120
+        },
+        "operation": {
+          "type": "string",
+          "description": "Document operation type (e.g. CREATE_DOCUMENT).",
+          "maxLength": 64
+        },
+        "language": {
+          "type": "string",
+          "description": "Document language code.",
+          "maxLength": 16
+        },
+        "valid": {
+          "type": "boolean",
+          "description": "Whether the generated file passed structural validation."
+        },
+        "pageOrSlideOrSheetCount": {
+          "type": "number",
+          "description": "Optional page, slide, or worksheet count.",
+          "minimum": 0
+        },
+        "previewSummary": {
+          "type": "string",
+          "description": "Compact summary displayed alongside the artifact card.",
+          "maxLength": 1000
+        },
+        "outline": {
+          "type": "array",
+          "description": "Optional list of document section headings (max 30)."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "SHA-256 checksum verifying byte integrity of the stored file.",
+          "maxLength": 128
+        },
+        "storageProvider": {
+          "type": "string",
+          "description": "Durable storage backend holding the binary file bytes.",
+          "enum": ["server_disk", "firebase_storage", "firestore_chunks", "indexeddb"],
+          "maxLength": 32
+        },
+        "storagePath": {
+          "type": "string",
+          "description": "Stable storage path or key inside the storage backend.",
+          "maxLength": 500
+        },
+        "previewUrl": {
+          "type": "string",
+          "description": "Permanent authenticated preview endpoint URL.",
+          "maxLength": 1000
+        },
+        "downloadUrl": {
+          "type": "string",
+          "description": "Permanent authenticated download endpoint URL.",
+          "maxLength": 1000
+        },
+        "downloadToken": {
+          "type": "string",
+          "description": "Artifact verification token for direct/legacy retrieval.",
+          "maxLength": 256
+        },
+        "chunkCount": {
+          "type": "number",
+          "description": "Number of binary base64 chunks stored under the chunks subcollection (0 when stored in Firebase Storage).",
+          "minimum": 0,
+          "maximum": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the document record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the document record was last updated."
+        }
+      },
+      "required": [
+        "docId",
+        "userId",
+        "fileName",
+        "format",
+        "mimeType",
+        "sizeBytes",
+        "sizeLabel",
+        "title",
+        "templateId",
+        "templateName",
+        "operation",
+        "language",
+        "valid",
+        "previewSummary",
+        "sha256",
+        "storageProvider",
+        "storagePath",
+        "previewUrl",
+        "downloadUrl",
+        "downloadToken",
+        "chunkCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GeneratedDocumentChunk": {
+      "title": "GeneratedDocumentChunk",
+      "description": "Ordered base64 binary chunk belonging to a permanently stored generated document under /users/{userId}/generatedDocuments/{docId}/chunks/{chunkId}.",
+      "type": "object",
+      "properties": {
+        "chunkId": {
+          "type": "string",
+          "description": "Unique chunk ID matching the chunk index.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "docId": {
+          "type": "string",
+          "description": "Parent generated document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the chunk owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "number",
+          "description": "Zero-based sequential chunk order index.",
+          "minimum": 0
+        },
+        "data": {
+          "type": "string",
+          "description": "Base64-encoded binary segment (<= 500,000 chars).",
+          "minLength": 1,
+          "maxLength": 500000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the chunk was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the chunk was last updated."
+        }
+      },
+      "required": [
+        "chunkId",
+        "docId",
+        "userId",
+        "chunkIndex",
+        "data",
         "createdAt",
         "updatedAt"
       ]
@@ -1228,6 +1467,14 @@
     "/users/{userId}/chatTrash/{trashId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatTrashMessage" },
       "description": "Archived chat messages stored inside a 15-day Trash entry accessible strictly by the owning user."
+    },
+    "/users/{userId}/generatedDocuments/{docId}": {
+      "schema": { "$ref": "#/entities/GeneratedDocumentRecord" },
+      "description": "Permanent per-user generated document registry accessible strictly by the owning user (no automatic expiration)."
+    },
+    "/users/{userId}/generatedDocuments/{docId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/GeneratedDocumentChunk" },
+      "description": "Durable base64 binary chunks backing permanently stored generated documents when Firebase Storage is unavailable."
     },
     "/userSettings/{userId}": {
       "schema": { "$ref": "#/entities/UserSettings" },

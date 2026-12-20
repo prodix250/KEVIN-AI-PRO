@@ -251,6 +251,198 @@ service cloud.firestore {
              data.updatedAt is timestamp;
     }
 
+    function isValidGeneratedDocumentList(items) {
+      return items is list &&
+             items.size() <= 10 &&
+             (items.size() == 0 || (
+               items[0] is map &&
+               items[0].keys().hasAll([
+                 'id',
+                 'downloadToken',
+                 'fileName',
+                 'format',
+                 'mimeType',
+                 'sizeBytes',
+                 'sizeLabel',
+                 'downloadUrl',
+                 'title',
+                 'templateId',
+                 'templateName',
+                 'operation',
+                 'language',
+                 'valid',
+                 'previewSummary',
+                 'createdAt'
+               ]) &&
+               items[0].keys().hasOnly([
+                 'id',
+                 'downloadToken',
+                 'fileName',
+                 'format',
+                 'mimeType',
+                 'sizeBytes',
+                 'sizeLabel',
+                 'downloadUrl',
+                 'previewUrl',
+                 'title',
+                 'templateId',
+                 'templateName',
+                 'operation',
+                 'language',
+                 'valid',
+                 'pageOrSlideOrSheetCount',
+                 'previewSummary',
+                 'outline',
+                 'storageProvider',
+                 'storagePath',
+                 'sha256',
+                 'ownerUid',
+                 'chatId',
+                 'messageId',
+                 'createdAt',
+                 'expiresAt'
+               ]) &&
+               items[0].id is string && items[0].id.size() >= 1 && items[0].id.size() <= 128 &&
+               items[0].downloadToken is string && items[0].downloadToken.size() <= 256 &&
+               items[0].fileName is string && items[0].fileName.size() >= 1 && items[0].fileName.size() <= 240 &&
+               items[0].format is string && items[0].format in ['pdf', 'docx', 'pptx', 'xlsx', 'txt', 'md'] &&
+               items[0].mimeType is string && items[0].mimeType.size() <= 128 &&
+               items[0].sizeBytes is number && items[0].sizeBytes >= 0 &&
+               items[0].sizeLabel is string && items[0].sizeLabel.size() <= 32 &&
+               items[0].downloadUrl is string && items[0].downloadUrl.size() <= 1000 &&
+               (!('previewUrl' in items[0]) || (items[0].previewUrl is string && items[0].previewUrl.size() <= 1000)) &&
+               items[0].title is string && items[0].title.size() <= 240 &&
+               items[0].templateId is string && items[0].templateId.size() <= 64 &&
+               items[0].templateName is string && items[0].templateName.size() <= 120 &&
+               items[0].operation is string && items[0].operation.size() <= 64 &&
+               items[0].language is string && items[0].language.size() <= 16 &&
+               items[0].valid is bool &&
+               (!('pageOrSlideOrSheetCount' in items[0]) || (items[0].pageOrSlideOrSheetCount is number && items[0].pageOrSlideOrSheetCount >= 0)) &&
+               items[0].previewSummary is string && items[0].previewSummary.size() <= 1000 &&
+               (!('outline' in items[0]) || (items[0].outline is list && items[0].outline.size() <= 30 && (items[0].outline.size() == 0 || (items[0].outline[0] is string && items[0].outline[0].size() <= 240)))) &&
+               (!('storageProvider' in items[0]) || (items[0].storageProvider is string && items[0].storageProvider in ['server_disk', 'firebase_storage', 'firestore_chunks', 'indexeddb'])) &&
+               (!('storagePath' in items[0]) || (items[0].storagePath is string && items[0].storagePath.size() <= 500)) &&
+               (!('sha256' in items[0]) || (items[0].sha256 is string && items[0].sha256.size() <= 128)) &&
+               (!('ownerUid' in items[0]) || (items[0].ownerUid is string && items[0].ownerUid.size() <= 128)) &&
+               (!('chatId' in items[0]) || (items[0].chatId is string && items[0].chatId.size() <= 128)) &&
+               (!('messageId' in items[0]) || (items[0].messageId is string && items[0].messageId.size() <= 128)) &&
+               items[0].createdAt is string && items[0].createdAt.size() <= 64 &&
+               (!('expiresAt' in items[0]) || (items[0].expiresAt is string && items[0].expiresAt.size() <= 64))
+             ));
+    }
+
+    function isValidGeneratedDocumentRecord(data, userId, docId) {
+      return data.keys().hasAll([
+               'docId',
+               'userId',
+               'fileName',
+               'format',
+               'mimeType',
+               'sizeBytes',
+               'sizeLabel',
+               'title',
+               'templateId',
+               'templateName',
+               'operation',
+               'language',
+               'valid',
+               'previewSummary',
+               'sha256',
+               'storageProvider',
+               'storagePath',
+               'previewUrl',
+               'downloadUrl',
+               'downloadToken',
+               'chunkCount',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'docId',
+               'userId',
+               'chatId',
+               'messageId',
+               'fileName',
+               'format',
+               'mimeType',
+               'sizeBytes',
+               'sizeLabel',
+               'title',
+               'templateId',
+               'templateName',
+               'operation',
+               'language',
+               'valid',
+               'pageOrSlideOrSheetCount',
+               'previewSummary',
+               'outline',
+               'sha256',
+               'storageProvider',
+               'storagePath',
+               'previewUrl',
+               'downloadUrl',
+               'downloadToken',
+               'chunkCount',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.docId is string && isValidId(data.docId) && data.docId == docId &&
+             data.userId is string && isValidId(data.userId) && data.userId == userId && data.userId == request.auth.uid &&
+             (!('chatId' in data) || (data.chatId is string && data.chatId.size() <= 128)) &&
+             (!('messageId' in data) || (data.messageId is string && data.messageId.size() <= 128)) &&
+             data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 240 &&
+             data.format is string && data.format in ['pdf', 'docx', 'pptx', 'xlsx', 'txt', 'md'] &&
+             data.mimeType is string && data.mimeType.size() <= 128 &&
+             data.sizeBytes is number && data.sizeBytes >= 0 &&
+             data.sizeLabel is string && data.sizeLabel.size() <= 32 &&
+             data.title is string && data.title.size() <= 240 &&
+             data.templateId is string && data.templateId.size() <= 64 &&
+             data.templateName is string && data.templateName.size() <= 120 &&
+             data.operation is string && data.operation.size() <= 64 &&
+             data.language is string && data.language.size() <= 16 &&
+             data.valid is bool &&
+             (!('pageOrSlideOrSheetCount' in data) || (data.pageOrSlideOrSheetCount is number && data.pageOrSlideOrSheetCount >= 0)) &&
+             data.previewSummary is string && data.previewSummary.size() <= 1000 &&
+             (!('outline' in data) || (data.outline is list && data.outline.size() <= 30 && (data.outline.size() == 0 || (data.outline[0] is string && data.outline[0].size() <= 240)))) &&
+             data.sha256 is string && data.sha256.size() <= 128 &&
+             data.storageProvider is string && data.storageProvider in ['server_disk', 'firebase_storage', 'firestore_chunks', 'indexeddb'] &&
+             data.storagePath is string && data.storagePath.size() <= 500 &&
+             data.previewUrl is string && data.previewUrl.size() <= 1000 &&
+             data.downloadUrl is string && data.downloadUrl.size() <= 1000 &&
+             data.downloadToken is string && data.downloadToken.size() <= 256 &&
+             data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 60 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidGeneratedDocumentChunk(data, userId, docId, chunkId) {
+      return data.keys().hasAll([
+               'chunkId',
+               'docId',
+               'userId',
+               'chunkIndex',
+               'data',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'chunkId',
+               'docId',
+               'userId',
+               'chunkIndex',
+               'data',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.chunkId is string && isValidId(data.chunkId) && data.chunkId == chunkId &&
+             data.docId is string && isValidId(data.docId) && data.docId == docId &&
+             data.userId is string && isValidId(data.userId) && data.userId == userId && data.userId == request.auth.uid &&
+             data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex < 60 &&
+             data.data is string && data.data.size() >= 1 && data.data.size() <= 500000 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
     function isValidChatMessage(data, chatId, messageId) {
       return data.keys().hasAll([
                'messageId',
@@ -281,6 +473,7 @@ service cloud.firestore {
                'docFormat',
                'sourceUrls',
                'sourceTitles',
+               'generatedDocuments',
                'createdAt',
                'updatedAt'
              ]) &&
@@ -313,6 +506,7 @@ service cloud.firestore {
              (!('docFormat' in data) || (data.docFormat is string && data.docFormat.size() <= 16)) &&
              (!('sourceUrls' in data) || (data.sourceUrls is list && data.sourceUrls.size() <= 25 && (data.sourceUrls.size() == 0 || (data.sourceUrls[0] is string && data.sourceUrls[0].size() <= 1000)))) &&
              (!('sourceTitles' in data) || (data.sourceTitles is list && data.sourceTitles.size() <= 25 && (data.sourceTitles.size() == 0 || (data.sourceTitles[0] is string && data.sourceTitles[0].size() <= 300)))) &&
+             (!('generatedDocuments' in data) || isValidGeneratedDocumentList(data.generatedDocuments)) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -658,6 +852,7 @@ service cloud.firestore {
                'docFormat',
                'sourceUrls',
                'sourceTitles',
+               'generatedDocuments',
                'createdAt',
                'updatedAt'
              ]) &&
@@ -691,6 +886,7 @@ service cloud.firestore {
              (!('docFormat' in data) || (data.docFormat is string && data.docFormat.size() <= 16)) &&
              (!('sourceUrls' in data) || (data.sourceUrls is list && data.sourceUrls.size() <= 25 && (data.sourceUrls.size() == 0 || (data.sourceUrls[0] is string && data.sourceUrls[0].size() <= 1000)))) &&
              (!('sourceTitles' in data) || (data.sourceTitles is list && data.sourceTitles.size() <= 25 && (data.sourceTitles.size() == 0 || (data.sourceTitles[0] is string && data.sourceTitles[0].size() <= 300)))) &&
+             (!('generatedDocuments' in data) || isValidGeneratedDocumentList(data.generatedDocuments)) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -886,6 +1082,84 @@ service cloud.firestore {
           isValidId(chunkId) &&
           isOwner(userId) &&
           existing().userId == request.auth.uid;
+      }
+
+      // --- Subcollection: /users/{userId}/generatedDocuments/{docId} (Permanent Generated Document Registry) ---
+      match /generatedDocuments/{docId} {
+        allow get: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isOwner(userId) &&
+          (resource == null || existing().userId == request.auth.uid);
+
+        allow list: if isSignedIn() &&
+          isOwner(userId) &&
+          existing().userId == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isOwner(userId) &&
+          isValidGeneratedDocumentRecord(incoming(), userId, docId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isOwner(userId) &&
+          isValidGeneratedDocumentRecord(incoming(), userId, docId) &&
+          existing().userId == request.auth.uid &&
+          incoming().docId == existing().docId &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'chatId',
+            'messageId',
+            'storageProvider',
+            'storagePath',
+            'chunkCount',
+            'updatedAt'
+          ]);
+
+        allow delete: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isOwner(userId) &&
+          existing().userId == request.auth.uid;
+
+        // --- Subcollection: /users/{userId}/generatedDocuments/{docId}/chunks/{chunkId} ---
+        match /chunks/{chunkId} {
+          allow get: if isSignedIn() &&
+            isValidId(userId) &&
+            isValidId(docId) &&
+            isValidId(chunkId) &&
+            isOwner(userId) &&
+            (resource == null || existing().userId == request.auth.uid);
+
+          allow list: if isSignedIn() &&
+            isOwner(userId) &&
+            existing().userId == request.auth.uid;
+
+          allow create: if isSignedIn() &&
+            isValidId(userId) &&
+            isValidId(docId) &&
+            isValidId(chunkId) &&
+            isOwner(userId) &&
+            isValidGeneratedDocumentChunk(incoming(), userId, docId, chunkId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time;
+
+          allow update: if false;
+
+          allow delete: if isSignedIn() &&
+            isValidId(userId) &&
+            isValidId(docId) &&
+            isValidId(chunkId) &&
+            isOwner(userId) &&
+            existing().userId == request.auth.uid;
+        }
       }
 
       // --- Subcollection: /users/{userId}/integrations/{integrationId} (Per-User Cloud Drive/Photos State) ---
@@ -1114,6 +1388,7 @@ service cloud.firestore {
           'forexWatchedPairs',
           'forexLanguage',
           'forexSeenHashes',
+          'createdAt',
           'updatedAt'
         ]);
 
@@ -1158,7 +1433,7 @@ service cloud.firestore {
 
     // --- Collection: /chats/{chatId} (Cloud Chat History Sessions) ---
     match /chats/{chatId} {
-      allow get: if isSignedIn() && isValidId(chatId) && existing().userId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(chatId) && (resource == null || existing().userId == request.auth.uid);
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
 
       allow create: if isSignedIn() &&
@@ -1184,8 +1459,9 @@ service cloud.firestore {
         allow get: if isSignedIn() &&
           isValidId(chatId) &&
           isValidId(messageId) &&
-          existing().userId == request.auth.uid &&
-          get(/databases/$(database)/documents/chats/$(chatId)).data.userId == request.auth.uid;
+          (resource == null || existing().userId == request.auth.uid) &&
+          (!exists(/databases/$(database)/documents/chats/$(chatId)) ||
+           get(/databases/$(database)/documents/chats/$(chatId)).data.userId == request.auth.uid);
 
         allow list: if isSignedIn() && existing().userId == request.auth.uid;
 
@@ -1223,6 +1499,7 @@ service cloud.firestore {
             'docFormat',
             'sourceUrls',
             'sourceTitles',
+            'generatedDocuments',
             'updatedAt'
           ]);
 

@@ -31,6 +31,7 @@ echo.
 echo [3/6] Cleaning stale outputs & building Vite web assets (dist/)...
 taskkill /F /IM "Izi AI.exe" >nul 2>nul
 if exist "dist" rmdir /s /q "dist"
+if exist "electron\dist" rmdir /s /q "electron\dist"
 if exist "electron\dist-electron" rmdir /s /q "electron\dist-electron"
 call npm run build
 if errorlevel 1 (
@@ -79,6 +80,8 @@ if errorlevel 1 (
 echo.
 echo [6/6] Installing Electron dependencies and building Windows .exe installer...
 pushd electron
+if exist "dist" rmdir /s /q "dist"
+if exist "dist-electron" rmdir /s /q "dist-electron"
 call npm install
 if errorlevel 1 (
   popd
@@ -86,7 +89,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-call npx electron-builder --win
+call npx electron-builder --win --clean
 if errorlevel 1 (
   popd
   echo [ERROR] Electron Windows build failed.

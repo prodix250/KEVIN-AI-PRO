@@ -15,7 +15,7 @@ import {
   writeBatch,
   DocumentReference,
 } from 'firebase/firestore';
-import { updateProfile } from 'firebase/auth';
+import { updateProfile, type User } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType } from './firebaseClient';
 import type { AgentPermissions, GeminiKeysPool, GroundingSource } from './geminiService';
 import type { FavoritesState } from './footballNotificationService';
@@ -28,6 +28,11 @@ import {
   normalizeForexWatchedPairs,
   sanitizeForexSeenHashes,
 } from './forexUpdatesConfig';
+import {
+  getMessageGeneratedDocuments,
+  type GeneratedDocumentArtifact,
+} from './documents/documentTypes';
+import { fetchUserGeneratedDocumentsFromCloud } from './documents/durableDocumentClientService';
 
 export type SelectedModelId = 'Kevin pro' | 'Prodix pro' | 'Kevin 1.3 Lite';
 
@@ -115,6 +120,8 @@ export interface CloudChatMessage {
   };
   status?: 'sent' | 'delivered' | 'read';
   sources?: GroundingSource[];
+  generatedDocument?: GeneratedDocumentArtifact;
+  generatedDocuments?: GeneratedDocumentArtifact[];
 }
 
 export interface CloudChatSession {
@@ -304,6 +311,124 @@ const activePendingApiKeysWritesByUid = new Map<string, number>();
 const chatMutationChainByUid = new Map<string, Promise<void>>();
 const chatClearEpochByUid = new Map<string, number>();
 
+export interface PendingCloudSyncSnapshot {
+  pendingChats: Record<string, true>;
+  pendingMessages: Record<string, true>;
+  updatedAt: number;
+}
+
+const PENDING_CLOUD_SYNC_PREFIX = 'izi_pending_cloud_sync_v1_';
+
+function readPendingSyncStorage(uid: string): PendingCloudSyncSnapshot {
+  const empty: PendingCloudSyncSnapshot = { pendingChats: {}, pendingMessages: {}, updatedAt: 0 };
+  if (!uid || typeof window === 'undefined' || !window.localStorage) return empty;
+  try {
+    const raw = window.localStorage.getItem(`${PENDING_CLOUD_SYNC_PREFIX}${uid}`);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<PendingCloudSyncSnapshot>;
+    return {
+      pendingChats: parsed.pendingChats && typeof parsed.pendingChats === 'object' ? { ...parsed.pendingChats } : {},
+      pendingMessages:
+        parsed.pendingMessages && typeof parsed.pendingMessages === 'object' ? { ...parsed.pendingMessages } : {},
+      updatedAt: Number(parsed.updatedAt || 0),
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function writePendingSyncStorage(uid: string, snapshot: PendingCloudSyncSnapshot): void {
+  if (!uid || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const hasChats = Object.keys(snapshot.pendingChats).length > 0;
+    const hasMsgs = Object.keys(snapshot.pendingMessages).length > 0;
+    if (!hasChats && !hasMsgs) {
+      window.localStorage.removeItem(`${PENDING_CLOUD_SYNC_PREFIX}${uid}`);
+      return;
+    }
+    window.localStorage.setItem(`${PENDING_CLOUD_SYNC_PREFIX}${uid}`, JSON.stringify(snapshot));
+  } catch {
+    // Ignore localStorage quota/private mode errors
+  }
+}
+
+export function getPendingCloudSyncSnapshot(uid: string | null | undefined): PendingCloudSyncSnapshot {
+  if (!uid) return { pendingChats: {}, pendingMessages: {}, updatedAt: 0 };
+  return readPendingSyncStorage(uid);
+}
+
+export function markChatMessagesPendingCloudSync(
+  uid: string | null | undefined,
+  chatId: string | number | null | undefined,
+  messageIds: Array<string | number>
+): void {
+  if (!uid || chatId === null || chatId === undefined) return;
+  const chatIdStr = toSafeFirestoreId(chatId);
+  const current = readPendingSyncStorage(uid);
+  current.pendingChats[chatIdStr] = true;
+  for (const msgId of messageIds) {
+    if (msgId === null || msgId === undefined || String(msgId).trim() === '') continue;
+    const msgIdStr = toSafeFirestoreId(msgId);
+    current.pendingMessages[`${chatIdStr}/${msgIdStr}`] = true;
+  }
+  current.updatedAt = Date.now();
+  writePendingSyncStorage(uid, current);
+}
+
+export function unmarkChatMessagesPendingCloudSync(
+  uid: string | null | undefined,
+  chatId: string | number | null | undefined,
+  messageIds: Array<string | number>
+): void {
+  if (!uid || chatId === null || chatId === undefined) return;
+  const chatIdStr = toSafeFirestoreId(chatId);
+  const current = readPendingSyncStorage(uid);
+  let changed = false;
+  for (const msgId of messageIds) {
+    const key = `${chatIdStr}/${toSafeFirestoreId(msgId)}`;
+    if (current.pendingMessages[key]) {
+      delete current.pendingMessages[key];
+      changed = true;
+    }
+  }
+  if (changed) {
+    current.updatedAt = Date.now();
+    writePendingSyncStorage(uid, current);
+  }
+}
+
+export function clearPendingCloudSyncEntries(
+  uid: string | null | undefined,
+  options?: { chatIds?: string[]; messageKeys?: string[]; clearAll?: boolean }
+): void {
+  if (!uid) return;
+  if (options?.clearAll) {
+    writePendingSyncStorage(uid, { pendingChats: {}, pendingMessages: {}, updatedAt: Date.now() });
+    return;
+  }
+  const current = readPendingSyncStorage(uid);
+  let changed = false;
+  for (const msgKey of options?.messageKeys || []) {
+    if (current.pendingMessages[msgKey]) {
+      delete current.pendingMessages[msgKey];
+      changed = true;
+    }
+  }
+  for (const chatIdStr of options?.chatIds || []) {
+    const stillHasPendingMsgs = Object.keys(current.pendingMessages).some((k) =>
+      k.startsWith(`${chatIdStr}/`)
+    );
+    if (!stillHasPendingMsgs && current.pendingChats[chatIdStr]) {
+      delete current.pendingChats[chatIdStr];
+      changed = true;
+    }
+  }
+  if (changed) {
+    current.updatedAt = Date.now();
+    writePendingSyncStorage(uid, current);
+  }
+}
+
 function getChatClearEpoch(uid: string): number {
   return chatClearEpochByUid.get(uid) || 0;
 }
@@ -363,24 +488,96 @@ function ensureCacheForUid(uid: string): void {
   }
 }
 
-export async function fetchUserSettingsFromCloud(uid: string): Promise<UserCloudSettings | null> {
-  if (!uid || !VALID_ID_REGEX.test(uid)) return null;
-  ensureCacheForUid(uid);
+async function ensureAuthenticatedSettingsUser(
+  expectedUid?: string | null,
+  options?: { waitMs?: number; retryDelayMs?: number }
+): Promise<User> {
+  const normalizedExpectedUid = typeof expectedUid === 'string' ? expectedUid.trim() : '';
+  if (normalizedExpectedUid && !VALID_ID_REGEX.test(normalizedExpectedUid)) {
+    throw new Error('INVALID_AUTH_UID');
+  }
 
-  const path = `userSettings/${uid}`;
-  const ref = doc(db, 'userSettings', uid);
+  // Wait for Firebase Auth persistence hydration to complete before reading auth.currentUser
+  const authReadyFn = (auth as { authStateReady?: () => Promise<void> }).authStateReady;
+  if (typeof authReadyFn === 'function') {
+    try {
+      await authReadyFn.call(auth);
+    } catch {
+      // Fall through to currentUser retry polling
+    }
+  }
+
+  const waitMs = Math.max(0, options?.waitMs ?? 1500);
+  const retryDelayMs = Math.max(50, options?.retryDelayMs ?? 150);
+  const deadline = Date.now() + waitMs;
+
+  let activeUser = auth.currentUser;
+  while ((!activeUser || !activeUser.uid) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    activeUser = auth.currentUser;
+  }
+
+  if (!activeUser || !activeUser.uid) {
+    throw new Error('AUTH_REQUIRED');
+  }
+  if (!VALID_ID_REGEX.test(activeUser.uid)) {
+    throw new Error('INVALID_AUTH_UID');
+  }
+  if (normalizedExpectedUid && activeUser.uid !== normalizedExpectedUid) {
+    throw new Error('AUTH_UID_MISMATCH');
+  }
+
+  return activeUser;
+}
+
+function isAuthPermissionError(error: unknown): boolean {
+  const code = String((error as { code?: string })?.code || '').toLowerCase();
+  const msg = String((error as { message?: string })?.message || '').toLowerCase();
+  return (
+    code === 'permission-denied' ||
+    code === 'unauthenticated' ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('unauthenticated')
+  );
+}
+
+export async function fetchUserSettingsFromCloud(uid: string): Promise<UserCloudSettings | null> {
+  let verifiedUser: User;
+  try {
+    verifiedUser = await ensureAuthenticatedSettingsUser(uid, { waitMs: 1200 });
+  } catch {
+    return null;
+  }
+  const verifiedUid = verifiedUser.uid;
+  ensureCacheForUid(verifiedUid);
+
+  const path = `userSettings/${verifiedUid}`;
+  const ref = doc(db, 'userSettings', verifiedUid);
   let snap;
   try {
+    await verifiedUser.getIdToken().catch(() => undefined);
     snap = await getDocFromServer(ref);
   } catch (serverErr) {
-    const code = String((serverErr as { code?: string })?.code || '').toLowerCase();
-    if (code === 'permission-denied') {
-      handleFirestoreError(serverErr, OperationType.GET, path);
-    }
-    try {
-      snap = await getDoc(ref);
-    } catch (cacheErr) {
-      handleFirestoreError(isOfflineFirestoreReadError(serverErr) ? cacheErr : serverErr, OperationType.GET, path);
+    if (isAuthPermissionError(serverErr)) {
+      try {
+        await verifiedUser.getIdToken(true);
+        snap = await getDocFromServer(ref);
+      } catch (retryErr) {
+        if (isAuthPermissionError(retryErr)) {
+          handleFirestoreError(retryErr, OperationType.GET, path);
+        }
+        try {
+          snap = await getDoc(ref);
+        } catch (cacheErr) {
+          handleFirestoreError(isOfflineFirestoreReadError(retryErr) ? cacheErr : retryErr, OperationType.GET, path);
+        }
+      }
+    } else {
+      try {
+        snap = await getDoc(ref);
+      } catch (cacheErr) {
+        handleFirestoreError(isOfflineFirestoreReadError(serverErr) ? cacheErr : serverErr, OperationType.GET, path);
+      }
     }
   }
 
@@ -398,7 +595,7 @@ export async function fetchUserSettingsFromCloud(uid: string): Promise<UserCloud
     typeof rawData.codeFontSize === 'number' &&
     Number.isFinite(rawData.codeFontSize);
 
-  knownSettingsDocUid = uid;
+  knownSettingsDocUid = verifiedUid;
   lastSyncedSettingsSig = hasPersistedFontSizes ? JSON.stringify(normalized) : null;
   return normalized;
 }
@@ -411,171 +608,159 @@ export async function saveUserSettingsToCloud(
   },
   options?: { force?: boolean }
 ): Promise<void> {
-  if (!uid || !VALID_ID_REGEX.test(uid)) {
-    throw new Error('INVALID_AUTH_UID');
-  }
-  if (!auth.currentUser || auth.currentUser.uid !== uid) {
-    throw new Error('AUTH_REQUIRED');
-  }
-  ensureCacheForUid(uid);
+  const initialUser = await ensureAuthenticatedSettingsUser(uid, { waitMs: 1800 });
+  const verifiedUid = initialUser.uid;
+  ensureCacheForUid(verifiedUid);
 
-  const ref = doc(db, 'userSettings', uid);
-  const path = `userSettings/${uid}`;
-
-  let existingData: Partial<UserCloudSettings> = {};
-  try {
-    const existingSnap = await getDoc(ref).catch(async () => await getDocFromServer(ref)).catch(() => null);
-    if (existingSnap && existingSnap.exists()) {
-      existingData = existingSnap.data() as Partial<UserCloudSettings>;
-      knownSettingsDocUid = uid;
-    }
-  } catch {}
-
-  const mergedInput: Partial<UserCloudSettings> = {
-    ...existingData,
+  const partialInput: Partial<UserCloudSettings> = {
     ...settings,
-    autoSend: settings.permissions?.autoSend ?? settings.autoSend ?? existingData.autoSend,
-    autoCall: settings.permissions?.autoCall ?? settings.autoCall ?? existingData.autoCall,
-    autoPlayYouTube: settings.permissions?.autoPlayYouTube ?? settings.autoPlayYouTube ?? existingData.autoPlayYouTube,
-    whatsappAutoReply: settings.permissions?.whatsappAutoReply ?? settings.whatsappAutoReply ?? existingData.whatsappAutoReply,
-    whatsappAutoReplyPausedUntil: settings.permissions?.whatsappAutoReplyPausedUntil ?? settings.whatsappAutoReplyPausedUntil ?? existingData.whatsappAutoReplyPausedUntil,
-    whatsappReplyStyle: settings.permissions?.whatsappReplyStyle ?? settings.permissions?.whatsappReplyStyle ?? existingData.whatsappReplyStyle,
-    favoriteMatches: settings.favorites?.matches ?? settings.favoriteMatches ?? existingData.favoriteMatches,
-    favoriteTeams: settings.favorites?.teams ?? settings.favoriteTeams ?? existingData.favoriteTeams,
-    favoriteLeagues: settings.favorites?.leagues ?? settings.favoriteLeagues ?? existingData.favoriteLeagues,
-    displayName: settings.displayName ?? existingData.displayName,
-    customInstructions: settings.customInstructions ?? existingData.customInstructions,
-    newsCustomInstructions: settings.newsCustomInstructions ?? existingData.newsCustomInstructions,
-    theme: settings.theme ?? existingData.theme,
-    selectedModel: settings.selectedModel ?? existingData.selectedModel,
-    aiMemoryEnabled: settings.aiMemoryEnabled ?? existingData.aiMemoryEnabled,
-    newsEnabled: settings.newsEnabled ?? existingData.newsEnabled,
-    fastAnswers: settings.fastAnswers ?? existingData.fastAnswers,
-    personalizedSuggestions: settings.personalizedSuggestions ?? existingData.personalizedSuggestions,
-    webSearchEnabled: settings.webSearchEnabled ?? existingData.webSearchEnabled,
-    voiceAudioOutput: settings.voiceAudioOutput ?? existingData.voiceAudioOutput,
-    referenceRecordHistory: settings.referenceRecordHistory ?? existingData.referenceRecordHistory,
-    uiFontSize: settings.uiFontSize ?? existingData.uiFontSize,
-    codeFontSize: settings.codeFontSize ?? existingData.codeFontSize,
-    separateLightDarkModes: settings.separateLightDarkModes ?? existingData.separateLightDarkModes,
-    appearanceContrast: settings.appearanceContrast ?? existingData.appearanceContrast,
-    accentColor: settings.accentColor ?? existingData.accentColor,
-    customAccentHex: settings.customAccentHex ?? existingData.customAccentHex,
-    lightAccentColor: settings.lightAccentColor ?? existingData.lightAccentColor,
-    darkAccentColor: settings.darkAccentColor ?? existingData.darkAccentColor,
-    lightCustomAccentHex: settings.lightCustomAccentHex ?? existingData.lightCustomAccentHex,
-    darkCustomAccentHex: settings.darkCustomAccentHex ?? existingData.darkCustomAccentHex,
-    lightFontStyle: settings.lightFontStyle ?? existingData.lightFontStyle,
-    darkFontStyle: settings.darkFontStyle ?? existingData.darkFontStyle,
-    forexMonitorEnabled: false,
-    forexIntervalMinutes: settings.forexIntervalMinutes ?? existingData.forexIntervalMinutes,
-    forexWatchedPairs: settings.forexWatchedPairs ?? existingData.forexWatchedPairs,
-    forexLanguage: settings.forexLanguage ?? existingData.forexLanguage,
-    forexSeenHashes: settings.forexSeenHashes ?? existingData.forexSeenHashes,
+    ...(settings.permissions
+      ? {
+          autoSend: settings.permissions.autoSend,
+          autoCall: settings.permissions.autoCall,
+          autoPlayYouTube: settings.permissions.autoPlayYouTube,
+          whatsappAutoReply: settings.permissions.whatsappAutoReply,
+          whatsappAutoReplyPausedUntil: settings.permissions.whatsappAutoReplyPausedUntil,
+          whatsappReplyStyle: settings.permissions.whatsappReplyStyle,
+        }
+      : {}),
+    ...(settings.favorites
+      ? {
+          favoriteMatches: settings.favorites.matches,
+          favoriteTeams: settings.favorites.teams,
+          favoriteLeagues: settings.favorites.leagues,
+        }
+      : {}),
   };
 
-  const normalized = normalizeCloudSettings(mergedInput);
-
-  const nextSig = JSON.stringify(normalized);
+  const preNormalized = normalizeCloudSettings(partialInput);
+  const preSig = JSON.stringify(preNormalized);
   if (
     !options?.force &&
-    lastSyncedSettingsSig === nextSig &&
-    knownSettingsDocUid === uid &&
-    !hasPendingSettingsSync(uid)
+    lastSyncedSettingsSig === preSig &&
+    knownSettingsDocUid === verifiedUid &&
+    !hasPendingSettingsSync(verifiedUid)
   ) {
     return;
   }
 
-  const prevQueued = latestQueuedSettingsWriteByUid.get(uid);
+  const prevQueued = latestQueuedSettingsWriteByUid.get(verifiedUid);
   const myVersion = ++settingsWriteVersionSeq;
-  latestQueuedSettingsWriteByUid.set(uid, {
+  latestQueuedSettingsWriteByUid.set(verifiedUid, {
     version: myVersion,
-    normalized,
-    sig: nextSig,
+    normalized: preNormalized,
+    sig: preSig,
     force: Boolean(options?.force) || Boolean(prevQueued?.force),
   });
-  activePendingSettingsWritesByUid.set(uid, (activePendingSettingsWritesByUid.get(uid) || 0) + 1);
+  activePendingSettingsWritesByUid.set(
+    verifiedUid,
+    (activePendingSettingsWritesByUid.get(verifiedUid) || 0) + 1
+  );
 
   const runWrite = async (): Promise<void> => {
     try {
-      const latestQueued = latestQueuedSettingsWriteByUid.get(uid);
+      const latestQueued = latestQueuedSettingsWriteByUid.get(verifiedUid);
       if (latestQueued && latestQueued.version > myVersion) {
         // Coalesce: a newer settings payload for this user is already queued right behind us.
         return;
       }
 
-      if (!auth.currentUser || auth.currentUser.uid !== uid) {
-        throw new Error('AUTH_REQUIRED');
-      }
-      ensureCacheForUid(uid);
+      const activeUser = await ensureAuthenticatedSettingsUser(verifiedUid, { waitMs: 1200 });
+      const activeUid = activeUser.uid;
+      ensureCacheForUid(activeUid);
+      await activeUser.getIdToken().catch(() => undefined);
 
-      const targetNormalized = latestQueued ? latestQueued.normalized : normalized;
-      const targetSig = latestQueued ? latestQueued.sig : nextSig;
+      const targetNormalized = latestQueued ? latestQueued.normalized : preNormalized;
+      const targetSig = latestQueued ? latestQueued.sig : preSig;
       const shouldForce = Boolean(options?.force) || Boolean(latestQueued?.force);
 
-      if (!shouldForce && lastSyncedSettingsSig === targetSig && knownSettingsDocUid === uid) {
+      if (!shouldForce && lastSyncedSettingsSig === targetSig && knownSettingsDocUid === activeUid) {
         return;
       }
 
-      const ref = doc(db, 'userSettings', uid);
-      const path = `userSettings/${uid}`;
+      const ref = doc(db, 'userSettings', activeUid);
+      const path = `userSettings/${activeUid}`;
+      let didForceTokenRefresh = false;
+
+      const refreshTokenOnce = async (): Promise<boolean> => {
+        if (didForceTokenRefresh) return false;
+        didForceTokenRefresh = true;
+        try {
+          await activeUser.getIdToken(true);
+          return true;
+        } catch {
+          return false;
+        }
+      };
 
       const readExistingSnapshot = async () => {
         try {
           return await getDocFromServer(ref);
         } catch (serverErr) {
-          const code = String((serverErr as { code?: string })?.code || '').toLowerCase();
-          if (code === 'permission-denied') throw serverErr;
+          if (isAuthPermissionError(serverErr)) {
+            if (await refreshTokenOnce()) {
+              return await getDocFromServer(ref);
+            }
+            throw serverErr;
+          }
           return await getDoc(ref);
         }
       };
 
-      if (knownSettingsDocUid !== uid) {
+      let knownSnapData: Record<string, unknown> | null = null;
+      if (knownSettingsDocUid !== activeUid) {
         try {
           const existingSnap = await readExistingSnapshot();
           if (existingSnap.exists()) {
-            knownSettingsDocUid = uid;
+            knownSettingsDocUid = activeUid;
+            knownSnapData = (existingSnap.data() as Record<string, unknown>) || null;
           }
         } catch (error) {
           handleFirestoreError(error, OperationType.GET, path);
         }
       }
 
+      const extractValidTimestamp = (rawData: Record<string, unknown> | null | undefined): unknown | null => {
+        const rawCreatedAt = rawData?.createdAt;
+        if (
+          rawCreatedAt &&
+          typeof rawCreatedAt === 'object' &&
+          typeof (rawCreatedAt as { toMillis?: unknown }).toMillis === 'function'
+        ) {
+          return rawCreatedAt;
+        }
+        return null;
+      };
+
       const createDoc = async () => {
         await setDoc(ref, {
-          userId: uid,
+          userId: activeUid,
           ...targetNormalized,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        knownSettingsDocUid = uid;
+        knownSettingsDocUid = activeUid;
         lastSyncedSettingsSig = targetSig;
       };
 
-      const setCanonicalDoc = async () => {
-        let preservedCreatedAt: unknown = serverTimestamp();
-        try {
+      const setCanonicalDoc = async (cachedData?: Record<string, unknown> | null) => {
+        let serverData: Record<string, unknown> | null = cachedData ?? null;
+        if (!serverData || !extractValidTimestamp(serverData)) {
           const snap = await readExistingSnapshot();
           if (snap.exists()) {
-            const rawCreatedAt = (snap.data() as Record<string, unknown> | undefined)?.createdAt;
-            if (
-              rawCreatedAt &&
-              typeof rawCreatedAt === 'object' &&
-              typeof (rawCreatedAt as { toMillis?: unknown }).toMillis === 'function'
-            ) {
-              preservedCreatedAt = rawCreatedAt;
-            }
+            serverData = (snap.data() as Record<string, unknown>) || null;
+          } else {
+            serverData = null;
           }
-        } catch {
-          // If reading fails, serverTimestamp() is used when creating/backfilling createdAt.
         }
+        const preservedCreatedAt = extractValidTimestamp(serverData) ?? serverTimestamp();
         await setDoc(ref, {
-          userId: uid,
+          userId: activeUid,
           ...targetNormalized,
           createdAt: preservedCreatedAt,
           updatedAt: serverTimestamp(),
         });
-        knownSettingsDocUid = uid;
+        knownSettingsDocUid = activeUid;
         lastSyncedSettingsSig = targetSig;
       };
 
@@ -584,11 +769,11 @@ export async function saveUserSettingsToCloud(
           ...targetNormalized,
           updatedAt: serverTimestamp(),
         });
-        knownSettingsDocUid = uid;
+        knownSettingsDocUid = activeUid;
         lastSyncedSettingsSig = targetSig;
       };
 
-      if (knownSettingsDocUid === uid) {
+      if (knownSettingsDocUid === activeUid) {
         try {
           await updateExistingDoc();
         } catch (error: any) {
@@ -601,13 +786,20 @@ export async function saveUserSettingsToCloud(
               handleFirestoreError(createErr, OperationType.CREATE, path);
             }
           } else if (
-            errCode === 'permission-denied' ||
+            isAuthPermissionError(error) ||
             errCode === 'invalid-argument' ||
-            errCode === 'failed-precondition' ||
-            errMsg.includes('Missing or insufficient permissions')
+            errCode === 'failed-precondition'
           ) {
+            if (isAuthPermissionError(error) && (await refreshTokenOnce())) {
+              try {
+                await updateExistingDoc();
+                return;
+              } catch {
+                // Fall through to canonical overwrite below
+              }
+            }
             try {
-              await setCanonicalDoc();
+              await setCanonicalDoc(knownSnapData);
             } catch (healErr) {
               handleFirestoreError(healErr, OperationType.UPDATE, path);
             }
@@ -620,12 +812,10 @@ export async function saveUserSettingsToCloud(
           await createDoc();
         } catch (error: any) {
           const errCode = String(error?.code || '').toLowerCase();
-          const errMsg = String(error?.message || '');
-          if (
-            errCode === 'already-exists' ||
-            errCode === 'permission-denied' ||
-            errMsg.includes('Missing or insufficient permissions')
-          ) {
+          if (errCode === 'already-exists' || isAuthPermissionError(error)) {
+            if (isAuthPermissionError(error)) {
+              await refreshTokenOnce();
+            }
             try {
               await setCanonicalDoc();
               return;
@@ -637,14 +827,14 @@ export async function saveUserSettingsToCloud(
         }
       }
     } finally {
-      if (latestQueuedSettingsWriteByUid.get(uid)?.version === myVersion) {
-        latestQueuedSettingsWriteByUid.delete(uid);
+      if (latestQueuedSettingsWriteByUid.get(verifiedUid)?.version === myVersion) {
+        latestQueuedSettingsWriteByUid.delete(verifiedUid);
       }
-      const remaining = Math.max(0, (activePendingSettingsWritesByUid.get(uid) || 1) - 1);
+      const remaining = Math.max(0, (activePendingSettingsWritesByUid.get(verifiedUid) || 1) - 1);
       if (remaining === 0) {
-        activePendingSettingsWritesByUid.delete(uid);
+        activePendingSettingsWritesByUid.delete(verifiedUid);
       } else {
-        activePendingSettingsWritesByUid.set(uid, remaining);
+        activePendingSettingsWritesByUid.set(verifiedUid, remaining);
       }
     }
   };
@@ -884,7 +1074,148 @@ export async function saveUserApiKeysToCloud(
   await task;
 }
 
-function buildMessageCloudFields(msg: CloudChatMessage, orderIndex: number) {
+export function serializeGeneratedArtifactForCloud(
+  artifact: GeneratedDocumentArtifact
+): Record<string, unknown> | null {
+  if (!artifact || !artifact.id || !artifact.fileName) return null;
+  const format = ['pdf', 'docx', 'pptx', 'xlsx', 'txt', 'md'].includes(artifact.format)
+    ? artifact.format
+    : 'pdf';
+  const count = artifact.pageOrSlideOrSheetCount ?? artifact.validation?.pageOrSlideOrSheetCount;
+  const entry: Record<string, unknown> = {
+    id: String(artifact.id).slice(0, 128),
+    downloadToken: String(artifact.downloadToken || '').slice(0, 256),
+    fileName: String(artifact.fileName).slice(0, 240),
+    format,
+    mimeType: String(artifact.mimeType || 'application/octet-stream').slice(0, 128),
+    sizeBytes: Math.max(0, Math.round(Number(artifact.sizeBytes) || 0)),
+    sizeLabel: String(artifact.sizeLabel || '').slice(0, 32),
+    downloadUrl: String(artifact.downloadUrl || '').slice(0, 1000),
+    title: String(artifact.title || artifact.fileName).slice(0, 240),
+    templateId: String(artifact.templateId || 'business_report').slice(0, 64),
+    templateName: String(artifact.templateName || 'Standard').slice(0, 120),
+    operation: String(artifact.operation || 'CREATE_DOCUMENT').slice(0, 64),
+    language: String(artifact.language || 'en').slice(0, 16),
+    valid: Boolean(artifact.validation?.valid),
+    previewSummary: String(artifact.previewSummary || '').slice(0, 1000),
+    createdAt: String(artifact.createdAt || new Date().toISOString()).slice(0, 64),
+  };
+  if (artifact.previewUrl) entry.previewUrl = String(artifact.previewUrl).slice(0, 1000);
+  if (artifact.storageProvider) entry.storageProvider = artifact.storageProvider;
+  if (artifact.storagePath) entry.storagePath = String(artifact.storagePath).slice(0, 500);
+  if (artifact.sha256) entry.sha256 = String(artifact.sha256).slice(0, 128);
+  if (artifact.ownerUid) entry.ownerUid = String(artifact.ownerUid).slice(0, 128);
+  if (artifact.chatId) entry.chatId = String(artifact.chatId).slice(0, 128);
+  if (artifact.messageId) entry.messageId = String(artifact.messageId).slice(0, 128);
+  if (artifact.expiresAt) entry.expiresAt = String(artifact.expiresAt).slice(0, 64);
+  if (typeof count === 'number' && Number.isFinite(count) && count >= 0) {
+    entry.pageOrSlideOrSheetCount = Math.round(count);
+  }
+  if (Array.isArray(artifact.outline) && artifact.outline.length > 0) {
+    entry.outline = artifact.outline
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .slice(0, 30)
+      .map((item) => item.trim().slice(0, 240));
+  }
+  return entry;
+}
+
+export function restoreGeneratedDocumentsFromCloud(raw: unknown): GeneratedDocumentArtifact[] {
+  if (!Array.isArray(raw)) return [];
+  const restored: GeneratedDocumentArtifact[] = [];
+  for (const item of raw.slice(0, 10)) {
+    if (!item || typeof item !== 'object') continue;
+    const d = item as Record<string, unknown>;
+    const id = typeof d.id === 'string' ? d.id.trim() : '';
+    const fileName = typeof d.fileName === 'string' ? d.fileName.trim() : '';
+    if (!id || !fileName) continue;
+    const format = (['pdf', 'docx', 'pptx', 'xlsx', 'txt', 'md'].includes(String(d.format))
+      ? String(d.format)
+      : 'pdf') as GeneratedDocumentArtifact['format'];
+    const sizeBytes = Math.max(0, Number(d.sizeBytes) || 0);
+    const count =
+      typeof d.pageOrSlideOrSheetCount === 'number' && Number.isFinite(d.pageOrSlideOrSheetCount)
+        ? Math.max(0, Math.round(d.pageOrSlideOrSheetCount))
+        : undefined;
+    const valid = Boolean(d.valid);
+    restored.push({
+      id,
+      downloadToken: String(d.downloadToken || ''),
+      fileName,
+      format,
+      mimeType: String(d.mimeType || 'application/octet-stream'),
+      sizeBytes,
+      sizeLabel: String(d.sizeLabel || ''),
+      downloadUrl: String(d.downloadUrl || ''),
+      ...(typeof d.previewUrl === 'string' && d.previewUrl ? { previewUrl: d.previewUrl } : {}),
+      title: String(d.title || fileName),
+      templateId: String(d.templateId || 'business_report') as GeneratedDocumentArtifact['templateId'],
+      templateName: String(d.templateName || 'Standard'),
+      operation: String(d.operation || 'CREATE_DOCUMENT') as GeneratedDocumentArtifact['operation'],
+      language: String(d.language || 'en'),
+      ...(count !== undefined ? { pageOrSlideOrSheetCount: count } : {}),
+      validation: {
+        valid,
+        format,
+        fileSizeBytes: sizeBytes,
+        ...(count !== undefined ? { pageOrSlideOrSheetCount: count } : {}),
+        errors: [],
+        warnings: [],
+      },
+      previewSummary: String(d.previewSummary || ''),
+      outline: Array.isArray(d.outline)
+        ? d.outline.filter((x): x is string => typeof x === 'string')
+        : [],
+      createdAt: String(d.createdAt || ''),
+      expiresAt: typeof d.expiresAt === 'string' && d.expiresAt ? d.expiresAt : null,
+      ...(typeof d.storageProvider === 'string' && d.storageProvider
+        ? { storageProvider: d.storageProvider as GeneratedDocumentArtifact['storageProvider'] }
+        : {}),
+      ...(typeof d.storagePath === 'string' && d.storagePath ? { storagePath: d.storagePath } : {}),
+      ...(typeof d.sha256 === 'string' && d.sha256 ? { sha256: d.sha256 } : {}),
+      ...(typeof d.ownerUid === 'string' && d.ownerUid ? { ownerUid: d.ownerUid } : {}),
+      ...(typeof d.chatId === 'string' && d.chatId ? { chatId: d.chatId } : {}),
+      ...(typeof d.messageId === 'string' && d.messageId ? { messageId: d.messageId } : {}),
+    });
+  }
+  return restored;
+}
+
+export function mergeGeneratedArtifacts(
+  primary: GeneratedDocumentArtifact[] | undefined,
+  secondary: GeneratedDocumentArtifact[] | undefined
+): GeneratedDocumentArtifact[] {
+  const byId = new Map<string, GeneratedDocumentArtifact>();
+  const addOrMerge = (item: GeneratedDocumentArtifact | undefined) => {
+    if (!item || !item.id) return;
+    const prev = byId.get(item.id);
+    if (!prev) {
+      byId.set(item.id, item);
+      return;
+    }
+    byId.set(item.id, {
+      ...item,
+      ...prev,
+      downloadToken: prev.downloadToken || item.downloadToken,
+      downloadUrl: prev.downloadUrl || item.downloadUrl,
+      previewUrl: prev.previewUrl || item.previewUrl,
+      storageProvider: prev.storageProvider || item.storageProvider,
+      storagePath: prev.storagePath || item.storagePath,
+      sha256: prev.sha256 || item.sha256,
+      ownerUid: prev.ownerUid || item.ownerUid,
+      chatId: prev.chatId || item.chatId,
+      messageId: prev.messageId || item.messageId,
+      pageOrSlideOrSheetCount: prev.pageOrSlideOrSheetCount ?? item.pageOrSlideOrSheetCount,
+      outline: prev.outline && prev.outline.length > 0 ? prev.outline : item.outline,
+      previewSummary: prev.previewSummary || item.previewSummary,
+    });
+  };
+  for (const item of primary || []) addOrMerge(item);
+  for (const item of secondary || []) addOrMerge(item);
+  return Array.from(byId.values()).slice(0, 10);
+}
+
+export function buildMessageCloudFields(msg: CloudChatMessage, orderIndex: number) {
   const sender: 'user' | 'kevin' = msg.sender === 'user' ? 'user' : 'kevin';
   const status: 'sent' | 'delivered' | 'read' =
     msg.status === 'sent' || msg.status === 'delivered' ? msg.status : 'read';
@@ -919,6 +1250,14 @@ function buildMessageCloudFields(msg: CloudChatMessage, orderIndex: number) {
     }
   }
 
+  const artifacts = getMessageGeneratedDocuments(msg)
+    .slice(0, 10)
+    .map(serializeGeneratedArtifactForCloud)
+    .filter((a): a is Record<string, unknown> => Boolean(a));
+  if (artifacts.length > 0) {
+    optionalFields.generatedDocuments = artifacts;
+  }
+
   return {
     sender,
     text,
@@ -934,11 +1273,24 @@ export async function fetchUserChatsFromCloud(uid: string): Promise<CloudChatSes
   ensureCacheForUid(uid);
 
   const chatsQ = query(collection(db, 'chats'), where('userId', '==', uid));
-  let chatsSnap;
-  try {
-    chatsSnap = await getDocs(chatsQ);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'chats');
+  const [chatsSnap, userGeneratedDocs] = await Promise.all([
+    getDocs(chatsQ).catch((error) => {
+      handleFirestoreError(error, OperationType.LIST, 'chats');
+    }),
+    fetchUserGeneratedDocumentsFromCloud(uid).catch(() => [] as GeneratedDocumentArtifact[]),
+  ]);
+
+  const registryDocsByChatAndMsg = new Map<string, GeneratedDocumentArtifact[]>();
+  const registryDocsByMsgOnly = new Map<string, GeneratedDocumentArtifact[]>();
+  for (const genDoc of userGeneratedDocs) {
+    const safeMsgId = genDoc.messageId ? toSafeFirestoreId(genDoc.messageId) : '';
+    const safeChatId = genDoc.chatId ? toSafeFirestoreId(genDoc.chatId) : '';
+    if (safeChatId && safeMsgId) {
+      const key = `${safeChatId}/${safeMsgId}`;
+      registryDocsByChatAndMsg.set(key, [...(registryDocsByChatAndMsg.get(key) || []), genDoc]);
+    } else if (safeMsgId) {
+      registryDocsByMsgOnly.set(safeMsgId, [...(registryDocsByMsgOnly.get(safeMsgId) || []), genDoc]);
+    }
   }
 
   const sessions = await Promise.all(
@@ -992,6 +1344,7 @@ export async function fetchUserChatsFromCloud(uid: string): Promise<CloudChatSes
       const messages: CloudChatMessage[] = sortedMsgDocs.map((mDoc, idx) => {
         const m = mDoc.data() as Record<string, any>;
         const msgId = String(m.messageId || mDoc.id);
+        const safeMsgId = toSafeFirestoreId(msgId);
         const sender: 'user' | 'kevin' = m.sender === 'user' ? 'user' : 'kevin';
         const status: 'sent' | 'delivered' | 'read' =
           m.status === 'sent' || m.status === 'delivered' ? m.status : 'read';
@@ -1023,12 +1376,31 @@ export async function fetchUserChatsFromCloud(uid: string): Promise<CloudChatSes
             title: String(titles[sIdx] || url),
           }));
         }
+        const docsOnMessage = restoreGeneratedDocumentsFromCloud(m.generatedDocuments);
+        if (docsOnMessage.length > 0) {
+          restoredMsg.generatedDocument = docsOnMessage[0];
+          restoredMsg.generatedDocuments = docsOnMessage;
+        }
 
+        // Signature tracks exact state stored inside the message document so recovery backfill stays accurate
         const built = buildMessageCloudFields(restoredMsg, Number(m.orderIndex ?? idx));
         syncedMessageSignatures.set(
-          `${chatIdStr}/${toSafeFirestoreId(msgId)}`,
+          `${chatIdStr}/${safeMsgId}`,
           JSON.stringify(built)
         );
+
+        const registryMatches = [
+          ...(registryDocsByChatAndMsg.get(`${chatIdStr}/${safeMsgId}`) || []),
+          ...(registryDocsByMsgOnly.get(safeMsgId) || []),
+        ];
+        if (registryMatches.length > 0) {
+          const mergedDocs = mergeGeneratedArtifacts(docsOnMessage, registryMatches);
+          if (mergedDocs.length > 0) {
+            restoredMsg.generatedDocument = mergedDocs[0];
+            restoredMsg.generatedDocuments = mergedDocs;
+          }
+        }
+
         return restoredMsg;
       });
 
@@ -1047,11 +1419,179 @@ export async function fetchUserChatsFromCloud(uid: string): Promise<CloudChatSes
   return sessions.sort((a, b) => (b.timestamp || b.id) - (a.timestamp || a.id));
 }
 
+export function mergeCloudAndLocalChatSessions(
+  uid: string,
+  cloudChats: CloudChatSession[],
+  localSessions: CloudChatSession[],
+  options?: {
+    includeUnsyncedLocalSessions?: boolean;
+    pendingOverride?: PendingCloudSyncSnapshot;
+  }
+): { mergedSessions: CloudChatSession[]; hasPendingLocalChanges: boolean } {
+  const pending = options?.pendingOverride || getPendingCloudSyncSnapshot(uid);
+  const includeUnsynced = Boolean(options?.includeUnsyncedLocalSessions);
+  const localByChatId = new Map<string, CloudChatSession>();
+  for (const local of localSessions) {
+    localByChatId.set(toSafeFirestoreId(local.id), local);
+  }
+
+  let hasPendingLocalChanges = false;
+  const mergedSessions: CloudChatSession[] = [];
+  const handledChatIds = new Set<string>();
+
+  for (const cloudChat of cloudChats) {
+    const chatIdStr = toSafeFirestoreId(cloudChat.id);
+    handledChatIds.add(chatIdStr);
+    const localChat = localByChatId.get(chatIdStr);
+    if (!localChat) {
+      mergedSessions.push(cloudChat);
+      continue;
+    }
+
+    const localMsgs = Array.isArray(localChat.messages) ? localChat.messages : [];
+    const localMsgById = new Map<string, CloudChatMessage>();
+    for (const lm of localMsgs) {
+      localMsgById.set(toSafeFirestoreId(lm.id), lm);
+    }
+
+    const seenMsgIds = new Set<string>();
+    const mergedMessages: CloudChatMessage[] = cloudChat.messages.map((cloudMsg) => {
+      const msgIdStr = toSafeFirestoreId(cloudMsg.id);
+      seenMsgIds.add(msgIdStr);
+      const localMsg = localMsgById.get(msgIdStr);
+      if (!localMsg) return cloudMsg;
+
+      const cloudDocs = getMessageGeneratedDocuments(cloudMsg);
+      const localDocs = getMessageGeneratedDocuments(localMsg);
+      const isMsgPending = Boolean(pending.pendingMessages[`${chatIdStr}/${msgIdStr}`]);
+      const combinedDocs = mergeGeneratedArtifacts(
+        isMsgPending ? localDocs : cloudDocs,
+        isMsgPending ? cloudDocs : localDocs
+      );
+
+      if (isMsgPending && localMsg.text && localMsg.text !== cloudMsg.text) {
+        hasPendingLocalChanges = true;
+      } else if (combinedDocs.length > cloudDocs.length) {
+        hasPendingLocalChanges = true;
+      }
+
+      const preferredText = isMsgPending && localMsg.text ? localMsg.text : cloudMsg.text;
+      const mergedMsg: CloudChatMessage = {
+        ...cloudMsg,
+        text: preferredText,
+      };
+      if (combinedDocs.length > 0) {
+        mergedMsg.generatedDocument = combinedDocs[0];
+        mergedMsg.generatedDocuments = combinedDocs;
+      }
+      return mergedMsg;
+    });
+
+    for (const localMsg of localMsgs) {
+      const msgIdStr = toSafeFirestoreId(localMsg.id);
+      if (seenMsgIds.has(msgIdStr)) continue;
+      const isMsgPending = Boolean(pending.pendingMessages[`${chatIdStr}/${msgIdStr}`]);
+      if (isMsgPending || includeUnsynced) {
+        mergedMessages.push(localMsg);
+        seenMsgIds.add(msgIdStr);
+        hasPendingLocalChanges = true;
+      }
+    }
+
+    const isChatPending = Boolean(pending.pendingChats[chatIdStr]);
+    const useLocalTitle =
+      isChatPending &&
+      localChat.title &&
+      localChat.title !== 'New Chat' &&
+      cloudChat.title === 'New Chat';
+
+    mergedSessions.push({
+      ...cloudChat,
+      title: useLocalTitle ? localChat.title : cloudChat.title,
+      timestamp: Math.max(cloudChat.timestamp || 0, isChatPending ? localChat.timestamp || 0 : 0),
+      messages: mergedMessages,
+    });
+  }
+
+  for (const localChat of localSessions) {
+    const chatIdStr = toSafeFirestoreId(localChat.id);
+    if (handledChatIds.has(chatIdStr)) continue;
+    const isChatPending = Boolean(pending.pendingChats[chatIdStr]);
+    const hasPendingMsg = (localChat.messages || []).some((m) =>
+      Boolean(pending.pendingMessages[`${chatIdStr}/${toSafeFirestoreId(m.id)}`])
+    );
+
+    if (
+      (localChat.messages.length === 0 && !localChat.isPinned) ||
+      isChatPending ||
+      hasPendingMsg ||
+      (includeUnsynced && localChat.messages.length > 0)
+    ) {
+      mergedSessions.push(localChat);
+      if (localChat.messages.length > 0 || localChat.isPinned) {
+        hasPendingLocalChanges = true;
+      }
+    }
+  }
+
+  mergedSessions.sort((a, b) => (b.timestamp || b.id) - (a.timestamp || a.id));
+  return { mergedSessions, hasPendingLocalChanges };
+}
+
 interface PendingBatchOp {
   type: 'set' | 'update' | 'delete';
   ref: DocumentReference;
   data?: Record<string, unknown>;
+  createData?: Record<string, unknown>;
+  updateData?: Record<string, unknown>;
+  isParentChat?: boolean;
   onSuccess?: () => void;
+}
+
+async function resolveAndCommitSingleWriteOp(op: PendingBatchOp): Promise<void> {
+  if (op.type === 'delete') {
+    await deleteDoc(op.ref);
+    op.onSuccess?.();
+    return;
+  }
+
+  const executePrimary = async () => {
+    if (op.type === 'set' && op.data) {
+      await setDoc(op.ref, op.data);
+    } else if (op.type === 'update' && op.data) {
+      await updateDoc(op.ref, op.data);
+    }
+  };
+
+  try {
+    await executePrimary();
+    op.onSuccess?.();
+  } catch (err: any) {
+    const code = String(err?.code || '').toLowerCase();
+    const msg = String(err?.message || '').toLowerCase();
+    const isConflict =
+      code === 'permission-denied' ||
+      code === 'already-exists' ||
+      code === 'not-found' ||
+      msg.includes('no document to update') ||
+      msg.includes('missing or insufficient permissions');
+    if (!isConflict || (!op.updateData && !op.createData)) {
+      throw err;
+    }
+
+    const snap = await getDocFromServer(op.ref).catch(() => getDoc(op.ref));
+    if (snap.exists() && op.updateData) {
+      await updateDoc(op.ref, op.updateData);
+      op.onSuccess?.();
+      return;
+    }
+    if (!snap.exists() && op.createData) {
+      await setDoc(op.ref, op.createData);
+      op.onSuccess?.();
+      return;
+    }
+    throw err;
+  }
 }
 
 async function commitBatchedOps(ops: PendingBatchOp[], opType: OperationType, path: string): Promise<void> {
@@ -1073,7 +1613,36 @@ async function commitBatchedOps(ops: PendingBatchOp[], opType: OperationType, pa
         op.onSuccess?.();
       }
     } catch (error) {
-      handleFirestoreError(error, opType, path);
+      const parentOps = chunk.filter((op) => op.isParentChat);
+      const otherOps = chunk.filter((op) => !op.isParentChat);
+      let firstError: unknown = null;
+      let anySucceeded = false;
+
+      for (const op of parentOps) {
+        try {
+          await resolveAndCommitSingleWriteOp(op);
+          anySucceeded = true;
+        } catch (singleErr) {
+          if (!firstError) firstError = singleErr;
+        }
+      }
+
+      const settled = await Promise.allSettled(
+        otherOps.map((op) => resolveAndCommitSingleWriteOp(op))
+      );
+      for (const res of settled) {
+        if (res.status === 'fulfilled') {
+          anySucceeded = true;
+        } else if (!firstError) {
+          firstError = res.reason;
+        }
+      }
+
+      if (firstError && !anySucceeded) {
+        handleFirestoreError(firstError || error, opType, path);
+      } else if (firstError) {
+        console.warn(`Partial resilient commit warning at ${path}:`, firstError);
+      }
     }
   }
 }
@@ -1132,26 +1701,13 @@ async function commitDeletesResilient(
   }
 }
 
-export async function syncChatSessionsToCloud(
+function buildOpsForChatSessions(
   uid: string,
-  sessions: CloudChatSession[]
-): Promise<void> {
-  if (!uid || !VALID_ID_REGEX.test(uid)) return;
-  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
-  const capturedEpoch = getChatClearEpoch(uid);
-
-  const nonSystemSessions = sessions.filter((s) => !s.isNewsChannel && !s.isForexChannel);
-  const hasAnyActiveMessages = nonSystemSessions.some((s) => Array.isArray(s.messages) && s.messages.length > 0);
-  if (nonSystemSessions.length <= 1 && !hasAnyActiveMessages) {
-    return;
-  }
-
-  await enqueueChatMutation(uid, async () => {
-    if (!auth.currentUser || auth.currentUser.uid !== uid) return;
-    if (capturedEpoch !== getChatClearEpoch(uid)) return;
-    ensureCacheForUid(uid);
-
-    const ops: PendingBatchOp[] = [];
+  sessions: CloudChatSession[],
+  committedChatIds: string[],
+  committedMsgKeys: string[]
+): PendingBatchOp[] {
+  const ops: PendingBatchOp[] = [];
 
   for (const session of sessions) {
     const chatIdStr = toSafeFirestoreId(session.id);
@@ -1177,39 +1733,53 @@ export async function syncChatSessionsToCloud(
       pinnedAt: safePinnedAt,
     });
     const chatRef = doc(db, 'chats', chatIdStr);
+    const chatCreateData: Record<string, unknown> = {
+      chatId: chatIdStr,
+      userId: uid,
+      title: safeTitle,
+      timestamp: safeTimestamp,
+      isNewsChannel,
+      ...(isForexChannel ? { isForexChannel: true } : {}),
+      isPinned,
+      pinnedAt: safePinnedAt,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    const chatUpdateData: Record<string, unknown> = {
+      title: safeTitle,
+      timestamp: safeTimestamp,
+      isNewsChannel,
+      ...(isForexChannel ? { isForexChannel: true } : {}),
+      isPinned,
+      pinnedAt: safePinnedAt,
+      updatedAt: serverTimestamp(),
+    };
 
     if (!isKnownChat) {
       ops.push({
         type: 'set',
         ref: chatRef,
-        data: {
-          chatId: chatIdStr,
-          userId: uid,
-          title: safeTitle,
-          timestamp: safeTimestamp,
-          isNewsChannel,
-          ...(isForexChannel ? { isForexChannel: true } : {}),
-          isPinned,
-          pinnedAt: safePinnedAt,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+        data: chatCreateData,
+        createData: chatCreateData,
+        updateData: chatUpdateData,
+        isParentChat: true,
+        onSuccess: () => {
+          syncedChatSignatures.set(chatIdStr, chatSig);
+          committedChatIds.push(chatIdStr);
         },
-        onSuccess: () => syncedChatSignatures.set(chatIdStr, chatSig),
       });
     } else if (syncedChatSignatures.get(chatIdStr) !== chatSig) {
       ops.push({
         type: 'update',
         ref: chatRef,
-        data: {
-          title: safeTitle,
-          timestamp: safeTimestamp,
-          isNewsChannel,
-          ...(isForexChannel ? { isForexChannel: true } : {}),
-          isPinned,
-          pinnedAt: safePinnedAt,
-          updatedAt: serverTimestamp(),
+        data: chatUpdateData,
+        createData: chatCreateData,
+        updateData: chatUpdateData,
+        isParentChat: true,
+        onSuccess: () => {
+          syncedChatSignatures.set(chatIdStr, chatSig);
+          committedChatIds.push(chatIdStr);
         },
-        onSuccess: () => syncedChatSignatures.set(chatIdStr, chatSig),
       });
     }
 
@@ -1221,52 +1791,131 @@ export async function syncChatSessionsToCloud(
       const msgSig = JSON.stringify(built);
 
       if (syncedMessageSignatures.get(cacheKey) === msgSig) {
+        committedMsgKeys.push(cacheKey);
+        committedChatIds.push(chatIdStr);
         continue;
       }
 
       const msgRef = doc(db, 'chats', chatIdStr, 'messages', msgIdStr);
       const isKnownMsg = syncedMessageSignatures.has(cacheKey);
+      const msgCreateData: Record<string, unknown> = {
+        messageId: msgIdStr,
+        chatId: chatIdStr,
+        userId: uid,
+        sender: built.sender,
+        text: built.text,
+        timestamp: built.timestamp,
+        orderIndex: built.orderIndex,
+        status: built.status,
+        ...built.optionalFields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      const msgUpdateData: Record<string, unknown> = {
+        text: built.text,
+        status: built.status,
+        timestamp: built.timestamp,
+        orderIndex: built.orderIndex,
+        ...built.optionalFields,
+        updatedAt: serverTimestamp(),
+      };
 
       if (!isKnownMsg) {
         ops.push({
           type: 'set',
           ref: msgRef,
-          data: {
-            messageId: msgIdStr,
-            chatId: chatIdStr,
-            userId: uid,
-            sender: built.sender,
-            text: built.text,
-            timestamp: built.timestamp,
-            orderIndex: built.orderIndex,
-            status: built.status,
-            ...built.optionalFields,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
+          data: msgCreateData,
+          createData: msgCreateData,
+          updateData: msgUpdateData,
+          onSuccess: () => {
+            syncedMessageSignatures.set(cacheKey, msgSig);
+            committedMsgKeys.push(cacheKey);
+            committedChatIds.push(chatIdStr);
           },
-          onSuccess: () => syncedMessageSignatures.set(cacheKey, msgSig),
         });
       } else {
         ops.push({
           type: 'update',
           ref: msgRef,
-          data: {
-            text: built.text,
-            status: built.status,
-            timestamp: built.timestamp,
-            orderIndex: built.orderIndex,
-            ...built.optionalFields,
-            updatedAt: serverTimestamp(),
+          data: msgUpdateData,
+          createData: msgCreateData,
+          updateData: msgUpdateData,
+          onSuccess: () => {
+            syncedMessageSignatures.set(cacheKey, msgSig);
+            committedMsgKeys.push(cacheKey);
+            committedChatIds.push(chatIdStr);
           },
-          onSuccess: () => syncedMessageSignatures.set(cacheKey, msgSig),
         });
       }
     }
   }
 
+  return ops;
+}
+
+export async function syncChatSessionsToCloud(
+  uid: string,
+  sessions: CloudChatSession[]
+): Promise<void> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return;
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  const capturedEpoch = getChatClearEpoch(uid);
+
+  const nonSystemSessions = sessions.filter((s) => !s.isNewsChannel && !s.isForexChannel);
+  const hasAnyActiveMessages = nonSystemSessions.some((s) => Array.isArray(s.messages) && s.messages.length > 0);
+  if (nonSystemSessions.length <= 1 && !hasAnyActiveMessages) {
+    return;
+  }
+
+  await enqueueChatMutation(uid, async () => {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+    if (capturedEpoch !== getChatClearEpoch(uid)) return;
+    ensureCacheForUid(uid);
+
+    const committedChatIds: string[] = [];
+    const committedMsgKeys: string[] = [];
+    const ops = buildOpsForChatSessions(uid, sessions, committedChatIds, committedMsgKeys);
+
     if (ops.length > 0) {
       if (capturedEpoch !== getChatClearEpoch(uid)) return;
       await commitBatchedOps(ops, OperationType.WRITE, 'chats');
+    }
+    if (committedChatIds.length > 0 || committedMsgKeys.length > 0) {
+      clearPendingCloudSyncEntries(uid, {
+        chatIds: Array.from(new Set(committedChatIds)),
+        messageKeys: Array.from(new Set(committedMsgKeys)),
+      });
+    }
+  });
+}
+
+export async function syncSingleChatSessionToCloudNow(
+  uid: string,
+  session: CloudChatSession
+): Promise<void> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return;
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  if (!session || (session.messages.length === 0 && !session.isPinned)) return;
+  const capturedEpoch = getChatClearEpoch(uid);
+
+  await enqueueChatMutation(uid, async () => {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+    if (capturedEpoch !== getChatClearEpoch(uid)) return;
+    ensureCacheForUid(uid);
+
+    const committedChatIds: string[] = [];
+    const committedMsgKeys: string[] = [];
+    const ops = buildOpsForChatSessions(uid, [session], committedChatIds, committedMsgKeys);
+
+    if (ops.length > 0) {
+      if (capturedEpoch !== getChatClearEpoch(uid)) return;
+      await commitBatchedOps(ops, OperationType.WRITE, `chats/${toSafeFirestoreId(session.id)}`);
+    }
+    if (committedChatIds.length > 0 || committedMsgKeys.length > 0) {
+      clearPendingCloudSyncEntries(uid, {
+        chatIds: Array.from(new Set(committedChatIds)),
+        messageKeys: Array.from(new Set(committedMsgKeys)),
+      });
     }
   });
 }
@@ -1306,6 +1955,11 @@ function mapCloudMessageDoc(
       url: String(url),
       title: String(titles[sIdx] || url),
     }));
+  }
+  const restoredDocs = restoreGeneratedDocumentsFromCloud(m.generatedDocuments);
+  if (restoredDocs.length > 0) {
+    restoredMsg.generatedDocument = restoredDocs[0];
+    restoredMsg.generatedDocuments = restoredDocs;
   }
 
   return restoredMsg;
@@ -1747,6 +2401,14 @@ export async function deleteChatSessionFromCloud(
         syncedMessageSignatures.delete(key);
       }
     }
+    const pendingSnap = readPendingSyncStorage(uid);
+    const keysToClear = Object.keys(pendingSnap.pendingMessages).filter((k) =>
+      k.startsWith(`${chatIdStr}/`)
+    );
+    clearPendingCloudSyncEntries(uid, {
+      chatIds: [chatIdStr],
+      messageKeys: keysToClear,
+    });
 
     return archivedTrash;
   });
@@ -1773,11 +2435,7 @@ export async function clearAllUserChatsInCloud(
       try {
         chatsSnap = await getDocs(chatsQuery);
       } catch (error) {
-        try {
-          chatsSnap = await getDocs(collection(db, 'chats'));
-        } catch (fallbackErr) {
-          handleFirestoreError(fallbackErr, OperationType.LIST, 'chats');
-        }
+        handleFirestoreError(error, OperationType.LIST, 'chats');
       }
 
       const nonSystemChatMap = new Map<
@@ -1868,6 +2526,7 @@ export async function clearAllUserChatsInCloud(
           syncedMessageSignatures.delete(key);
         }
       }
+      clearPendingCloudSyncEntries(uid, { clearAll: true });
 
       return [];
     })();
