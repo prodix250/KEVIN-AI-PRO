@@ -17,7 +17,12 @@ import {
   normalizeForexWatchedPairs,
   sanitizeForexSeenHashes,
 } from './forexUpdatesConfig';
-import { playNewsNotificationSound, resolveApiEndpoint } from './geminiService';
+import {
+  getGeminiApiKeysArray,
+  getUserCustomApiKey,
+  playNewsNotificationSound,
+  resolveApiEndpoint,
+} from './geminiService';
 
 // Storage Keys
 export const FOREX_SETTINGS_STORAGE_KEY = 'kevin_forex_monitor_settings_v1';
@@ -214,7 +219,7 @@ function getTranslationCacheKey(
   text: string,
   targetLanguage: ForexMonitorLanguage
 ): string {
-  return `${messageId || ''}::${targetLanguage}::${text.slice(0, 100)}::${text.length}`;
+  return `${messageId || ''}::${targetLanguage}::${text.length}::${hashCode(text)}`;
 }
 
 export function getCachedMessageTranslation(
@@ -235,40 +240,74 @@ export async function translateMessageViaApi(params: {
   targetLanguage: ForexMonitorLanguage;
 }): Promise<{ translatedText: string; cached?: boolean }> {
   const { messageId, text, targetLanguage } = params;
-  if (!text || !text.trim()) {
-    return { translatedText: '' };
+  const sourceText = String(text || '').trim();
+  if (!sourceText) {
+    throw new Error('No message text to translate.');
   }
 
-  const cached = getCachedMessageTranslation(messageId, text, targetLanguage);
+  const cached = getCachedMessageTranslation(messageId, sourceText, targetLanguage);
   if (cached) {
     return { translatedText: cached, cached: true };
   }
 
+  const customApiKey = getUserCustomApiKey() || undefined;
+  const customApiKeys = getGeminiApiKeysArray();
   const endpoint = resolveApiEndpoint('/api/translate');
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => controller.abort(new Error('Translation request timed out')), 45000)
+    : undefined;
+
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: controller?.signal,
       body: JSON.stringify({
-        text,
+        text: sourceText,
         targetLanguage,
+        customApiKey,
+        customApiKeys,
       }),
     });
 
+    const data = (await res.json().catch(() => null)) as {
+      translatedText?: string;
+      error?: string;
+      warning?: string;
+      fallback?: boolean;
+    } | null;
+
     if (!res.ok) {
-      throw new Error(`Translation API error: ${res.status}`);
+      throw new Error(
+        data?.error || data?.warning || `Translation API error: ${res.status}`
+      );
     }
 
-    const data = await res.json();
-    const translatedText = String(data?.translatedText || '').trim() || text;
+    if (data?.fallback) {
+      throw new Error(
+        data.warning || data.error || 'Ntibyashobotse guhindura ubu butumwa muri aka kanya.'
+      );
+    }
 
-    const cacheKey = getTranslationCacheKey(messageId, text, targetLanguage);
+    const translatedText = String(data?.translatedText || '').trim();
+    if (!translatedText) {
+      throw new Error(data?.error || 'Translation returned empty text.');
+    }
+
+    const cacheKey = getTranslationCacheKey(messageId, sourceText, targetLanguage);
     translationCache.set(cacheKey, translatedText);
 
     return { translatedText, cached: false };
-  } catch (err) {
-    console.warn('[Forex] Translation API failed, returning original text:', err);
-    return { translatedText: text, cached: false };
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error('Translation request timed out. Ongera ugerageze.');
+    }
+    throw err instanceof Error ? err : new Error(String(err || 'Translation failed.'));
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
   }
 }
 

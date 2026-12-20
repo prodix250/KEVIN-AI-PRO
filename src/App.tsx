@@ -7511,6 +7511,9 @@ export default function App() {
       let receivedModelAction = false;
       activeStreamerRef.current?.cancel();
       const applyStreamedVisibleText = (visibleText: string) => {
+        if (visibleText) {
+          setIsTyping(false);
+        }
         aiReplyText = visibleText;
         setMessages((prevMessages) => {
           const existingAiMessage = prevMessages.find(m => m.id === aiMessageId);
@@ -7835,6 +7838,9 @@ export default function App() {
           setIsTyping(false);
         },
         onUpdate: (visibleText) => {
+          if (visibleText) {
+            setIsTyping(false);
+          }
           aiReplyText = visibleText;
           setMessages((prevMessages) => {
             const existingAiMessage = prevMessages.find((m) => m.id === newAiMessageId);
@@ -10915,82 +10921,62 @@ export default function App() {
                   </div>
                 </motion.div>
               ))}
-              {(isTyping || isGenerating || isTranscribingSTT) && (
-                <motion.div key="typing-indicator" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="flex items-center gap-2 my-1 px-1 py-0.5">
-                  <motion.svg
-                    viewBox="0 0 24 24"
-                    animate={{ rotate: 360 }}
-                    transition={{ repeat: Infinity, duration: 3.2, ease: 'linear' }}
-                    className="w-4 h-4 shrink-0"
-                    role="img"
-                    aria-label="Loading"
-                  >
-                    {/* Yellow (umuhondo) */}
-                    <circle
-                      cx="12"
-                      cy="12"
-                      r="9"
-                      fill="none"
-                      stroke="#FACC15"
-                      strokeWidth="3.5"
-                      strokeLinecap="round"
-                      strokeDasharray="9.5 47.05"
-                      strokeDashoffset="0"
-                    />
-                    {/* Green (icyatsi) */}
-                    <circle
-                      cx="12"
-                      cy="12"
-                      r="9"
-                      fill="none"
-                      stroke="#22C55E"
-                      strokeWidth="3.5"
-                      strokeLinecap="round"
-                      strokeDasharray="9.5 47.05"
-                      strokeDashoffset="-14.14"
-                    />
-                    {/* Blue (ububururu) */}
-                    <circle
-                      cx="12"
-                      cy="12"
-                      r="9"
-                      fill="none"
-                      stroke="#3B82F6"
-                      strokeWidth="3.5"
-                      strokeLinecap="round"
-                      strokeDasharray="9.5 47.05"
-                      strokeDashoffset="-28.27"
-                    />
-                    {/* White (umweru) */}
-                    <circle
-                      cx="12"
-                      cy="12"
-                      r="9"
-                      fill="none"
-                      stroke="#FFFFFF"
-                      strokeWidth="3.5"
-                      strokeLinecap="round"
-                      strokeDasharray="9.5 47.05"
-                      strokeDashoffset="-42.41"
-                    />
-                  </motion.svg>
-                  <span className="text-[11px] font-medium text-gray-500 dark:text-[#a6b4bc] italic">
-                    {isTranscribingSTT ? 'Transcribing audio...' : aiThinkingSteps[activeThinkingStepIdx]} {thinkingSeconds > 0 ? `(${thinkingSeconds}s)` : ''}
-                  </span>
-                  {(isGenerating || isTyping) && (
-                    <button
-                      type="button"
-                      onClick={handleStopGeneration}
-                      title="Hagarika igisubizo cya AI (Stop)"
-                      className="ml-1 px-2.5 py-0.5 rounded-full bg-red-100 hover:bg-red-200 dark:bg-red-950/70 dark:hover:bg-red-900/90 text-red-600 dark:text-red-400 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-xs"
-                    >
-                      <Square size={9} className="fill-current" />
-                      <span>Hagarika</span>
-                    </button>
-                  )}
-                </motion.div>
-              )}
             </AnimatePresence>
+            {(isTyping || isTranscribingSTT) && (
+              <div
+                key="typing-indicator"
+                className="flex items-center gap-3 my-2 px-1.5 py-1.5"
+                role="status"
+                aria-live="polite"
+                aria-label="Loading"
+              >
+                <div className="relative w-7 h-7 flex items-center justify-center shrink-0">
+                  <span
+                    aria-hidden="true"
+                    className="izi-loader-halo absolute inset-0 rounded-full blur-[2px]"
+                  />
+                  <svg
+                    viewBox="0 0 32 32"
+                    className="izi-loader-ring relative w-7 h-7"
+                    aria-hidden="true"
+                  >
+                    <defs>
+                      <linearGradient id="iziThemeLoaderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" className="izi-loader-stop-start" />
+                        <stop offset="48%" className="izi-loader-stop-mid" />
+                        <stop offset="100%" className="izi-loader-stop-end" />
+                      </linearGradient>
+                    </defs>
+                    <circle
+                      cx="16"
+                      cy="16"
+                      r="12"
+                      fill="none"
+                      strokeWidth="2.5"
+                      className="izi-loader-track"
+                    />
+                    <circle
+                      cx="16"
+                      cy="16"
+                      r="12"
+                      fill="none"
+                      stroke="url(#iziThemeLoaderGrad)"
+                      strokeWidth="2.8"
+                      strokeLinecap="round"
+                      strokeDasharray="48 28"
+                    />
+                  </svg>
+                  <span
+                    aria-hidden="true"
+                    className="izi-loader-core absolute w-2.5 h-2.5 rounded-full"
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5 min-w-0" aria-hidden="true">
+                  <span className="izi-shimmer-bar block h-2 w-28 sm:w-36 rounded-full" />
+                  <span className="izi-shimmer-bar izi-shimmer-bar-delayed block h-2 w-20 sm:w-24 rounded-full" />
+                </div>
+              </div>
+            )}
           </div>
         )}
       </main>

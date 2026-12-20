@@ -123,7 +123,7 @@ const ChatComposerInput = forwardRef<ChatComposerHandle, ChatComposerInputProps>
               }
             }}
             onPaste={onPaste}
-            placeholder={isGenerating ? 'Izi AI irimo gutekereza...' : placeholder}
+            placeholder={placeholder}
             disabled={isGenerating}
             className="chat-scroll-area w-full min-w-0 px-0.5 py-0.5 bg-transparent text-[15px] sm:text-base font-medium leading-snug focus:outline-none text-gray-900 dark:text-[#e3e3e3] placeholder:text-gray-400 dark:placeholder:text-[#9aa0a6] placeholder:font-normal resize-none max-h-[136px] overflow-y-auto whitespace-pre-wrap break-words disabled:opacity-75"
           />

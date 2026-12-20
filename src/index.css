@@ -196,6 +196,105 @@ pre code.hljs {
   animation: progress 2s cubic-bezier(0.4, 0, 0.2, 1) forwards;
 }
 
+@keyframes shimmer {
+  0% { opacity: 0.4; background-position: -200% 0; }
+  50% { opacity: 1; background-position: 200% 0; }
+  100% { opacity: 0.4; background-position: -200% 0; }
+}
+
+.animate-shimmer {
+  background: linear-gradient(90deg, currentColor 0%, rgba(255, 255, 255, 0.9) 50%, currentColor 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: shimmer 2s infinite linear;
+}
+
+@keyframes izi-ring-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes izi-halo-pulse {
+  0%, 100% { transform: scale(0.85); opacity: 0.35; }
+  50% { transform: scale(1.22); opacity: 0.72; }
+}
+
+@keyframes izi-core-pulse {
+  0%, 100% { transform: scale(0.88); opacity: 0.85; }
+  50% { transform: scale(1.12); opacity: 1; }
+}
+
+@keyframes izi-shimmer-sweep {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.izi-loader-ring {
+  animation: izi-ring-spin 1.15s cubic-bezier(0.5, 0.15, 0.5, 0.85) infinite;
+  will-change: transform;
+}
+
+.izi-loader-halo {
+  background-color: var(--izi-accent-soft-bg);
+  animation: izi-halo-pulse 1.8s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.izi-loader-track {
+  stroke: var(--izi-accent-soft-bg);
+}
+
+.izi-loader-stop-start {
+  stop-color: var(--izi-accent-bright);
+}
+
+.izi-loader-stop-mid {
+  stop-color: var(--izi-accent-color);
+}
+
+.izi-loader-stop-end {
+  stop-color: var(--izi-accent-dark);
+  stop-opacity: 0.16;
+}
+
+.izi-loader-core {
+  background: linear-gradient(135deg, var(--izi-accent-bright), var(--izi-accent-color));
+  box-shadow: 0 0 10px var(--izi-accent-soft-bg);
+  animation: izi-core-pulse 1.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.izi-shimmer-bar {
+  background-image:
+    linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0) 0%,
+      rgba(255, 255, 255, 0.72) 50%,
+      rgba(255, 255, 255, 0) 100%
+    );
+  background-color: var(--izi-accent-soft-bg);
+  background-size: 200% 100%;
+  animation: izi-shimmer-sweep 1.65s ease-in-out infinite;
+  will-change: background-position;
+}
+
+.dark .izi-shimmer-bar {
+  background-image:
+    linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0) 0%,
+      rgba(255, 255, 255, 0.22) 50%,
+      rgba(255, 255, 255, 0) 100%
+    );
+  background-color: var(--izi-accent-soft-bg);
+  background-size: 200% 100%;
+}
+
+.izi-shimmer-bar-delayed {
+  animation-delay: 0.2s;
+}
+
 .chat-scroll-area {
   scrollbar-width: none;
   -ms-overflow-style: none;

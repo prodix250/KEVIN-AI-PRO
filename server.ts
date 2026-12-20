@@ -3211,9 +3211,16 @@ async function startServer() {
         return;
       }
 
-      const availableKeys = getServerApiKeys(customApiKeys || customApiKey);
+      const mergedCustomKeys: string[] = [];
+      if (Array.isArray(customApiKeys)) {
+        mergedCustomKeys.push(...customApiKeys);
+      }
+      if (typeof customApiKey === 'string' && customApiKey.trim()) {
+        mergedCustomKeys.push(customApiKey);
+      }
+      const availableKeys = getServerApiKeys(mergedCustomKeys);
       if (availableKeys.length === 0) {
-        res.status(500).json({ error: 'Nta Gemini API key yabonetse.' });
+        res.status(401).json({ error: 'Nta Gemini API key yabonetse.' });
         return;
       }
 
@@ -3233,18 +3240,24 @@ STRICT PRESERVATION RULES:
 
       const translateModels = [
         'gemini-3.5-flash-lite',
-        'gemini-flash-latest',
         'gemini-2.5-flash',
+        'gemini-flash-latest',
         'gemini-4-hydrogen',
       ];
       let lastErr: unknown = null;
       const invalidKeys = new Set<string>();
+      const deadlineAt = Date.now() + 42000;
 
       for (const model of translateModels) {
+        if (Date.now() >= deadlineAt) break;
         for (let keyIdx = 0; keyIdx < availableKeys.length; keyIdx++) {
+          const remainingMs = deadlineAt - Date.now();
+          if (remainingMs < 2500) break;
+
           const key = availableKeys[keyIdx];
           if (invalidKeys.has(key)) continue;
 
+          const perAttemptTimeoutMs = Math.min(18000, remainingMs);
           const ai = new GoogleGenAI({
             apiKey: key,
             httpOptions: {
@@ -3252,6 +3265,7 @@ STRICT PRESERVATION RULES:
             },
           });
 
+          let attemptTimer: ReturnType<typeof setTimeout> | undefined;
           try {
             const translatePromise = ai.models.generateContent({
               model,
@@ -3269,9 +3283,12 @@ STRICT PRESERVATION RULES:
 
             const response = await Promise.race([
               translatePromise,
-              new Promise<never>((_, reject) =>
-                setTimeout(() => reject(new Error('Translation request timed out')), 40000)
-              ),
+              new Promise<never>((_, reject) => {
+                attemptTimer = setTimeout(
+                  () => reject(new Error('Translation request timed out')),
+                  perAttemptTimeoutMs
+                );
+              }),
             ]);
 
             const translatedText = String(response?.text || '').trim();
@@ -3294,23 +3311,21 @@ STRICT PRESERVATION RULES:
             if (err?.status === 404 || combined.includes('NOT_FOUND')) {
               break;
             }
+          } finally {
+            if (attemptTimer !== undefined) {
+              clearTimeout(attemptTimer);
+            }
           }
         }
       }
 
-      // Fallback: If translation models fail or time out, return original text instead of error 500
-      console.warn('All translation attempts failed or timed out. Returning original source text as fallback.');
-      res.json({
-        translatedText: sourceText,
-        targetLanguage: normalizedLang,
-        fallback: true,
-        warning: extractReadableError(lastErr || 'Translation timed out'),
+      const finalErr = extractReadableError(lastErr || 'Translation timed out.');
+      console.warn('All translation attempts failed:', finalErr);
+      res.status(502).json({
+        error: finalErr,
       });
     } catch (error: any) {
-      res.json({
-        translatedText: typeof req.body?.text === 'string' ? req.body.text : '',
-        targetLanguage: req.body?.targetLanguage || 'en',
-        fallback: true,
+      res.status(500).json({
         error: extractReadableError(error),
       });
     }
