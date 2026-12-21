@@ -67,6 +67,15 @@ echo   WINDOWS PC BUILD COMPLETE!
 echo   - Web assets:    dist\
 echo   - Windows .exe:  electron\dist-electron\
 echo ==================================================
+
+:: 4. Auto-launch installer
+echo.
+echo ========================================
+echo 4. IFUNGURA SETUP INSTALLER...
+echo ========================================
+if exist "electron\dist-electron\Izi AI Setup 1.0.1.exe" (
+    start "" "electron\dist-electron\Izi AI Setup 1.0.1.exe"
+)
 pause
 exit /b 0
 
