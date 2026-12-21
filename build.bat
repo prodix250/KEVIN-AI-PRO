@@ -1,8 +1,9 @@
 @echo off
 setlocal enabledelayedexpansion
+cd /d "%~dp0"
 
 echo ==================================================
-echo   Izi AI - Unified Web, Android APK & Windows EXE
+echo   Izi AI - Unified Web, Android APK and Windows EXE
 echo ==================================================
 echo.
 
@@ -11,24 +12,22 @@ if exist ".git" (
   git pull
   if errorlevel 1 (
     echo [ERROR] git pull failed. Please resolve any Git issues and try again.
-    exit /b 1
+    goto :fail
   )
 ) else (
   echo [INFO] No .git directory found. Skipping git pull.
 )
 
 echo.
-echo [2/6] Installing root dependencies (if needed)...
-if not exist "node_modules" (
-  call npm install
-  if errorlevel 1 (
-    echo [ERROR] Root npm install failed.
-    exit /b 1
-  )
+echo [2/6] Installing root dependencies...
+call npm install
+if errorlevel 1 (
+  echo [ERROR] Root npm install failed.
+  goto :fail
 )
 
 echo.
-echo [3/6] Cleaning stale outputs & building Vite web assets (dist/)...
+echo [3/6] Cleaning stale outputs and building Vite web assets (dist)...
 taskkill /F /IM "Izi AI.exe" >nul 2>nul
 if exist "dist" rmdir /s /q "dist"
 if exist "electron\dist" rmdir /s /q "electron\dist"
@@ -36,7 +35,7 @@ if exist "electron\dist-electron" rmdir /s /q "electron\dist-electron"
 call npm run build
 if errorlevel 1 (
   echo [ERROR] Web build failed.
-  exit /b 1
+  goto :fail
 )
 
 echo.
@@ -44,17 +43,21 @@ echo [4/6] Syncing web build to Capacitor Android...
 call npx cap sync android
 if errorlevel 1 (
   echo [ERROR] Capacitor Android sync failed.
-  exit /b 1
+  goto :fail
 )
 
 echo.
 echo [5/6] Building Android APK and installing via ADB...
-pushd android
+if not exist "android\gradlew.bat" (
+  echo [ERROR] android\gradlew.bat not found.
+  goto :fail
+)
+pushd "android"
 call gradlew.bat assembleDebug
 if errorlevel 1 (
   popd
   echo [ERROR] Android Gradle APK build failed.
-  exit /b 1
+  goto :fail
 )
 popd
 
@@ -79,21 +82,25 @@ if errorlevel 1 (
 
 echo.
 echo [6/6] Installing Electron dependencies and building Windows .exe installer...
-pushd electron
+if not exist "electron\package.json" (
+  echo [ERROR] electron\package.json not found.
+  goto :fail
+)
+pushd "electron"
 if exist "dist" rmdir /s /q "dist"
 if exist "dist-electron" rmdir /s /q "dist-electron"
 call npm install
 if errorlevel 1 (
   popd
   echo [ERROR] electron npm install failed.
-  exit /b 1
+  goto :fail
 )
 
-call npx electron-builder --win --clean
+call npx electron-builder --win
 if errorlevel 1 (
   popd
   echo [ERROR] Electron Windows build failed.
-  exit /b 1
+  goto :fail
 )
 popd
 
@@ -105,3 +112,13 @@ echo   - Android APK:    android\app\build\outputs\apk\debug\app-debug.apk
 echo   - Windows .exe:   electron\dist-electron\
 echo ==================================================
 pause
+exit /b 0
+
+:fail
+echo.
+echo ==================================================
+echo   BUILD OR INSTALL FAILED!
+echo   Check the error above.
+echo ==================================================
+pause
+exit /b 1
