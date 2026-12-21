@@ -1,89 +1,79 @@
 @echo off
-setlocal enabledelayedexpansion
-cd /d "%~dp0"
+cd /d "C:\KEVIN AI PRO"
+if errorlevel 1 (
+    echo [ERROR] Could not open directory: C:\KEVIN AI PRO
+    goto FAIL
+)
 
 echo ==================================================
 echo   Izi AI - Windows PC App (.exe) Build
 echo ==================================================
 echo.
 
-echo [1/4] Pulling latest updates from GitHub (origin main)...
-if exist ".git" (
-  git pull origin main
-  if errorlevel 1 (
-    echo [ERROR] git pull origin main failed. Please resolve any Git issues and try again.
-    goto :fail
-  )
-) else (
-  echo [INFO] No .git directory found. Skipping git pull.
-)
-
-echo.
-echo [2/4] Installing root dependencies...
-call npm install
+echo [1/4] Syncing repository with origin/main...
+git merge --abort >nul 2>&1
+git fetch origin
 if errorlevel 1 (
-  echo [ERROR] Root npm install failed.
-  goto :fail
+    echo [ERROR] git fetch origin failed.
+    goto FAIL
+)
+git reset --hard origin/main
+if errorlevel 1 (
+    echo [ERROR] git reset --hard origin/main failed.
+    goto FAIL
 )
 
 echo.
-echo [3/4] Cleaning stale outputs and building Vite web assets (dist)...
-taskkill /F /IM "Izi AI.exe" >nul 2>nul
-if exist "dist" rmdir /s /q "dist"
-if exist "electron\dist" rmdir /s /q "electron\dist"
-if exist "electron\dist-electron" rmdir /s /q "electron\dist-electron"
+echo [2/4] Building web assets...
 call npm run build
 if errorlevel 1 (
-  echo [ERROR] Web build failed.
-  goto :fail
+    echo [ERROR] npm run build failed.
+    goto FAIL
 )
 
 echo.
-echo [4/4] Installing Electron dependencies and building Windows .exe installer...
-REM Note: electron/package.json bundles ../dist directly via extraResources, so no "cap copy electron" is needed.
-if not exist "electron\package.json" (
-  echo [ERROR] electron\package.json not found.
-  goto :fail
-)
-pushd "electron"
-call npm install
+echo [3/4] Building Windows PC installer...
+cd /d "C:\KEVIN AI PRO\electron"
 if errorlevel 1 (
-  popd
-  echo [ERROR] electron npm install failed.
-  goto :fail
+    echo [ERROR] Could not open directory: C:\KEVIN AI PRO\electron
+    goto FAIL
+)
+call npm run build:win
+if errorlevel 1 (
+    echo [ERROR] npm run build:win failed.
+    goto FAIL
 )
 
-call npx electron-builder --win
+cd /d "C:\KEVIN AI PRO"
 if errorlevel 1 (
-  popd
-  echo [ERROR] Electron Windows build failed.
-  goto :fail
+    echo [ERROR] Could not return to directory: C:\KEVIN AI PRO
+    goto FAIL
 )
-popd
+
+echo.
+echo [4/4] Launching newest setup installer...
+if not exist "electron\dist-electron\*Setup*.exe" (
+    echo [ERROR] No *Setup*.exe installer found in electron\dist-electron\.
+    goto FAIL
+)
+for /f "delims=" %%F in ('dir /b /o-d "electron\dist-electron\*Setup*.exe"') do (
+    start "" "electron\dist-electron\%%F"
+    goto DONE_INSTALL
+)
+:DONE_INSTALL
 
 echo.
 echo ==================================================
 echo   WINDOWS PC BUILD COMPLETE!
-echo   - Web assets:    dist\
-echo   - Windows .exe:  electron\dist-electron\
 echo ==================================================
-
-:: 4. Auto-launch installer
-echo.
-echo ========================================
-echo 4. IFUNGURA SETUP INSTALLER...
-echo ========================================
-if exist "electron\dist-electron\Izi AI Setup 1.0.1.exe" (
-    start "" "electron\dist-electron\Izi AI Setup 1.0.1.exe"
-)
 pause
 exit /b 0
 
-:fail
+:FAIL
 echo.
 echo ==================================================
 echo   WINDOWS PC BUILD FAILED!
-echo   Check the error above.
+echo   Check the error message above.
 echo ==================================================
 pause
 exit /b 1

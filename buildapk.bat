@@ -1,101 +1,83 @@
 @echo off
-setlocal enabledelayedexpansion
-cd /d "%~dp0"
+cd /d "C:\KEVIN AI PRO"
+if errorlevel 1 (
+    echo [ERROR] Could not open directory: C:\KEVIN AI PRO
+    goto FAIL
+)
 
 echo ==================================================
 echo   Izi AI - Android APK Build and Install
 echo ==================================================
 echo.
 
-echo [1/5] Pulling latest updates from GitHub (origin main)...
-if exist ".git" (
-  git pull origin main
-  if errorlevel 1 (
-    echo [ERROR] git pull origin main failed. Please resolve any Git issues and try again.
-    goto :fail
-  )
-) else (
-  echo [INFO] No .git directory found. Skipping git pull.
-)
-
-echo.
-echo [2/5] Installing root dependencies...
-call npm install
+echo [1/6] Syncing repository with origin/main...
+git merge --abort >nul 2>&1
+git fetch origin
 if errorlevel 1 (
-  echo [ERROR] Root npm install failed.
-  goto :fail
+    echo [ERROR] git fetch origin failed.
+    goto FAIL
+)
+git reset --hard origin/main
+if errorlevel 1 (
+    echo [ERROR] git reset --hard origin/main failed.
+    goto FAIL
 )
 
 echo.
-echo [3/5] Building Vite web assets (dist)...
-if exist "dist" rmdir /s /q "dist"
+echo [2/6] Setting JAVA_HOME to JDK 21...
+set "JAVA_HOME=C:\Users\HP\.jdks\jbr-21.0.11"
+set "PATH=%JAVA_HOME%\bin;%PATH%"
+
+echo.
+echo [3/6] Building web assets...
 call npm run build
 if errorlevel 1 (
-  echo [ERROR] Web build failed.
-  goto :fail
+    echo [ERROR] npm run build failed.
+    goto FAIL
 )
 
 echo.
-echo [4/5] Copying web build to Capacitor Android...
+echo [4/6] Copying web assets to Capacitor Android...
 call npx cap copy android
 if errorlevel 1 (
-  echo [ERROR] npx cap copy android failed.
-  goto :fail
+    echo [ERROR] npx cap copy android failed.
+    goto FAIL
 )
 
 echo.
-echo [5/5] Building Android APK and installing via ADB...
-if not exist "android\gradlew.bat" (
-  echo [ERROR] android\gradlew.bat not found.
-  goto :fail
-)
-pushd "android"
-call gradlew.bat assembleDebug
+echo [5/6] Building Android debug APK...
+cd /d "C:\KEVIN AI PRO\android"
 if errorlevel 1 (
-  popd
-  echo [ERROR] Android Gradle APK build failed.
-  goto :fail
+    echo [ERROR] Could not open directory: C:\KEVIN AI PRO\android
+    goto FAIL
 )
-popd
-
-set "APK_PATH=android\app\build\outputs\apk\debug\app-debug.apk"
-if not exist "%APK_PATH%" (
-  echo [ERROR] APK not found at: %APK_PATH%
-  goto :fail
+call gradlew.bat --stop
+call gradlew.bat assembleDebug --no-daemon
+if errorlevel 1 (
+    echo [ERROR] gradlew.bat assembleDebug failed.
+    goto FAIL
 )
 
-where adb >nul 2>nul
+echo.
+echo [6/6] Installing APK via ADB...
+"C:\platform-tools\adb.exe" install -r "app\build\outputs\apk\debug\app-debug.apk"
 if errorlevel 1 (
-  echo [INFO] ADB not found in PATH. APK built at: %APK_PATH%
-) else (
-  adb get-state 1>nul 2>nul
-  if errorlevel 1 (
-    echo [INFO] No Android device connected over ADB. APK built at: %APK_PATH%
-  ) else (
-    echo Installing %APK_PATH% onto connected Android device...
-    adb install -r "%APK_PATH%"
-    if errorlevel 1 (
-      echo [WARN] ADB install failed. You can manually install: %APK_PATH%
-    ) else (
-      echo [OK] Android APK installed successfully!
-    )
-  )
+    echo [ERROR] ADB install failed. Make sure your phone is connected and authorized.
+    goto FAIL
 )
 
 echo.
 echo ==================================================
-echo   ANDROID APK BUILD COMPLETE!
-echo   - Web assets:  dist\
-echo   - Android APK: %APK_PATH%
+echo   ANDROID APK BUILD AND INSTALL COMPLETE!
 echo ==================================================
 pause
 exit /b 0
 
-:fail
+:FAIL
 echo.
 echo ==================================================
 echo   ANDROID APK BUILD FAILED!
-echo   Check the error above.
+echo   Check the error message above.
 echo ==================================================
 pause
 exit /b 1
