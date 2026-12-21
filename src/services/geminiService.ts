@@ -1,6 +1,7 @@
 const kevin2Url = '/src/assets/kevin_2.jpg';
 const popSoundUrl = '/src/assets/pop_sound.wav';
 const newsWhistleUrl = '/src/assets/kevin_news_whistle.mp3';
+import { GoogleGenAI } from '@google/genai';
 import { auth } from './firebaseClient';
 import {
   buildShortTermConversationWindow,
@@ -2586,6 +2587,9 @@ export function isCapacitorApkRuntime(): boolean {
 }
 
 export function isElectronDesktopRuntime(): boolean {
+  if (typeof window !== 'undefined' && (window as any)?.IziDesktopBridge?.isElectron === true) {
+    return true;
+  }
   if (typeof navigator === 'undefined') return false;
   return /\bElectron\b/i.test(navigator.userAgent || '');
 }
@@ -3251,9 +3255,188 @@ export async function sendMessageToGemini(
     customInstructions,
   ].filter(Boolean).join('\n\n');
 
+  const executeDirectElectronChatRequest = async (requestContents: any[]) => {
+    if (options?.abortSignal?.aborted) {
+      return { streamedText: '', streamedActions: [] as DeviceAction[], streamedSources: [] as GroundingSource[] };
+    }
+    const keysToTry = getGeminiApiKeysArray();
+    if (keysToTry.length === 0) {
+      throw new Error(
+        'ELECTRON_NO_API_KEY: Nta Gemini API key irashyirwaho muri konti yawe. Jya muri Settings > IZI API Key ushyiremo API key yawe.'
+      );
+    }
+
+    const modelsToTry = selectedModel === 'Prodix pro'
+      ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash']
+      : ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-latest'];
+
+    const systemInstructionParts = [
+      `You are Izi AI, a helpful, fast, accurate AI assistant created by Uwumukiza Kevin. Address the user naturally (name: ${userName}). Reply strictly in the same language the user writes in (fluent natural Kinyarwanda, English, French, or Swahili).`,
+      effectiveCustomInstructions,
+      userMemoriesContext ? `User Memories:\n${userMemoriesContext}` : '',
+    ].filter(Boolean);
+    const systemInstruction = systemInstructionParts.join('\n\n');
+
+    const wantsSearch = Boolean(
+      options?.forceWebSearch ||
+      isDedicatedChannel ||
+      (advancedSettings.webSearchEnabled && /\b(?:today|latest|news|price|score|amakuru|uyu munsi|igiciro|forex|xauusd|eurusd|weather)\b/i.test(trimmedLatest))
+    );
+
+    const overallDeadlineMs = 55_000;
+    const perAttemptFirstChunkMs = 20_000;
+    const chunkInactivityMs = 18_000;
+    const startedAt = Date.now();
+    let lastError: unknown = null;
+
+    const extractChunkSources = (responseChunk: any): GroundingSource[] => {
+      const groundingChunks = responseChunk?.candidates?.[0]?.groundingMetadata?.groundingChunks;
+      if (!Array.isArray(groundingChunks)) return [];
+      const found: GroundingSource[] = [];
+      for (const gc of groundingChunks) {
+        const uri = gc?.web?.uri;
+        if (typeof uri === 'string' && /^https?:\/\//i.test(uri)) {
+          found.push({
+            title: String(gc?.web?.title || uri),
+            url: uri,
+          });
+        }
+      }
+      return found;
+    };
+
+    for (let keyIdx = 0; keyIdx < keysToTry.length; keyIdx++) {
+      const apiKey = keysToTry[keyIdx];
+      for (const modelName of modelsToTry) {
+        if (options?.abortSignal?.aborted) {
+          return { streamedText: '', streamedActions: [] as DeviceAction[], streamedSources: [] as GroundingSource[] };
+        }
+        const remainingOverallMs = overallDeadlineMs - (Date.now() - startedAt);
+        if (remainingOverallMs <= 1500) {
+          break;
+        }
+
+        const attemptController = new AbortController();
+        const onUserAbort = () => {
+          try { attemptController.abort(new Error('User aborted generation')); } catch {}
+        };
+        if (options?.abortSignal) {
+          options.abortSignal.addEventListener('abort', onUserAbort, { once: true });
+        }
+
+        let streamedText = '';
+        const streamedSources: GroundingSource[] = [];
+        try {
+          const ai = new GoogleGenAI({ apiKey });
+          const attemptConfig: Record<string, any> = {
+            systemInstruction,
+            ...(wantsSearch ? { tools: [{ googleSearch: {} }] } : {}),
+            abortSignal: attemptController.signal,
+          };
+
+          const streamOpenTimeoutMs = Math.min(perAttemptFirstChunkMs, remainingOverallMs);
+          let openTimer: ReturnType<typeof setTimeout> | undefined;
+          const streamIterable = await Promise.race([
+            ai.models.generateContentStream({
+              model: modelName,
+              contents: requestContents,
+              config: attemptConfig,
+            }),
+            new Promise<never>((_, reject) => {
+              openTimer = setTimeout(() => {
+                try { attemptController.abort(new Error('Direct Gemini connect timeout')); } catch {}
+                reject(new Error(`Direct Gemini timed out on ${modelName} (key #${keyIdx + 1})`));
+              }, streamOpenTimeoutMs);
+            }),
+          ]).finally(() => {
+            if (openTimer) clearTimeout(openTimer);
+          });
+
+          const iterator = (streamIterable as AsyncIterable<any>)[Symbol.asyncIterator]();
+          let gotAnyChunk = false;
+          while (true) {
+            if (options?.abortSignal?.aborted) {
+              try { await iterator.return?.(); } catch {}
+              return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
+            }
+            const stepLimitMs = gotAnyChunk
+              ? chunkInactivityMs
+              : Math.min(perAttemptFirstChunkMs, Math.max(2000, overallDeadlineMs - (Date.now() - startedAt)));
+            let stepTimer: ReturnType<typeof setTimeout> | undefined;
+            const nextRes = await Promise.race([
+              iterator.next(),
+              new Promise<never>((_, reject) => {
+                stepTimer = setTimeout(() => {
+                  try { attemptController.abort(new Error('Direct Gemini chunk timeout')); } catch {}
+                  reject(new Error(`Direct Gemini stream timed out on ${modelName} (key #${keyIdx + 1})`));
+                }, stepLimitMs);
+              }),
+            ]).finally(() => {
+              if (stepTimer) clearTimeout(stepTimer);
+            });
+
+            if (nextRes.done) break;
+            const chunkObj = nextRes.value;
+            const chunkText = typeof chunkObj?.text === 'string' ? chunkObj.text : '';
+            if (chunkText) {
+              gotAnyChunk = true;
+              streamedText += chunkText;
+              onChunk?.(chunkText);
+            }
+            const chunkSources = extractChunkSources(chunkObj);
+            if (chunkSources.length > 0) {
+              let added = false;
+              for (const s of chunkSources) {
+                if (!streamedSources.some((existing) => existing.url === s.url)) {
+                  streamedSources.push(s);
+                  added = true;
+                }
+              }
+              if (added) onSources?.([...streamedSources], []);
+            }
+          }
+
+          if (streamedText.trim()) {
+            if (streamedSources.length === 0) {
+              const textSources = extractMarkdownUrls(streamedText);
+              if (textSources.length > 0) {
+                streamedSources.push(...textSources);
+                onSources?.([...streamedSources], []);
+              }
+            }
+            return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
+          }
+          throw new Error(`Empty response from ${modelName} (key #${keyIdx + 1})`);
+        } catch (attemptErr: any) {
+          if (options?.abortSignal?.aborted) {
+            return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
+          }
+          lastError = attemptErr;
+          const msg = attemptErr instanceof Error ? attemptErr.message : String(attemptErr);
+          console.warn(`[Electron Direct Gemini] ${modelName} (key #${keyIdx + 1}/${keysToTry.length}) failed:`, msg);
+          if (streamedText.trim()) {
+            // Partial response already streamed to user — return it instead of failing/restarting
+            return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
+          }
+        } finally {
+          if (options?.abortSignal) {
+            options.abortSignal.removeEventListener('abort', onUserAbort);
+          }
+        }
+      }
+      if (Date.now() - startedAt >= overallDeadlineMs) break;
+    }
+
+    const finalMsg = lastError instanceof Error ? lastError.message : String(lastError || 'Direct Gemini failed');
+    throw new Error(finalMsg || 'Izi AI ntiyashoboye kubona igisubizo kuri Gemini API. Genzura API keys cyangwa internet.');
+  };
+
   const executeChatRequest = async (requestContents: any[], includeAudioFlag: boolean) => {
     if (options?.abortSignal?.aborted) {
       return { streamedText: '', streamedActions: [], streamedSources: [] };
+    }
+    if (isElectronDesktopRuntime()) {
+      return executeDirectElectronChatRequest(requestContents);
     }
 
     const controller = new AbortController();
@@ -3472,7 +3655,9 @@ export async function sendMessageToGemini(
     if (options?.abortSignal?.aborted) {
       return fullResponse;
     }
-    const isHighDemand = isTransientHighDemandError(err);
+    const errText = err instanceof Error ? err.message : String(err || '');
+    const isExplicitTimeout = /request timeout|deadline exceeded|timed out/i.test(errText);
+    const isHighDemand = !isElectronDesktopRuntime() && !isExplicitTimeout && isTransientHighDemandError(err);
     if (isHighDemand && hasAudioAttachment && !isGenericAudioPlaceholder && prompt) {
       const textOnlyContents = [
         ...contents.slice(0, -1),

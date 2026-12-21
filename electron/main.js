@@ -93,9 +93,12 @@ function startLocalStaticServer(distDir) {
     try {
       const requestPath = decodeURIComponent((req.url || '/').split('?')[0]);
 
-      if (requestPath.startsWith('/api/')) {
-        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('API handled by remote backend');
+      if (requestPath === '/api' || requestPath.startsWith('/api/')) {
+        res.writeHead(404, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(JSON.stringify({ error: 'Local Electron static server does not expose /api routes.' }));
         return;
       }
 

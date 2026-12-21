@@ -8,7 +8,7 @@ import { Send, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X
 import { motion, AnimatePresence } from 'motion/react';
 import { App as CapApp } from '@capacitor/app';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
-import { sendMessageToGemini, generateImagePrompt, generateAIImage, isImageGenerationRequest, cleanImagePrompt, cleanBase64, compressImageToAttachment, readNativeCompressedImage, playWhatsAppSound, AttachmentItem, DeviceAction, getUserCustomApiKey, setUserCustomApiKey, getGeminiKeysPool, setGeminiKeysPool, clearAllGeminiApiKeys, consumeLegacyLocalStorageApiKeys, purgeLegacyLocalStorageApiKeys, GeminiKeysPool, getGeminiApiKeysArray, isCapacitorApkRuntime, isKevinPhotoRequest, getKevinPhotoUrl, runDeviceAction, executeDeviceAction, loadChatHistory, saveChatHistory, getAgentPermissions, saveAgentPermissions, getWhatsAppAutoReplyState, formatRemainingPauseDuration, getNativeAgentStatus, getAgentOutbox, appendAgentOutbox, clearAgentOutbox, transcribeAudioWithSTT, generateWhatsAppAutoReply, getSavedContacts, saveContact, deleteSavedContact, importContactsFromVcfText, importContactsFromDevice, sanitizePhoneNumber, formatWhatsAppPhoneNumber, isLikelyPhoneNumber, AgentPermissions, NativeAgentStatus, AgentOutboxItem, SavedContact, GroundingSource, playSongInLarkPlayer, executeLarkPlayerCommand, executeAudiomackCommand, getDeviceSongs, DeviceSong, resolveApiEndpoint, AdvancedAiSettings, ADVANCED_AI_SETTINGS_STORAGE_KEY, DEFAULT_ADVANCED_AI_SETTINGS, getAdvancedAiSettings, saveAdvancedAiSettings } from './services/geminiService';
+import { sendMessageToGemini, generateImagePrompt, generateAIImage, isImageGenerationRequest, cleanImagePrompt, cleanBase64, compressImageToAttachment, readNativeCompressedImage, playWhatsAppSound, AttachmentItem, DeviceAction, getUserCustomApiKey, setUserCustomApiKey, getGeminiKeysPool, setGeminiKeysPool, clearAllGeminiApiKeys, consumeLegacyLocalStorageApiKeys, purgeLegacyLocalStorageApiKeys, GeminiKeysPool, getGeminiApiKeysArray, isCapacitorApkRuntime, isElectronDesktopRuntime, isKevinPhotoRequest, getKevinPhotoUrl, runDeviceAction, executeDeviceAction, loadChatHistory, saveChatHistory, getAgentPermissions, saveAgentPermissions, getWhatsAppAutoReplyState, formatRemainingPauseDuration, getNativeAgentStatus, getAgentOutbox, appendAgentOutbox, clearAgentOutbox, transcribeAudioWithSTT, generateWhatsAppAutoReply, getSavedContacts, saveContact, deleteSavedContact, importContactsFromVcfText, importContactsFromDevice, sanitizePhoneNumber, formatWhatsAppPhoneNumber, isLikelyPhoneNumber, AgentPermissions, NativeAgentStatus, AgentOutboxItem, SavedContact, GroundingSource, playSongInLarkPlayer, executeLarkPlayerCommand, executeAudiomackCommand, getDeviceSongs, DeviceSong, resolveApiEndpoint, AdvancedAiSettings, ADVANCED_AI_SETTINGS_STORAGE_KEY, DEFAULT_ADVANCED_AI_SETTINGS, getAdvancedAiSettings, saveAdvancedAiSettings } from './services/geminiService';
 import { extractTextFromFile } from './services/fileExtractionService';
 import MarkdownRenderer from './components/MarkdownRenderer';
 import ChatComposerInput, { type ChatComposerHandle } from './components/ChatComposerInput';
@@ -238,6 +238,7 @@ import {
   sanitizeHexColor,
   saveUserApiKeysToCloud,
   saveUserSettingsToCloud,
+  saveUserThemeToCloud,
   SelectedModelId,
   subscribeToUserApiKeysInCloud,
   subscribeToUserChatTrashInCloud,
@@ -1040,19 +1041,31 @@ export default function App() {
     return [{ id: Date.now(), title: "New Chat", messages: [], timestamp: Date.now() }];
   });
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    const storedTheme = localStorage.getItem('kevin_ai_theme');
+    const validStoredTheme: 'light' | 'dark' | null =
+      storedTheme === 'dark' || storedTheme === 'light' ? storedTheme : null;
+
     if (localStorage.getItem(THEME_LIGHT_DEFAULT_MIGRATION_KEY) !== 'true') {
       localStorage.setItem(THEME_LIGHT_DEFAULT_MIGRATION_KEY, 'true');
+      if (validStoredTheme) {
+        return validStoredTheme;
+      }
       localStorage.setItem('kevin_ai_theme', 'light');
       return 'light';
     }
-    const hasLoggedInName = Boolean(
-      localStorage.getItem('kevin_user_name') || localStorage.getItem('kevin_ai_user_name')
+    const hasLoggedInSession = Boolean(
+      localStorage.getItem(LAST_AUTHENTICATED_UID_KEY) ||
+      localStorage.getItem('kevin_user_name') ||
+      localStorage.getItem('kevin_ai_user_name')
     );
-    if (!hasLoggedInName) {
-      localStorage.removeItem('kevin_ai_theme');
-      return 'light';
+    if (!hasLoggedInSession) {
+      if (!validStoredTheme) {
+        localStorage.removeItem('kevin_ai_theme');
+        return 'light';
+      }
+      return validStoredTheme;
     }
-    return (localStorage.getItem('kevin_ai_theme') as 'light' | 'dark') || 'light';
+    return validStoredTheme || 'light';
   });
 
   useEffect(() => {
@@ -1405,13 +1418,58 @@ export default function App() {
   );
 
   const setAppTheme = (nextTheme: 'light' | 'dark') => {
-    if (themeRef.current === nextTheme) return;
-    themeRef.current = nextTheme;
-    localStorage.setItem('kevin_ai_theme', nextTheme);
-    setTheme(nextTheme);
-    void flushCurrentSettingsToCloud({ theme: nextTheme }).catch((err) => {
-      console.warn('Immediate theme cloud sync warning:', err);
-    });
+    const safeNextTheme: 'light' | 'dark' = nextTheme === 'dark' ? 'dark' : 'light';
+    if (themeRef.current === safeNextTheme) return;
+    if (lastCloudSettingApplyTimerRef.current !== null) {
+      window.clearTimeout(lastCloudSettingApplyTimerRef.current);
+      lastCloudSettingApplyTimerRef.current = null;
+    }
+    isApplyingCloudSettingsRef.current = false;
+    localSettingsRevisionRef.current += 1;
+    const nextRevision = localSettingsRevisionRef.current;
+    hasLocalThemeOverrideRef.current = true;
+    themeRef.current = safeNextTheme;
+    localStorage.setItem('kevin_ai_theme', safeNextTheme);
+    localStorage.setItem(THEME_LIGHT_DEFAULT_MIGRATION_KEY, 'true');
+    setTheme(safeNextTheme);
+
+    const targetUid =
+      auth.currentUser?.uid ||
+      authUid ||
+      activeApiKeysUidRef.current ||
+      localStorage.getItem(LAST_AUTHENTICATED_UID_KEY) ||
+      '';
+    if (!targetUid) {
+      return;
+    }
+    void saveUserThemeToCloud(targetUid, safeNextTheme, {
+      displayName: userNameRef.current || auth.currentUser?.displayName || '',
+      customInstructions: customInstructionsRef.current,
+      newsCustomInstructions: newsCustomInstructionsRef.current,
+      selectedModel: selectedModelRef.current,
+      permissions: agentPermissionsRef.current,
+      favorites: getFavorites(),
+      aiMemoryEnabled: aiMemoryEnabledRef.current,
+      newsEnabled: newsEnabledRef.current,
+      ...advancedAiSettingsRef.current,
+      ...appearanceSettingsRef.current,
+      ...forexSettingsRef.current,
+    })
+      .then(() => {
+        if (localSettingsRevisionRef.current <= nextRevision) {
+          hasLocalThemeOverrideRef.current = false;
+        }
+      })
+      .catch((err) => {
+        const code = String((err as { code?: string })?.code || '');
+        const message = err instanceof Error ? err.message : String(err);
+        console.error('[Theme Sync] Immediate theme cloud sync failed:', {
+          uid: targetUid,
+          theme: safeNextTheme,
+          code,
+          message,
+        });
+      });
   };
 
   const toggleTheme = () => {
@@ -4941,21 +4999,37 @@ export default function App() {
   const localSettingsRevisionRef = useRef<number>(0);
   const syncedSettingsRevisionRef = useRef<number>(0);
   const hasLocalAppearanceOverrideRef = useRef<boolean>(false);
+  const hasLocalThemeOverrideRef = useRef<boolean>(false);
   const isHydratingSettingsForUidRef = useRef<string | null>(null);
 
   const applyCloudSettingsToApp = (
     uid: string,
     cloudSettings: UserCloudSettings,
-    options?: { syncDraftInputs?: boolean; preserveLocalAppearance?: boolean; ignorePendingGuard?: boolean }
+    options?: {
+      syncDraftInputs?: boolean;
+      preserveLocalAppearance?: boolean;
+      preserveLocalTheme?: boolean;
+      ignorePendingGuard?: boolean;
+    }
   ) => {
     if (!options?.ignorePendingGuard && hasPendingSettingsSync(uid)) {
       return;
     }
     const syncDrafts = options?.syncDraftInputs === true;
     const preserveLocalAppearance = options?.preserveLocalAppearance === true;
+    const preserveLocalTheme =
+      options?.preserveLocalTheme !== undefined
+        ? options.preserveLocalTheme
+        : hasLocalThemeOverrideRef.current;
     const prevMemoryEnabled = aiMemoryEnabledRef.current;
     const incomingSig = JSON.stringify(cloudSettings);
-    if (!syncDrafts && !preserveLocalAppearance && lastAppliedSettingsSigRef.current === incomingSig && settingsHydratedUidRef.current === uid) {
+    if (
+      !syncDrafts &&
+      !preserveLocalAppearance &&
+      !preserveLocalTheme &&
+      lastAppliedSettingsSigRef.current === incomingSig &&
+      settingsHydratedUidRef.current === uid
+    ) {
       return;
     }
     lastAppliedSettingsSigRef.current = incomingSig;
@@ -5005,10 +5079,12 @@ export default function App() {
         setTempNewsCustomInstructions(savedNews);
       }
 
-      themeRef.current = cloudSettings.theme;
-      setTheme(cloudSettings.theme);
-      localStorage.setItem('kevin_ai_theme', cloudSettings.theme);
-      localStorage.setItem(THEME_LIGHT_DEFAULT_MIGRATION_KEY, 'true');
+      if (!preserveLocalTheme) {
+        themeRef.current = cloudSettings.theme;
+        setTheme(cloudSettings.theme);
+        localStorage.setItem('kevin_ai_theme', cloudSettings.theme);
+        localStorage.setItem(THEME_LIGHT_DEFAULT_MIGRATION_KEY, 'true');
+      }
 
       selectedModelRef.current = cloudSettings.selectedModel;
       setSelectedModel(cloudSettings.selectedModel);
@@ -5232,6 +5308,7 @@ export default function App() {
     lastAppliedSettingsSigRef.current = null;
     lastAppliedApiKeysSigRef.current = null;
     hasLocalAppearanceOverrideRef.current = false;
+    hasLocalThemeOverrideRef.current = false;
     if (lastCloudSettingApplyTimerRef.current !== null) {
       window.clearTimeout(lastCloudSettingApplyTimerRef.current);
       lastCloudSettingApplyTimerRef.current = null;
@@ -5387,23 +5464,55 @@ export default function App() {
           const hadPendingLocalEdit =
             localSettingsRevisionRef.current > startSettingsRevision ||
             hasLocalAppearanceOverrideRef.current ||
+            hasLocalThemeOverrideRef.current ||
             hasPendingSettingsSync(uid);
 
           if (cloudSettings) {
+            const shouldPreserveTheme = hasLocalThemeOverrideRef.current;
             applyCloudSettingsToApp(uid, cloudSettings, {
               syncDraftInputs: true,
               preserveLocalAppearance: hadPendingLocalEdit,
+              preserveLocalTheme: shouldPreserveTheme,
               ignorePendingGuard: true,
             });
-            if (hadPendingLocalEdit) {
+            if (shouldPreserveTheme) {
+              const rev = localSettingsRevisionRef.current;
+              void saveUserThemeToCloud(uid, themeRef.current, {
+                displayName: userNameRef.current || auth.currentUser?.displayName || '',
+                customInstructions: customInstructionsRef.current,
+                newsCustomInstructions: newsCustomInstructionsRef.current,
+                selectedModel: selectedModelRef.current,
+                permissions: agentPermissionsRef.current,
+                favorites: getFavorites(),
+                aiMemoryEnabled: aiMemoryEnabledRef.current,
+                newsEnabled: newsEnabledRef.current,
+                ...advancedAiSettingsRef.current,
+                ...appearanceSettingsRef.current,
+                ...forexSettingsRef.current,
+              })
+                .then(() => {
+                  if (localSettingsRevisionRef.current <= rev) {
+                    hasLocalThemeOverrideRef.current = false;
+                  }
+                })
+                .catch((err) => {
+                  console.error('[Theme Sync] Pending local theme flush failed:', {
+                    uid,
+                    theme: themeRef.current,
+                    error: err instanceof Error ? err.message : String(err),
+                  });
+                });
+            }
+            if (hadPendingLocalEdit && hasLocalAppearanceOverrideRef.current) {
               void flushCurrentSettingsToCloud(appearanceSettingsRef.current, {
                 force: true,
                 mutationRevision: localSettingsRevisionRef.current,
               }).catch((err) => {
                 console.warn('Pending local appearance flush warning:', err);
               });
-            } else {
+            } else if (!hadPendingLocalEdit) {
               hasLocalAppearanceOverrideRef.current = false;
+              hasLocalThemeOverrideRef.current = false;
             }
           } else {
             settingsHydratedUidRef.current = uid;
@@ -5509,6 +5618,10 @@ export default function App() {
           }
         } else {
           // Do not mark settingsHydratedUidRef when boot cloud fetch failed so auto-sync cannot overwrite Firestore with defaults.
+          console.error('[Theme/Settings Sync] Boot fetchUserSettingsFromCloud failed:', {
+            uid,
+            error: settingsResult.reason instanceof Error ? settingsResult.reason.message : String(settingsResult.reason),
+          });
           if (!hasLocalAppearanceOverrideRef.current) {
             const perUidKey = getAppearanceStorageKeyForUid(uid);
             const rawPerUid = perUidKey ? localStorage.getItem(perUidKey) : null;
@@ -5817,7 +5930,7 @@ export default function App() {
     const unsubSettings = subscribeToUserSettingsInCloud(authUid, (cloudSettings) => {
       if (!active || auth.currentUser?.uid !== authUid) return;
       if (isHydratingSettingsForUidRef.current === authUid) return;
-      if (hasPendingSettingsSync(authUid) || hasLocalAppearanceOverrideRef.current) return;
+      if (hasPendingSettingsSync(authUid) || hasLocalAppearanceOverrideRef.current || hasLocalThemeOverrideRef.current) return;
       applyCloudSettingsToApp(authUid, cloudSettings, {
         syncDraftInputs: settingsHydratedUidRef.current !== authUid,
       });
@@ -5877,21 +5990,64 @@ export default function App() {
       if (now - lastResumeSyncAt < 4000) return;
       lastResumeSyncAt = now;
 
+      if (hasLocalThemeOverrideRef.current) {
+        const rev = localSettingsRevisionRef.current;
+        void saveUserThemeToCloud(authUid, themeRef.current, {
+          displayName: userNameRef.current || auth.currentUser?.displayName || '',
+          customInstructions: customInstructionsRef.current,
+          newsCustomInstructions: newsCustomInstructionsRef.current,
+          selectedModel: selectedModelRef.current,
+          permissions: agentPermissionsRef.current,
+          favorites: getFavorites(),
+          aiMemoryEnabled: aiMemoryEnabledRef.current,
+          newsEnabled: newsEnabledRef.current,
+          ...advancedAiSettingsRef.current,
+          ...appearanceSettingsRef.current,
+          ...forexSettingsRef.current,
+        })
+          .then(() => {
+            if (localSettingsRevisionRef.current <= rev) {
+              hasLocalThemeOverrideRef.current = false;
+            }
+          })
+          .catch((err) => {
+            console.error('[Theme Sync] Resume theme flush failed:', {
+              uid: authUid,
+              theme: themeRef.current,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+      }
       if (hasLocalAppearanceOverrideRef.current) {
         void flushCurrentSettingsToCloud(appearanceSettingsRef.current, {
           force: true,
           mutationRevision: localSettingsRevisionRef.current,
         }).catch(() => undefined);
-      } else if (!hasPendingSettingsSync(authUid) && isHydratingSettingsForUidRef.current !== authUid) {
+      } else if (
+        !hasLocalThemeOverrideRef.current &&
+        !hasPendingSettingsSync(authUid) &&
+        isHydratingSettingsForUidRef.current !== authUid
+      ) {
         void fetchUserSettingsFromCloud(authUid)
           .then((cloudSettings) => {
             if (!active || auth.currentUser?.uid !== authUid || !cloudSettings) return;
-            if (hasPendingSettingsSync(authUid) || hasLocalAppearanceOverrideRef.current) return;
+            if (
+              hasPendingSettingsSync(authUid) ||
+              hasLocalAppearanceOverrideRef.current ||
+              hasLocalThemeOverrideRef.current
+            ) {
+              return;
+            }
             applyCloudSettingsToApp(authUid, cloudSettings, {
               syncDraftInputs: settingsHydratedUidRef.current !== authUid,
             });
           })
-          .catch(() => undefined);
+          .catch((err) => {
+            console.error('[Theme/Settings Sync] Resume fetchUserSettingsFromCloud failed:', {
+              uid: authUid,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
       }
 
       if (!hasPendingApiKeysSync(authUid)) {
@@ -5964,6 +6120,27 @@ export default function App() {
         !isClearingChatsRef.current
       ) {
         void syncChatSessionsToCloud(authUid, latestSessionsRef.current).catch(() => undefined);
+      }
+      if (authUid && hasLocalThemeOverrideRef.current && auth.currentUser?.uid === authUid) {
+        void saveUserThemeToCloud(authUid, themeRef.current, {
+          displayName: userNameRef.current || auth.currentUser?.displayName || '',
+          customInstructions: customInstructionsRef.current,
+          newsCustomInstructions: newsCustomInstructionsRef.current,
+          selectedModel: selectedModelRef.current,
+          permissions: agentPermissionsRef.current,
+          favorites: getFavorites(),
+          aiMemoryEnabled: aiMemoryEnabledRef.current,
+          newsEnabled: newsEnabledRef.current,
+          ...advancedAiSettingsRef.current,
+          ...appearanceSettingsRef.current,
+          ...forexSettingsRef.current,
+        }).catch((err) => {
+          console.error('[Theme Sync] Background flush theme save failed:', {
+            uid: authUid,
+            theme: themeRef.current,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
       }
       if (
         authUid &&
@@ -7205,18 +7382,37 @@ export default function App() {
           ?.text || '';
 
       setIsTyping(true);
-      const docIntent = await resolveDocumentIntentWithFallback({
-        message: textToSend,
-        attachments: docAttachmentsForIntent.map((att) => ({
-          name: att.name || 'document',
-          mimeType: att.mimeType,
-        })),
-        previousDocumentNames: previousDocNames,
-        recentMessages: recentIntentMessages,
-        hasPreviousAssistantResponse: Boolean(latestAssistantText.trim()),
-        conversationLanguageHint: 'en',
-        customApiKeys: getGeminiApiKeysArray(),
-      });
+      let docIntent: Awaited<ReturnType<typeof resolveDocumentIntentWithFallback>> = {
+        intent: 'NONE',
+        shouldGenerateFile: false,
+        usesUploadedSources: false,
+        requestedLanguage: 'en',
+        confidence: 0,
+        exportsPreviousResponse: false,
+        classificationSource: 'deterministic_fallback',
+        reason: 'Fallback to normal chat after intent check timeout or error.',
+      };
+      try {
+        docIntent = await Promise.race([
+          resolveDocumentIntentWithFallback({
+            message: textToSend,
+            attachments: docAttachmentsForIntent.map((att) => ({
+              name: att.name || 'document',
+              mimeType: att.mimeType,
+            })),
+            previousDocumentNames: previousDocNames,
+            recentMessages: recentIntentMessages,
+            hasPreviousAssistantResponse: Boolean(latestAssistantText.trim()),
+            conversationLanguageHint: 'en',
+            customApiKeys: getGeminiApiKeysArray(),
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Document intent check timed out')), 7000)
+          ),
+        ]);
+      } catch (intentErr) {
+        console.warn('Document intent check skipped/timed out, continuing as normal chat:', intentErr);
+      }
 
       if (
         !channelContextForSend &&
@@ -7495,19 +7691,43 @@ export default function App() {
 
       const currentSignedInUid = auth.currentUser?.uid || authUid;
 
+      const isElectronClient = isElectronDesktopRuntime();
       if (getGeminiApiKeysArray().length === 0 && apiKeysHydrationPromiseRef.current) {
         await Promise.race([
           apiKeysHydrationPromiseRef.current.catch(() => {}),
-          new Promise<void>((resolve) => setTimeout(resolve, 900)),
+          new Promise<void>((resolve) => setTimeout(resolve, isElectronClient ? 3500 : 900)),
         ]);
       }
+      if (isElectronClient && getGeminiApiKeysArray().length === 0 && currentSignedInUid) {
+        try {
+          const directCloudKeys = await Promise.race([
+            fetchUserApiKeysFromCloud(currentSignedInUid),
+            new Promise<null>((_, reject) =>
+              setTimeout(() => reject(new Error('userApiKeys direct fetch timed out')), 5000)
+            ),
+          ]);
+          if (directCloudKeys && hasAnyApiKeys(directCloudKeys)) {
+            lastAppliedApiKeysSigRef.current = JSON.stringify(directCloudKeys);
+            setGeminiKeysPool(directCloudKeys);
+            setKeysPool(directCloudKeys);
+            apiKeysHydratedUidRef.current = currentSignedInUid;
+          }
+        } catch (keyLoadErr) {
+          console.error('[Electron API Keys] Failed to fetch userApiKeys/{uid} before chat send:', keyLoadErr);
+        }
+      }
 
-      // Provide Saved Library & Full Google Drive context to Gemini whenever relevant
-      const { effectiveAttachments, driveNeedsReconnect } = await prepareContextAttachmentsForPrompt(
-        textToSend,
-        attachmentsForSend,
-        currentSignedInUid
-      );
+      // Provide Saved Library & Full Google Drive context to Gemini whenever relevant (bounded so it never hangs)
+      const { effectiveAttachments, driveNeedsReconnect } = await Promise.race([
+        prepareContextAttachmentsForPrompt(
+          textToSend,
+          attachmentsForSend,
+          currentSignedInUid
+        ),
+        new Promise<{ effectiveAttachments: typeof attachmentsForSend; driveNeedsReconnect: boolean }>((resolve) =>
+          setTimeout(() => resolve({ effectiveAttachments: attachmentsForSend, driveNeedsReconnect: false }), 10_000)
+        ),
+      ]);
       let receivedModelAction = false;
       activeStreamerRef.current?.cancel();
       const applyStreamedVisibleText = (visibleText: string) => {
@@ -7649,26 +7869,27 @@ export default function App() {
         if (parsed?.error?.message) errMsg = String(parsed.error.message);
         else if (parsed?.error && typeof parsed.error === 'string') errMsg = parsed.error;
       } catch {}
-      const isApkMissingKey = errMsg.includes('APK_NO_API_KEY')
-        || (isCapacitorApkRuntime() && getGeminiApiKeysArray().length === 0 && (errMsg.includes('Nta Gemini API key') || errMsg.includes('API key') || errMsg.includes('Failed to fetch')));
+      const isDirectClientMissingKey = errMsg.includes('APK_NO_API_KEY')
+        || errMsg.includes('ELECTRON_NO_API_KEY')
+        || ((isCapacitorApkRuntime() || isElectronDesktopRuntime()) && getGeminiApiKeysArray().length === 0 && (errMsg.includes('Nta Gemini API key') || errMsg.includes('API key') || errMsg.includes('Failed to fetch')));
       const isQuotaError = errMsg.toLowerCase().includes('resource_exhausted') || errMsg.includes('Quota exceeded') || errMsg.includes('429') || errMsg.toLowerCase().includes('quota');
       const isAuthError = errMsg.includes('API key not valid') || errMsg.includes('401') || errMsg.includes('UNAUTHENTICATED') || errMsg.includes('Secrets') || errMsg.includes('Nta Gemini API key') || errMsg.includes('Nta kevin API key') || errMsg.includes('API_KEY_INVALID') || errMsg.includes('API key ntabwo yemejwe');
       const isHighDemandError = errMsg.includes('503') || errMsg.toLowerCase().includes('high demand') || errMsg.toLowerCase().includes('unavailable');
       const hasOnlyAuthFailure = isAuthError && !errMsg.toLowerCase().includes('high demand') && !errMsg.toLowerCase().includes('unavailable');
       let displayMsg = "Mbabarira, habaye ikibazo cyo kohereza ubutumwa. Ongera ugerageze.";
-      if (isApkMissingKey) {
+      if (isDirectClientMissingKey) {
         displayMsg = "🔑 Nta IZI API Key irashyirwaho muri konti yawe. Nyamuneka jya muri Settings > IZI API Key ushyiremo API Key yawe kugira ngo Izi AI ikore neza.";
         openApiKeyModal(null);
       } else if (isQuotaError) {
         displayMsg = "⚠️ Umubare w'ubutumwa wemerewe muri aka kanya wuzuye (Rate Limit / Quota). Nyamuneka ongera ugerageze nyuma y'iminota mike cyangwa ushyiremo izindi IZI API Keys muri Settings.";
       } else if (hasOnlyAuthFailure || (isAuthError && getGeminiApiKeysArray().length === 0 && !errMsg.includes('UNAVAILABLE'))) {
-        displayMsg = (isCapacitorApkRuntime() || getGeminiApiKeysArray().length > 0)
+        displayMsg = (isCapacitorApkRuntime() || isElectronDesktopRuntime() || getGeminiApiKeysArray().length > 0)
           ? "⚠️ API Key yawe ntiyemeye cyangwa ntabwo irashyirwaho. Nyamuneka genzura keys zawe muri Settings > IZI API Key."
           : "⚠️ Nta Gemini API Key yabonetse cyangwa ntabwo yashyizweho neza. Nyamuneka shyiramo key yawe muri Settings > IZI API Key cyangwa genzura Settings > Secrets.";
       } else if (isHighDemandError) {
         displayMsg = "⚠️ Seriveri irimo gukoreshwa n'abantu benshi cyane muri aka kanya. Nyamuneka ongera wohereze nyuma y'amasegonda make.";
       } else if (isAuthError) {
-        displayMsg = (isCapacitorApkRuntime() || getGeminiApiKeysArray().length > 0)
+        displayMsg = (isCapacitorApkRuntime() || isElectronDesktopRuntime() || getGeminiApiKeysArray().length > 0)
           ? "⚠️ API Key yawe ntiyemeye cyangwa ntabwo irashyirwaho. Nyamuneka genzura keys zawe muri Settings > IZI API Key."
           : "⚠️ Nta Gemini API Key yabonetse cyangwa ntabwo yashyizweho neza. Nyamuneka shyiramo key yawe muri Settings > IZI API Key cyangwa genzura Settings > Secrets.";
       } else if (errMsg && errMsg.length < 360 && !errMsg.includes("[object")) {

@@ -544,9 +544,12 @@ function isAuthPermissionError(error: unknown): boolean {
 export async function fetchUserSettingsFromCloud(uid: string): Promise<UserCloudSettings | null> {
   let verifiedUser: User;
   try {
-    verifiedUser = await ensureAuthenticatedSettingsUser(uid, { waitMs: 1200 });
-  } catch {
-    return null;
+    verifiedUser = await ensureAuthenticatedSettingsUser(uid, { waitMs: 4000 });
+  } catch (authErr) {
+    const code = String((authErr as { code?: string })?.code || '');
+    const message = authErr instanceof Error ? authErr.message : String(authErr);
+    console.error('[Theme/Settings Sync] fetchUserSettingsFromCloud auth failed:', { uid, code, message });
+    throw authErr;
   }
   const verifiedUid = verifiedUser.uid;
   ensureCacheForUid(verifiedUid);
@@ -594,10 +597,203 @@ export async function fetchUserSettingsFromCloud(uid: string): Promise<UserCloud
     Number.isFinite(rawData.uiFontSize) &&
     typeof rawData.codeFontSize === 'number' &&
     Number.isFinite(rawData.codeFontSize);
+  const hasPersistedTheme = rawData.theme === 'light' || rawData.theme === 'dark';
 
   knownSettingsDocUid = verifiedUid;
-  lastSyncedSettingsSig = hasPersistedFontSizes ? JSON.stringify(normalized) : null;
+  lastSyncedSettingsSig = hasPersistedFontSizes && hasPersistedTheme ? JSON.stringify(normalized) : null;
   return normalized;
+}
+
+export async function saveUserThemeToCloud(
+  uid: string,
+  nextTheme: 'light' | 'dark',
+  fallbackDefaults?: Partial<UserCloudSettings> & {
+    permissions?: AgentPermissions;
+    favorites?: FavoritesState;
+  }
+): Promise<void> {
+  const safeTheme: 'light' | 'dark' = nextTheme === 'dark' ? 'dark' : 'light';
+  let initialUser: User;
+  try {
+    initialUser = await ensureAuthenticatedSettingsUser(uid, { waitMs: 4000 });
+  } catch (authErr) {
+    const code = String((authErr as { code?: string })?.code || '');
+    const message = authErr instanceof Error ? authErr.message : String(authErr);
+    console.error('[Theme Sync] Auth not ready when saving theme:', { uid, theme: safeTheme, code, message });
+    throw authErr;
+  }
+  const verifiedUid = initialUser.uid;
+  ensureCacheForUid(verifiedUid);
+
+  activePendingSettingsWritesByUid.set(
+    verifiedUid,
+    (activePendingSettingsWritesByUid.get(verifiedUid) || 0) + 1
+  );
+
+  const runThemeWrite = async (): Promise<void> => {
+    const path = `userSettings/${verifiedUid}`;
+    try {
+      const activeUser = await ensureAuthenticatedSettingsUser(verifiedUid, { waitMs: 2000 });
+      const activeUid = activeUser.uid;
+      ensureCacheForUid(activeUid);
+      await activeUser.getIdToken().catch(() => undefined);
+
+      const ref = doc(db, 'userSettings', activeUid);
+      let didForceTokenRefresh = false;
+
+      const refreshTokenOnce = async (): Promise<boolean> => {
+        if (didForceTokenRefresh) return false;
+        didForceTokenRefresh = true;
+        try {
+          await activeUser.getIdToken(true);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      const buildFullPayload = (base?: Record<string, unknown> | null) => {
+        const mergedDefaults: Partial<UserCloudSettings> = {
+          ...(fallbackDefaults || {}),
+          ...(fallbackDefaults?.permissions
+            ? {
+                autoSend: fallbackDefaults.permissions.autoSend,
+                autoCall: fallbackDefaults.permissions.autoCall,
+                autoPlayYouTube: fallbackDefaults.permissions.autoPlayYouTube,
+                whatsappAutoReply: fallbackDefaults.permissions.whatsappAutoReply,
+                whatsappAutoReplyPausedUntil: fallbackDefaults.permissions.whatsappAutoReplyPausedUntil,
+                whatsappReplyStyle: fallbackDefaults.permissions.whatsappReplyStyle,
+              }
+            : {}),
+          ...(fallbackDefaults?.favorites
+            ? {
+                favoriteMatches: fallbackDefaults.favorites.matches,
+                favoriteTeams: fallbackDefaults.favorites.teams,
+                favoriteLeagues: fallbackDefaults.favorites.leagues,
+              }
+            : {}),
+          ...(base ? (base as Partial<UserCloudSettings>) : {}),
+          theme: safeTheme,
+        };
+        return normalizeCloudSettings(mergedDefaults);
+      };
+
+      const extractValidTimestamp = (rawData: Record<string, unknown> | null | undefined): unknown | null => {
+        const rawCreatedAt = rawData?.createdAt;
+        if (
+          rawCreatedAt &&
+          typeof rawCreatedAt === 'object' &&
+          typeof (rawCreatedAt as { toMillis?: unknown }).toMillis === 'function'
+        ) {
+          return rawCreatedAt;
+        }
+        return null;
+      };
+
+      const writeThemeCreate = async () => {
+        const payload = buildFullPayload(null);
+        await setDoc(ref, {
+          userId: activeUid,
+          ...payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        knownSettingsDocUid = activeUid;
+        lastSyncedSettingsSig = null;
+      };
+
+      const writeThemeHeal = async () => {
+        let serverData: Record<string, unknown> | null = null;
+        try {
+          const snap = await getDocFromServer(ref);
+          if (snap.exists()) {
+            serverData = (snap.data() as Record<string, unknown>) || null;
+          }
+        } catch {
+          try {
+            const snap = await getDoc(ref);
+            if (snap.exists()) {
+              serverData = (snap.data() as Record<string, unknown>) || null;
+            }
+          } catch {
+            serverData = null;
+          }
+        }
+        const payload = buildFullPayload(serverData);
+        await setDoc(ref, {
+          userId: activeUid,
+          ...payload,
+          createdAt: extractValidTimestamp(serverData) ?? serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        knownSettingsDocUid = activeUid;
+        lastSyncedSettingsSig = null;
+      };
+
+      // Always prefer partial updateDoc when doc exists so no other userSettings fields can be wiped.
+      try {
+        await updateDoc(ref, {
+          theme: safeTheme,
+          updatedAt: serverTimestamp(),
+        });
+        knownSettingsDocUid = activeUid;
+        lastSyncedSettingsSig = null;
+      } catch (updateErr: any) {
+        const errCode = String(updateErr?.code || '').toLowerCase();
+        const errMsg = String(updateErr?.message || '');
+        if (errCode === 'not-found' || errMsg.includes('No document to update')) {
+          try {
+            await writeThemeCreate();
+          } catch (createErr: any) {
+            if (String(createErr?.code || '').toLowerCase() === 'already-exists') {
+              await writeThemeHeal();
+            } else {
+              throw createErr;
+            }
+          }
+        } else if (isAuthPermissionError(updateErr) || errCode === 'invalid-argument' || errCode === 'failed-precondition') {
+          if (isAuthPermissionError(updateErr) && (await refreshTokenOnce())) {
+            try {
+              await updateDoc(ref, {
+                theme: safeTheme,
+                updatedAt: serverTimestamp(),
+              });
+              knownSettingsDocUid = activeUid;
+              lastSyncedSettingsSig = null;
+              return;
+            } catch {
+              // Fall through to canonical self-heal write preserving server fields
+            }
+          }
+          await writeThemeHeal();
+        } else {
+          throw updateErr;
+        }
+      }
+    } catch (error: any) {
+      const code = String(error?.code || '');
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('[Theme Sync] Failed to save theme to Firestore:', {
+        uid: verifiedUid,
+        path,
+        theme: safeTheme,
+        code,
+        message,
+      });
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    } finally {
+      const remaining = Math.max(0, (activePendingSettingsWritesByUid.get(verifiedUid) || 1) - 1);
+      if (remaining === 0) {
+        activePendingSettingsWritesByUid.delete(verifiedUid);
+      } else {
+        activePendingSettingsWritesByUid.set(verifiedUid, remaining);
+      }
+    }
+  };
+
+  const task = settingsWriteChain.then(runThemeWrite, runThemeWrite);
+  settingsWriteChain = task.catch(() => undefined);
+  await task;
 }
 
 export async function saveUserSettingsToCloud(
@@ -911,19 +1107,66 @@ function isOfflineFirestoreReadError(error: unknown): boolean {
 
 export async function fetchUserApiKeysFromCloud(uid: string): Promise<GeminiKeysPool | null> {
   if (!uid || !VALID_ID_REGEX.test(uid)) return null;
-  ensureCacheForUid(uid);
+  let verifiedUser: User;
+  try {
+    verifiedUser = await ensureAuthenticatedSettingsUser(uid, { waitMs: 4000 });
+  } catch (authErr) {
+    const code = String((authErr as { code?: string })?.code || '');
+    const message = authErr instanceof Error ? authErr.message : String(authErr);
+    console.error('[API Keys Sync] fetchUserApiKeysFromCloud auth not ready:', { uid, code, message });
+    throw authErr;
+  }
+  const verifiedUid = verifiedUser.uid;
+  ensureCacheForUid(verifiedUid);
 
-  const path = `userApiKeys/${uid}`;
-  const ref = doc(db, 'userApiKeys', uid);
+  const path = `userApiKeys/${verifiedUid}`;
+  const ref = doc(db, 'userApiKeys', verifiedUid);
+  const withTimeout = <T,>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const timeoutErr = new Error(label);
+        (timeoutErr as { code?: string }).code = 'deadline-exceeded';
+        reject(timeoutErr);
+      }, timeoutMs);
+      promise.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (err) => {
+          clearTimeout(timer);
+          reject(err);
+        }
+      );
+    });
+
   let snap;
   try {
-    snap = await getDocFromServer(ref);
+    await withTimeout(verifiedUser.getIdToken().catch(() => undefined), 3500, 'ID token fetch timed out');
+    snap = await withTimeout(getDocFromServer(ref), 8000, 'userApiKeys server read timed out');
   } catch (serverErr) {
-    if (isOfflineFirestoreReadError(serverErr)) {
+    if (isAuthPermissionError(serverErr)) {
       try {
-        snap = await getDoc(ref);
+        await withTimeout(verifiedUser.getIdToken(true), 3500, 'ID token refresh timed out');
+        snap = await withTimeout(getDocFromServer(ref), 8000, 'userApiKeys server retry timed out');
+      } catch (retryErr) {
+        if (isAuthPermissionError(retryErr)) {
+          handleFirestoreError(retryErr, OperationType.GET, path);
+        }
+        try {
+          snap = await withTimeout(getDoc(ref), 5000, 'userApiKeys cache read timed out');
+        } catch (cacheErr) {
+          handleFirestoreError(isOfflineFirestoreReadError(retryErr) ? cacheErr : retryErr, OperationType.GET, path);
+        }
+      }
+    } else if (
+      isOfflineFirestoreReadError(serverErr) ||
+      String((serverErr as { code?: string })?.code || '').toLowerCase() === 'deadline-exceeded'
+    ) {
+      try {
+        snap = await withTimeout(getDoc(ref), 5000, 'userApiKeys cache read timed out');
       } catch (cacheErr) {
-        handleFirestoreError(cacheErr, OperationType.GET, path);
+        handleFirestoreError(serverErr, OperationType.GET, path);
       }
     } else {
       handleFirestoreError(serverErr, OperationType.GET, path);
@@ -937,7 +1180,7 @@ export async function fetchUserApiKeysFromCloud(uid: string): Promise<GeminiKeys
   }
 
   const normalized = normalizeCloudApiKeysPool(snap.data() as Partial<GeminiKeysPool>);
-  knownApiKeysDocUid = uid;
+  knownApiKeysDocUid = verifiedUid;
   lastSyncedApiKeysSig = JSON.stringify(normalized);
   return normalized;
 }
@@ -2567,12 +2810,13 @@ export function subscribeToUserSettingsInCloud(
         Number.isFinite(rawData.uiFontSize) &&
         typeof rawData.codeFontSize === 'number' &&
         Number.isFinite(rawData.codeFontSize);
+      const hasPersistedTheme = rawData.theme === 'light' || rawData.theme === 'dark';
       const nextSig = JSON.stringify(normalized);
       if (knownSettingsDocUid === uid && lastSyncedSettingsSig === nextSig) {
         return;
       }
       knownSettingsDocUid = uid;
-      lastSyncedSettingsSig = hasPersistedFontSizes ? nextSig : null;
+      lastSyncedSettingsSig = hasPersistedFontSizes && hasPersistedTheme ? nextSig : null;
       onUpdate(normalized);
     },
     (error) => {
