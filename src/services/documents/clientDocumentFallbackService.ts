@@ -774,7 +774,10 @@ async function tryClientAiStructuredSpec(input: {
 
   const key = input.customApiKeys[0];
   try {
-    const ai = new GoogleGenAI({ apiKey: key });
+    const ai = new GoogleGenAI({
+      apiKey: key,
+      httpOptions: { apiVersion: 'v1beta' },
+    });
     const response = await Promise.race([
       ai.models.generateContent({
         model: 'gemini-2.5-flash',

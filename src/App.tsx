@@ -117,10 +117,14 @@ import {
   fetchMt5BridgePositions,
   fetchMt5BridgeTick,
   fetchMt5BridgeCandles,
+  fetchMt5BridgeOrders,
   fetchMt5BridgeHistory,
   openMt5BridgeTrade,
   modifyMt5BridgeTrade,
   closeMt5BridgeTrade,
+  parseMt5SymbolAndTimeframe,
+  summarizeMt5Candles,
+  MT5_HIGHER_TIMEFRAME,
   type Mt5BridgeHealth,
   type Mt5BridgeAccount,
   type Mt5BridgePosition,
@@ -7238,49 +7242,99 @@ export default function App() {
     const url = getStoredMt5BridgeUrl();
     if (!url) return '';
     const lower = query.toLowerCase();
+    const { symbol: matchedSymbol, timeframe: requestedTf } = parseMt5SymbolAndTimeframe(query);
     const isMt5Query =
-      /\b(?:mt5|metatrader|account|balance|equity|positions|trades|history|deal|order|ticket|sl|tp)\b/i.test(lower) ||
-      /\b(?:eurusd|gbpusd|usdjpy|xauusd|btcusd|audusd|nzdusd|usdcad|usdchf)\b/i.test(lower);
+      Boolean(matchedSymbol) ||
+      /\b(?:mt5|metatrader|account|balance|equity|positions|trades|history|deal|deals|order|orders|ticket|sl|tp|konti|amateka|urwunguko)\b/i.test(lower);
     if (!isMt5Query) return '';
 
+    const wantsHistory = /\b(?:history|closed|past|deal|deals|amateka|zarangiye|byarangiye)\b/i.test(lower);
+    const wantsOrders = /\b(?:order|orders|pending|limit|stop\s+order)\b/i.test(lower);
+
     try {
-      const [account, positions] = await Promise.all([
+      const [account, positions, history, orders] = await Promise.all([
         fetchMt5BridgeAccount().catch(() => null),
         fetchMt5BridgePositions().catch(() => []),
+        wantsHistory ? fetchMt5BridgeHistory(7).catch(() => []) : Promise.resolve([]),
+        wantsOrders ? fetchMt5BridgeOrders().catch(() => []) : Promise.resolve([]),
       ]);
 
       let symbolLiveContext = '';
-      const matchSymbol = query.toUpperCase().match(/\b(XAUUSD|EURUSD|GBPUSD|USDJPY|BTCUSD|AUDUSD|NZDUSD|USDCAD|USDCHF)\b/);
-      if (matchSymbol?.[1]) {
-        const sym = matchSymbol[1];
-        const [tick, candles] = await Promise.all([
-          fetchMt5BridgeTick(sym).catch(() => null),
-          fetchMt5BridgeCandles(sym, 'H1', 30).catch(() => []),
+      if (matchedSymbol) {
+        const htf = MT5_HIGHER_TIMEFRAME[requestedTf];
+        const fetchHtf = htf !== requestedTf;
+        const [tick, primaryCandles, htfCandles] = await Promise.all([
+          fetchMt5BridgeTick(matchedSymbol).catch(() => null),
+          fetchMt5BridgeCandles(matchedSymbol, requestedTf, 100).catch(() => []),
+          fetchHtf ? fetchMt5BridgeCandles(matchedSymbol, htf, 60).catch(() => []) : Promise.resolve([]),
         ]);
+
         if (tick) {
-          symbolLiveContext += `\n[LIVE MT5 TICK FOR ${sym}]: Bid: ${tick.bid}, Ask: ${tick.ask}, Spread: ${tick.spread_points} pts`;
+          symbolLiveContext += `\n[LIVE MT5 TICK FOR ${matchedSymbol}]: Bid: ${tick.bid}, Ask: ${tick.ask}, Spread: ${tick.spread_points} pts, Digits: ${tick.digits}`;
         }
-        if (candles.length > 0) {
-          const lastCandle = candles[candles.length - 1];
-          symbolLiveContext += `\n[LIVE MT5 H1 CANDLE ${sym}]: Open: ${lastCandle.open}, High: ${lastCandle.high}, Low: ${lastCandle.low}, Close: ${lastCandle.close}`;
+
+        const primarySummary = summarizeMt5Candles(matchedSymbol, requestedTf, primaryCandles, {
+          digits: tick?.digits,
+          currentPrice: tick?.bid,
+          includeRecentRows: 20,
+        });
+        if (primarySummary) {
+          symbolLiveContext += `\n\n${primarySummary}`;
+        }
+
+        if (fetchHtf && htfCandles.length > 0) {
+          const htfSummary = summarizeMt5Candles(matchedSymbol, htf, htfCandles, {
+            digits: tick?.digits,
+            currentPrice: tick?.bid,
+            includeRecentRows: 0,
+          });
+          if (htfSummary) {
+            symbolLiveContext += `\n\n${htfSummary}`;
+          }
         }
       }
 
       let accSummary = '';
       if (account) {
-        accSummary = `\n[LIVE MT5 ACCOUNT BRIDGE]: Login: ${account.login}, Server: ${account.server}, Mode: ${account.mode}, Balance: ${account.balance} ${account.currency}, Equity: ${account.equity}, Free Margin: ${account.margin_free}, Leverage: 1:${account.leverage}`;
+        accSummary = `\n[LIVE MT5 ACCOUNT BRIDGE]: Login: ${account.login}, Name: ${account.name}, Server: ${account.server}, Mode: ${account.mode}, Balance: ${account.balance} ${account.currency}, Equity: ${account.equity}, Floating Profit: ${account.profit}, Free Margin: ${account.margin_free}, Margin Level: ${account.margin_level}%, Leverage: 1:${account.leverage}`;
       }
 
       let posSummary = '';
       if (positions && positions.length > 0) {
         posSummary = `\n[LIVE MT5 OPEN POSITIONS (${positions.length})]:\n` + positions.map((p: any) =>
-          `- Ticket #${p.ticket} | ${p.symbol} ${p.side} ${p.volume} lots | Open: ${p.price_open} | Current: ${p.price_current} | SL: ${p.sl} | TP: ${p.tp} | Profit: ${p.profit}`
+          `- Ticket #${p.ticket} | ${p.symbol} ${p.side} ${p.volume} lots | Open: ${p.price_open} | Current: ${p.price_current} | SL: ${p.sl} | TP: ${p.tp} | Profit: ${p.profit} | Swap: ${p.swap ?? 0}`
         ).join('\n');
       } else {
         posSummary = `\n[LIVE MT5 OPEN POSITIONS]: None open currently.`;
       }
 
-      return `${accSummary}\n${posSummary}\n${symbolLiveContext}`;
+      let ordersSummary = '';
+      if (wantsOrders) {
+        if (orders.length > 0) {
+          ordersSummary = `\n[LIVE MT5 PENDING ORDERS (${orders.length})]:\n` + orders.slice(0, 20).map((o: any) =>
+            `- Order #${o.ticket ?? o.order} | ${o.symbol} ${o.type ?? o.side ?? ''} ${o.volume ?? ''} lots | Price: ${o.price_open ?? o.price ?? ''} | SL: ${o.sl ?? 0} | TP: ${o.tp ?? 0}`
+          ).join('\n');
+        } else {
+          ordersSummary = `\n[LIVE MT5 PENDING ORDERS]: None pending.`;
+        }
+      }
+
+      let historySummary = '';
+      if (wantsHistory) {
+        if (history.length > 0) {
+          historySummary = `\n[LIVE MT5 RECENT CLOSED DEALS (7d, ${history.length} total, showing up to 25)]:\n` + history.slice(-25).map((d: any) =>
+            `- Deal #${d.ticket ?? d.deal ?? ''} | ${d.symbol ?? ''} ${d.side ?? d.type ?? ''} ${d.volume ?? ''} lots | Price: ${d.price ?? ''} | Profit: ${d.profit ?? 0}`
+          ).join('\n');
+        } else {
+          historySummary = `\n[LIVE MT5 RECENT CLOSED DEALS (7d)]: None.`;
+        }
+      }
+
+      const analysisGuide = matchedSymbol
+        ? `\n\n[MT5 ANALYSIS INSTRUCTIONS]: Use ONLY the live MT5 tick, ${requestedTf} 100-candle stats, higher-timeframe context, and last 20 OHLC candles above. Present a clear structured trading plan strictly in the user's language (Bias, Entry Zone, Stop Loss, Take Profit, Risk:Reward ratio, Invalidation level, and Risk Management note — never promise guaranteed profits). If recommending a concrete BUY or SELL setup, also append the standard mt5_signal JSON block so the user gets the manual Confirmation Card.`
+        : '';
+
+      return `${accSummary}\n${posSummary}${ordersSummary}${historySummary}${symbolLiveContext}${analysisGuide}`;
     } catch (err) {
       console.warn('Failed to fetch live MT5 bridge context for query:', err);
       return `\n[MT5 BRIDGE NOTICE]: Connected to Bridge URL but encountered error reading live bridge data: ${err instanceof Error ? err.message : String(err)}`;
@@ -7301,14 +7355,8 @@ export default function App() {
         : activeSessionIdForSend === NEWS_CHANNEL_SESSION_ID
           ? 'news'
           : undefined;
-    const rawTextToSend = overrideInput !== undefined ? overrideInput : (composerRef.current?.getText() || '');
-    if (rawTextToSend.trim() === '' && attachedImages.length === 0 && !attachedImage && !overrideAttachment) return;
-    
-    let textToSend = rawTextToSend;
-    const mt5LiveCtx = await maybeFetchMt5LiveContextForQuery(rawTextToSend);
-    if (mt5LiveCtx) {
-      textToSend = `${rawTextToSend}\n\n=== [LIVE METATRADER 5 BRIDGE DATA] ===${mt5LiveCtx}\n=========================================\n`;
-    }
+    const textToSend = overrideInput !== undefined ? overrideInput : (composerRef.current?.getText() || '');
+    if (textToSend.trim() === '' && attachedImages.length === 0 && !attachedImage && !overrideAttachment) return;
     
     setIsGenerating(true);
     const abortController = new AbortController();
@@ -7869,8 +7917,16 @@ export default function App() {
       });
       activeStreamerRef.current = streamer;
 
+      // Keep user's displayed chat bubble clean; attach live MT5 bridge data strictly to the hidden model prompt
+      const mt5LiveCtxForModel = !audioBase64
+        ? await maybeFetchMt5LiveContextForQuery(textToSend)
+        : '';
+      const modelPrompt = mt5LiveCtxForModel
+        ? `${textToSend}\n\n[HIDDEN LIVE METATRADER 5 BRIDGE CONTEXT — DO NOT QUOTE THIS HEADER]\n${mt5LiveCtxForModel}`
+        : textToSend;
+
       try {
-        const geminiResult = await sendMessageToGemini(messages, textToSend, (chunk) => {
+        const geminiResult = await sendMessageToGemini(messages, modelPrompt, (chunk) => {
           streamer.pushChunk(chunk);
         }, effectiveAttachments || undefined, selectedModel, (action) => {
           receivedModelAction = true;
@@ -8181,10 +8237,15 @@ export default function App() {
       });
       activeStreamerRef.current = streamer;
 
+      const mt5LiveCtxForRetry = await maybeFetchMt5LiveContextForQuery(promptForRetry);
+      const retryModelPrompt = mt5LiveCtxForRetry
+        ? `${promptForRetry}\n\n[HIDDEN LIVE METATRADER 5 BRIDGE CONTEXT — DO NOT QUOTE THIS HEADER]\n${mt5LiveCtxForRetry}`
+        : promptForRetry;
+
       try {
         const geminiRetryResult = await sendMessageToGemini(
           historyForRetry,
-          promptForRetry,
+          retryModelPrompt,
           (chunk) => {
             streamer.pushChunk(chunk);
           },

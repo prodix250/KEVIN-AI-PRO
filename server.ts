@@ -3240,8 +3240,8 @@ STRICT PRESERVATION RULES:
 
       const translateModels = [
         'gemini-3.5-flash-lite',
+        'gemini-helium',
         'gemini-2.5-flash',
-        'gemini-flash-latest',
         'gemini-4-hydrogen',
       ];
       let lastErr: unknown = null;
@@ -3261,6 +3261,7 @@ STRICT PRESERVATION RULES:
           const ai = new GoogleGenAI({
             apiKey: key,
             httpOptions: {
+              apiVersion: 'v1beta',
               headers: { 'User-Agent': 'aistudio-build' },
             },
           });

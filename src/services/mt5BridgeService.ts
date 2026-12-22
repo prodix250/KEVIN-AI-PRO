@@ -271,3 +271,193 @@ export async function testMt5BridgeConnection(): Promise<{
   ]);
   return { health, account };
 }
+
+export type Mt5Timeframe = 'M1' | 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'D1' | 'W1';
+
+export const MT5_HIGHER_TIMEFRAME: Record<Mt5Timeframe, Mt5Timeframe> = {
+  M1: 'M30',
+  M5: 'M30',
+  M15: 'H4',
+  M30: 'H4',
+  H1: 'H4',
+  H4: 'D1',
+  D1: 'W1',
+  W1: 'W1',
+};
+
+const KNOWN_MT5_SYMBOLS = [
+  'XAUUSD', 'XAGUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'USDCHF', 'USDCAD',
+  'AUDUSD', 'NZDUSD', 'EURGBP', 'EURJPY', 'GBPJPY', 'EURCHF', 'EURCAD',
+  'EURAUD', 'EURNZD', 'GBPAUD', 'GBPCAD', 'GBPCHF', 'GBPNZD', 'AUDJPY',
+  'AUDCAD', 'AUDCHF', 'AUDNZD', 'CADJPY', 'CHFJPY', 'NZDJPY', 'BTCUSD',
+  'ETHUSD', 'US30', 'NAS100', 'USTEC', 'US500', 'SPX500', 'GER40', 'UK100',
+];
+
+export function parseMt5SymbolAndTimeframe(query: string): {
+  symbol: string | null;
+  timeframe: Mt5Timeframe;
+} {
+  const normalized = query.toUpperCase().replace(/\b([A-Z]{3})\s*\/\s*([A-Z]{3})\b/g, '$1$2');
+  let matchedSymbol: string | null = null;
+  for (const sym of KNOWN_MT5_SYMBOLS) {
+    if (new RegExp(`\\b${sym}\\b`).test(normalized)) {
+      matchedSymbol = sym;
+      break;
+    }
+  }
+  const tfMatch = normalized.match(/\b(M1|M5|M15|M30|H1|H4|D1|W1)\b/);
+  const timeframe: Mt5Timeframe = (tfMatch?.[1] as Mt5Timeframe) || 'H1';
+  return { symbol: matchedSymbol, timeframe };
+}
+
+function calcEma(values: number[], period: number): number[] {
+  if (values.length === 0) return [];
+  const k = 2 / (period + 1);
+  const out: number[] = [values[0]];
+  for (let i = 1; i < values.length; i++) {
+    out.push(values[i] * k + out[i - 1] * (1 - k));
+  }
+  return out;
+}
+
+function formatCandleTime(rawTime: number): string {
+  if (!Number.isFinite(rawTime)) return String(rawTime);
+  const ms = rawTime > 1e12 ? rawTime : rawTime * 1000;
+  try {
+    return new Date(ms).toISOString().replace('T', ' ').slice(0, 16) + 'Z';
+  } catch {
+    return String(rawTime);
+  }
+}
+
+export function summarizeMt5Candles(
+  symbol: string,
+  timeframe: string,
+  rawCandles: Mt5BridgeCandle[],
+  options?: { digits?: number; currentPrice?: number; includeRecentRows?: number }
+): string {
+  if (!Array.isArray(rawCandles) || rawCandles.length === 0) return '';
+
+  const candles = [...rawCandles]
+    .filter(
+      (c) =>
+        Number.isFinite(Number(c.open)) &&
+        Number.isFinite(Number(c.high)) &&
+        Number.isFinite(Number(c.low)) &&
+        Number.isFinite(Number(c.close))
+    )
+    .sort((a, b) => Number(a.time) - Number(b.time));
+
+  if (candles.length === 0) return '';
+
+  const latest = candles[candles.length - 1];
+  const refPrice = options?.currentPrice ?? Number(latest.close);
+  const digits =
+    typeof options?.digits === 'number' && options.digits >= 0 && options.digits <= 6
+      ? options.digits
+      : Math.abs(refPrice) >= 100
+        ? 2
+        : Math.abs(refPrice) >= 10
+          ? 3
+          : 5;
+  const fmt = (n: number) => n.toFixed(digits);
+
+  const closes = candles.map((c) => Number(c.close));
+  const ema20Arr = calcEma(closes, Math.min(20, closes.length));
+  const ema50Arr = calcEma(closes, Math.min(50, closes.length));
+  const ema20 = ema20Arr[ema20Arr.length - 1];
+  const ema20Prev = ema20Arr[Math.max(0, ema20Arr.length - 6)];
+  const ema50 = ema50Arr[ema50Arr.length - 1];
+  const ema20Slope = ema20 - ema20Prev;
+
+  // ATR-14
+  const trs: number[] = [];
+  for (let i = 1; i < candles.length; i++) {
+    const h = Number(candles[i].high);
+    const l = Number(candles[i].low);
+    const pc = Number(candles[i - 1].close);
+    trs.push(Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc)));
+  }
+  const atrSlice = trs.slice(-14);
+  const atr14 = atrSlice.length > 0 ? atrSlice.reduce((a, b) => a + b, 0) / atrSlice.length : 0;
+
+  // Period high/low
+  const rangeHigh = Math.max(...candles.map((c) => Number(c.high)));
+  const rangeLow = Math.min(...candles.map((c) => Number(c.low)));
+  const recent20 = candles.slice(-20);
+  const recent20High = Math.max(...recent20.map((c) => Number(c.high)));
+  const recent20Low = Math.min(...recent20.map((c) => Number(c.low)));
+
+  // Fractal swing highs/lows (lookback 2 on each side)
+  const swingHighs: number[] = [];
+  const swingLows: number[] = [];
+  for (let i = 2; i < candles.length - 2; i++) {
+    const h = Number(candles[i].high);
+    const l = Number(candles[i].low);
+    if (
+      h >= Number(candles[i - 1].high) &&
+      h >= Number(candles[i - 2].high) &&
+      h >= Number(candles[i + 1].high) &&
+      h >= Number(candles[i + 2].high)
+    ) {
+      swingHighs.push(h);
+    }
+    if (
+      l <= Number(candles[i - 1].low) &&
+      l <= Number(candles[i - 2].low) &&
+      l <= Number(candles[i + 1].low) &&
+      l <= Number(candles[i + 2].low)
+    ) {
+      swingLows.push(l);
+    }
+  }
+
+  let structure = 'Ranging / Mixed';
+  if (swingHighs.length >= 2 && swingLows.length >= 2) {
+    const lastSH = swingHighs[swingHighs.length - 1];
+    const prevSH = swingHighs[swingHighs.length - 2];
+    const lastSL = swingLows[swingLows.length - 1];
+    const prevSL = swingLows[swingLows.length - 2];
+    if (lastSH > prevSH && lastSL > prevSL) {
+      structure = `Bullish (HH/HL: ${fmt(prevSH)} -> ${fmt(lastSH)}, ${fmt(prevSL)} -> ${fmt(lastSL)})`;
+    } else if (lastSH < prevSH && lastSL < prevSL) {
+      structure = `Bearish (LH/LL: ${fmt(prevSH)} -> ${fmt(lastSH)}, ${fmt(prevSL)} -> ${fmt(lastSL)})`;
+    } else {
+      structure = `Consolidating/Transition (SH: ${fmt(prevSH)}->${fmt(lastSH)}, SL: ${fmt(prevSL)}->${fmt(lastSL)})`;
+    }
+  }
+
+  let trend = 'Sideways / Ranging';
+  if (refPrice > ema20 && ema20 > ema50 && ema20Slope > 0) trend = 'Bullish';
+  else if (refPrice < ema20 && ema20 < ema50 && ema20Slope < 0) trend = 'Bearish';
+  else if (ema20 > ema50) trend = 'Mildly Bullish / Pullback';
+  else if (ema20 < ema50) trend = 'Mildly Bearish / Pullback';
+
+  const supports = [...new Set(swingLows.filter((v) => v <= refPrice).map((v) => fmt(v)))].slice(-3).reverse();
+  const resistances = [...new Set(swingHighs.filter((v) => v >= refPrice).map((v) => fmt(v)))].slice(-3);
+
+  const lines: string[] = [
+    `[MT5 ${symbol} ${timeframe} SUMMARY (${candles.length} candles, oldest ${formatCandleTime(candles[0].time)} -> latest ${formatCandleTime(latest.time)})]:`,
+    `- Latest OHLC: O=${fmt(Number(latest.open))}, H=${fmt(Number(latest.high))}, L=${fmt(Number(latest.low))}, C=${fmt(Number(latest.close))}`,
+    `- Trend Bias: ${trend} | EMA20=${fmt(ema20)} (slope ${ema20Slope >= 0 ? '+' : ''}${fmt(ema20Slope)}) | EMA50=${fmt(ema50)}`,
+    `- Structure: ${structure}`,
+    `- ATR(14): ${fmt(atr14)}`,
+    `- ${candles.length}-bar Range: High=${fmt(rangeHigh)} | Low=${fmt(rangeLow)}`,
+    `- Recent 20-bar Range: High=${fmt(recent20High)} | Low=${fmt(recent20Low)}`,
+    `- Key Support Zones (below price): ${supports.length > 0 ? supports.join(', ') : fmt(recent20Low)}`,
+    `- Key Resistance Zones (above price): ${resistances.length > 0 ? resistances.join(', ') : fmt(recent20High)}`,
+  ];
+
+  const rowsCount = options?.includeRecentRows ?? 0;
+  if (rowsCount > 0) {
+    const tail = candles.slice(-rowsCount);
+    lines.push(`- Last ${tail.length} ${timeframe} Candles (time | O | H | L | C | V):`);
+    for (const c of tail) {
+      lines.push(
+        `  ${formatCandleTime(c.time)} | ${fmt(Number(c.open))} | ${fmt(Number(c.high))} | ${fmt(Number(c.low))} | ${fmt(Number(c.close))} | ${c.tick_volume ?? 0}`
+      );
+    }
+  }
+
+  return lines.join('\n');
+}

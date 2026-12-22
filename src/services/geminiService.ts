@@ -3267,8 +3267,9 @@ export async function sendMessageToGemini(
     }
 
     const modelsToTry = selectedModel === 'Prodix pro'
-      ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash']
-      : ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-latest'];
+      ? ['gemini-4-hydrogen', 'gemini-helium', 'gemini-3.5-flash-lite', 'gemini-2.5-flash']
+      : ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash', 'gemini-4-hydrogen'];
+    const notFoundModels = new Set<string>();
 
     const systemInstructionParts = [
       `You are Izi AI, a helpful, fast, accurate AI assistant created by Uwumukiza Kevin. Address the user naturally (name: ${userName}). Reply strictly in the same language the user writes in (fluent natural Kinyarwanda, English, French, or Swahili).`,
@@ -3308,6 +3309,9 @@ export async function sendMessageToGemini(
     for (let keyIdx = 0; keyIdx < keysToTry.length; keyIdx++) {
       const apiKey = keysToTry[keyIdx];
       for (const modelName of modelsToTry) {
+        if (notFoundModels.has(modelName)) {
+          continue;
+        }
         if (options?.abortSignal?.aborted) {
           return { streamedText: '', streamedActions: [] as DeviceAction[], streamedSources: [] as GroundingSource[] };
         }
@@ -3327,7 +3331,10 @@ export async function sendMessageToGemini(
         let streamedText = '';
         const streamedSources: GroundingSource[] = [];
         try {
-          const ai = new GoogleGenAI({ apiKey });
+          const ai = new GoogleGenAI({
+            apiKey,
+            httpOptions: { apiVersion: 'v1beta' },
+          });
           const attemptConfig: Record<string, any> = {
             systemInstruction,
             ...(wantsSearch ? { tools: [{ googleSearch: {} }] } : {}),
@@ -3413,6 +3420,10 @@ export async function sendMessageToGemini(
           }
           lastError = attemptErr;
           const msg = attemptErr instanceof Error ? attemptErr.message : String(attemptErr);
+          const status = attemptErr?.status ?? attemptErr?.code;
+          if (status === 404 || /NOT_FOUND|is not found for API version/i.test(msg)) {
+            notFoundModels.add(modelName);
+          }
           console.warn(`[Electron Direct Gemini] ${modelName} (key #${keyIdx + 1}/${keysToTry.length}) failed:`, msg);
           if (streamedText.trim()) {
             // Partial response already streamed to user — return it instead of failing/restarting
