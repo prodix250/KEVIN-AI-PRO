@@ -105,7 +105,27 @@ import { createSmoothTokenStreamer, type SmoothTokenStreamer } from './utils/smo
 import ChartAnalyzerModal from './components/ChartAnalyzerModal';
 import Mt5BridgeModal from './components/Mt5BridgeModal';
 import Mt5SignalCard from './components/Mt5SignalCard';
+import Mt5TradeConfirmationCard from './components/Mt5TradeConfirmationCard';
 import GeneratedDocumentCard from './components/GeneratedDocumentCard';
+import {
+  getStoredMt5BridgeUrl,
+  setStoredMt5BridgeUrl,
+  getStoredMt5BridgeToken,
+  setStoredMt5BridgeToken,
+  testMt5BridgeConnection,
+  fetchMt5BridgeAccount,
+  fetchMt5BridgePositions,
+  fetchMt5BridgeTick,
+  fetchMt5BridgeCandles,
+  fetchMt5BridgeHistory,
+  openMt5BridgeTrade,
+  modifyMt5BridgeTrade,
+  closeMt5BridgeTrade,
+  type Mt5BridgeHealth,
+  type Mt5BridgeAccount,
+  type Mt5BridgePosition,
+  type Mt5TradeOpenPayload,
+} from './services/mt5BridgeService';
 import {
   requestMultiFormatDocumentGeneration,
   resolveDocumentIntentWithFallback,
@@ -3505,6 +3525,19 @@ export default function App() {
   const [quickPhoneInputs, setQuickPhoneInputs] = useState<Record<string, string>>({});
   const [showAgentModal, setShowAgentModal] = useState(false);
 
+  // MT5 Bridge Settings State
+  const [showMt5BridgeSettingsModal, setShowMt5BridgeSettingsModal] = useState(false);
+  const [mt5BridgeUrlInput, setMt5BridgeUrlInput] = useState(() => getStoredMt5BridgeUrl());
+  const [mt5BridgeTokenInput, setMt5BridgeTokenInput] = useState(() => getStoredMt5BridgeToken());
+  const [showMt5Token, setShowMt5Token] = useState(false);
+  const [isTestingMt5, setIsTestingMt5] = useState(false);
+  const [mt5TestResult, setMt5TestResult] = useState<{
+    success: boolean;
+    health?: Mt5BridgeHealth;
+    account?: Mt5BridgeAccount;
+    error?: string;
+  } | null>(null);
+
   type ModalStepId =
     | 'drawer'
     | 'settings'
@@ -3526,7 +3559,8 @@ export default function App() {
     | 'assistantOverlay'
     | 'about'
     | 'help'
-    | 'profileModal';
+    | 'profileModal'
+    | 'mt5BridgeSettings';
 
   const modalReturnStackRef = useRef<ModalStepId[]>([]);
 
@@ -3557,6 +3591,7 @@ export default function App() {
       case 'about': setShowAbout(open); break;
       case 'help': setShowHelpModal(open); break;
       case 'profileModal': setShowProfileModal(open); break;
+      case 'mt5BridgeSettings': setShowMt5BridgeSettingsModal(open); break;
     }
   };
 
@@ -7199,6 +7234,59 @@ export default function App() {
     setAiThinkingSteps([]);
   }, []);
 
+  const maybeFetchMt5LiveContextForQuery = async (query: string): Promise<string> => {
+    const url = getStoredMt5BridgeUrl();
+    if (!url) return '';
+    const lower = query.toLowerCase();
+    const isMt5Query =
+      /\b(?:mt5|metatrader|account|balance|equity|positions|trades|history|deal|order|ticket|sl|tp)\b/i.test(lower) ||
+      /\b(?:eurusd|gbpusd|usdjpy|xauusd|btcusd|audusd|nzdusd|usdcad|usdchf)\b/i.test(lower);
+    if (!isMt5Query) return '';
+
+    try {
+      const [account, positions] = await Promise.all([
+        fetchMt5BridgeAccount().catch(() => null),
+        fetchMt5BridgePositions().catch(() => []),
+      ]);
+
+      let symbolLiveContext = '';
+      const matchSymbol = query.toUpperCase().match(/\b(XAUUSD|EURUSD|GBPUSD|USDJPY|BTCUSD|AUDUSD|NZDUSD|USDCAD|USDCHF)\b/);
+      if (matchSymbol?.[1]) {
+        const sym = matchSymbol[1];
+        const [tick, candles] = await Promise.all([
+          fetchMt5BridgeTick(sym).catch(() => null),
+          fetchMt5BridgeCandles(sym, 'H1', 30).catch(() => []),
+        ]);
+        if (tick) {
+          symbolLiveContext += `\n[LIVE MT5 TICK FOR ${sym}]: Bid: ${tick.bid}, Ask: ${tick.ask}, Spread: ${tick.spread_points} pts`;
+        }
+        if (candles.length > 0) {
+          const lastCandle = candles[candles.length - 1];
+          symbolLiveContext += `\n[LIVE MT5 H1 CANDLE ${sym}]: Open: ${lastCandle.open}, High: ${lastCandle.high}, Low: ${lastCandle.low}, Close: ${lastCandle.close}`;
+        }
+      }
+
+      let accSummary = '';
+      if (account) {
+        accSummary = `\n[LIVE MT5 ACCOUNT BRIDGE]: Login: ${account.login}, Server: ${account.server}, Mode: ${account.mode}, Balance: ${account.balance} ${account.currency}, Equity: ${account.equity}, Free Margin: ${account.margin_free}, Leverage: 1:${account.leverage}`;
+      }
+
+      let posSummary = '';
+      if (positions && positions.length > 0) {
+        posSummary = `\n[LIVE MT5 OPEN POSITIONS (${positions.length})]:\n` + positions.map((p: any) =>
+          `- Ticket #${p.ticket} | ${p.symbol} ${p.side} ${p.volume} lots | Open: ${p.price_open} | Current: ${p.price_current} | SL: ${p.sl} | TP: ${p.tp} | Profit: ${p.profit}`
+        ).join('\n');
+      } else {
+        posSummary = `\n[LIVE MT5 OPEN POSITIONS]: None open currently.`;
+      }
+
+      return `${accSummary}\n${posSummary}\n${symbolLiveContext}`;
+    } catch (err) {
+      console.warn('Failed to fetch live MT5 bridge context for query:', err);
+      return `\n[MT5 BRIDGE NOTICE]: Connected to Bridge URL but encountered error reading live bridge data: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  };
+
   const handleSendMessage = async (
     overrideInput?: string,
     overrideAttachment?: AttachmentItem | Blob,
@@ -7213,8 +7301,14 @@ export default function App() {
         : activeSessionIdForSend === NEWS_CHANNEL_SESSION_ID
           ? 'news'
           : undefined;
-    const textToSend = overrideInput !== undefined ? overrideInput : (composerRef.current?.getText() || '');
-    if (textToSend.trim() === '' && attachedImages.length === 0 && !attachedImage && !overrideAttachment) return;
+    const rawTextToSend = overrideInput !== undefined ? overrideInput : (composerRef.current?.getText() || '');
+    if (rawTextToSend.trim() === '' && attachedImages.length === 0 && !attachedImage && !overrideAttachment) return;
+    
+    let textToSend = rawTextToSend;
+    const mt5LiveCtx = await maybeFetchMt5LiveContextForQuery(rawTextToSend);
+    if (mt5LiveCtx) {
+      textToSend = `${rawTextToSend}\n\n=== [LIVE METATRADER 5 BRIDGE DATA] ===${mt5LiveCtx}\n=========================================\n`;
+    }
     
     setIsGenerating(true);
     const abortController = new AbortController();
@@ -10922,11 +11016,29 @@ export default function App() {
                         <>
                           <MarkdownRenderer content={renderedMessageText} sources={message.sources} />
                           {mt5Signal && (
-                            <Mt5SignalCard
-                              signal={mt5Signal}
-                              language={forexSettings.forexLanguage}
-                              onOpenBridge={() => setShowMt5BridgeModal(true)}
-                            />
+                            <div className="space-y-2">
+                              <Mt5SignalCard
+                                signal={mt5Signal}
+                                language={forexSettings.forexLanguage}
+                                onOpenBridge={() => setShowMt5BridgeModal(true)}
+                              />
+                              {mt5Signal.action !== 'WAIT' && mt5Signal.entry_price !== null && mt5Signal.stop_loss !== null && (
+                                <Mt5TradeConfirmationCard
+                                  payload={{
+                                    symbol: mt5Signal.symbol,
+                                    side: mt5Signal.action as 'BUY' | 'SELL',
+                                    volume: 0.01,
+                                    sl: mt5Signal.stop_loss,
+                                    tp: mt5Signal.take_profit[0] ?? undefined,
+                                    comment: `Izi AI ${mt5Signal.timeframe} Signal`,
+                                  }}
+                                  accountMode={mt5TestResult?.health?.accountMode || 'DEMO'}
+                                  language={forexSettings.forexLanguage}
+                                  onSuccess={() => showToastMessage('🚀 Trade executed successfully on MT5!')}
+                                  onError={(err) => showToastMessage(`❌ MT5 Execution Error: ${err}`)}
+                                />
+                              )}
+                            </div>
                           )}
                           {(() => {
                             const artifacts = getMessageGeneratedDocuments(message);
@@ -13045,6 +13157,26 @@ export default function App() {
                 </div>
 
                 <div
+                  onClick={() => navigateModalStep('settings', 'mt5BridgeSettings')}
+                  className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#111b21] cursor-pointer transition-colors"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Terminal size={16} className="text-emerald-500" />
+                    <span>MT5 Trading Bridge</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                      getStoredMt5BridgeUrl()
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-[#00FF88]'
+                        : 'bg-gray-200 dark:bg-[#2a3942] text-gray-500 dark:text-gray-400'
+                    }`}>
+                      {getStoredMt5BridgeUrl() ? 'CONNECTED' : 'SETUP'}
+                    </span>
+                    <ChevronRight size={15} className="text-gray-400" />
+                  </div>
+                </div>
+
+                <div
                   onClick={() => navigateModalStep('settings', 'assistantOverlay')}
                   className="flex items-center justify-between p-2.5 rounded-xl text-xs font-medium text-gray-700 dark:text-[#e9edef] hover:text-[#075E54] dark:hover:text-[#00FF88] hover:bg-gray-100 dark:hover:bg-[#111b21] cursor-pointer transition-colors"
                 >
@@ -14787,6 +14919,182 @@ export default function App() {
         selectedModel={selectedModel}
         onToast={showToastMessage}
       />
+
+      {/* MT5 Bridge Settings Sub-Modal */}
+      <AnimatePresence>
+        {showMt5BridgeSettingsModal && (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => closeModalStep('mt5BridgeSettings')}>
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#313d45] shadow-2xl rounded-2xl p-5 sm:p-6 w-full max-w-lg max-h-[90vh] flex flex-col overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between mb-4 shrink-0">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => closeModalStep('mt5BridgeSettings')}
+                    aria-label="Back to Settings"
+                    className="p-1.5 text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                  >
+                    <ChevronRight size={18} className="rotate-180" />
+                  </button>
+                  <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-[#00FF88] flex items-center justify-center">
+                    <Terminal size={20} />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-base text-gray-900 dark:text-white">MT5 Trading Bridge</h3>
+                    <p className="text-xs text-gray-500 dark:text-[#8696a0]">Guhuza Izi AI na Python MT5 Bridge</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => closeModalStep('mt5BridgeSettings')}
+                  className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="space-y-4 text-xs">
+                <div>
+                  <label className="block font-bold text-gray-700 dark:text-[#e9edef] mb-1">
+                    Bridge URL (e.g. Cloudflare tunnel or localhost)
+                  </label>
+                  <input
+                    type="text"
+                    value={mt5BridgeUrlInput}
+                    onChange={(e) => setMt5BridgeUrlInput(e.target.value)}
+                    placeholder="https://xxxx.trycloudflare.com"
+                    className="w-full px-3 py-2 rounded-xl bg-gray-50 dark:bg-[#111b21] border border-gray-300 dark:border-[#3a4750] text-gray-900 dark:text-white focus:outline-none focus:border-[#00a884] font-mono text-xs"
+                  />
+                  <p className="text-[11px] text-gray-500 dark:text-[#8696a0] mt-1">
+                    Strips trailing slash automatically. Stored locally on device only.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-gray-700 dark:text-[#e9edef] mb-1">
+                    Bridge Token (Bearer token from mt5_bridge.py)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showMt5Token ? 'text' : 'password'}
+                      value={mt5BridgeTokenInput}
+                      onChange={(e) => setMt5BridgeTokenInput(e.target.value)}
+                      placeholder="Enter bridge token..."
+                      className="w-full pl-3 pr-10 py-2 rounded-xl bg-gray-50 dark:bg-[#111b21] border border-gray-300 dark:border-[#3a4750] text-gray-900 dark:text-white focus:outline-none focus:border-[#00a884] font-mono text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowMt5Token(!showMt5Token)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer"
+                    >
+                      {showMt5Token ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStoredMt5BridgeUrl(mt5BridgeUrlInput);
+                      setStoredMt5BridgeToken(mt5BridgeTokenInput);
+                      showToastMessage('✅ MT5 Bridge settings saved locally!');
+                    }}
+                    className="flex-1 px-4 py-2 rounded-xl text-xs font-bold bg-[#075E54] hover:bg-[#0a7a6d] dark:bg-[#00a884] text-white cursor-pointer transition-colors"
+                  >
+                    Save Settings
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isTestingMt5}
+                    onClick={async () => {
+                      setStoredMt5BridgeUrl(mt5BridgeUrlInput);
+                      setStoredMt5BridgeToken(mt5BridgeTokenInput);
+                      setIsTestingMt5(true);
+                      setMt5TestResult(null);
+                      try {
+                        const res = await testMt5BridgeConnection();
+                        setMt5TestResult({ success: true, health: res.health, account: res.account });
+                        showToastMessage('🟢 MT5 Bridge connection successful!');
+                      } catch (err: any) {
+                        setMt5TestResult({ success: false, error: err?.message || String(err) });
+                        showToastMessage(`❌ MT5 Bridge connection failed: ${err?.message || err}`);
+                      } finally {
+                        setIsTestingMt5(false);
+                      }
+                    }}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold border border-gray-300 dark:border-[#3a4750] text-gray-700 dark:text-[#d1d7db] hover:bg-gray-100 dark:hover:bg-white/5 cursor-pointer disabled:opacity-50 transition-colors"
+                  >
+                    {isTestingMt5 ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                    <span>Test Connection</span>
+                  </button>
+                </div>
+
+                {mt5TestResult && (
+                  <div className={`p-3.5 rounded-xl border space-y-2 text-xs ${
+                    mt5TestResult.success
+                      ? 'bg-emerald-50 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-900/40 text-emerald-900 dark:text-emerald-200'
+                      : 'bg-red-50 dark:bg-red-950/25 border-red-200 dark:border-red-900/40 text-red-900 dark:text-red-200'
+                  }`}>
+                    {mt5TestResult.success && mt5TestResult.health && mt5TestResult.account ? (
+                      <>
+                        <div className="flex items-center justify-between font-bold">
+                          <span className="flex items-center gap-1.5">
+                            <span className={`inline-block w-2.5 h-2.5 rounded-full ${
+                              mt5TestResult.health.accountMode === 'REAL' ? 'bg-red-500' : 'bg-emerald-500'
+                            }`} />
+                            <span>Mode: {mt5TestResult.health.accountMode}</span>
+                          </span>
+                          <span className="font-mono text-[11px] bg-white/60 dark:bg-black/30 px-2 py-0.5 rounded">
+                            {mt5TestResult.health.server}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 pt-1 font-mono text-[11px]">
+                          <div>Balance: <strong>${mt5TestResult.account.balance?.toLocaleString()} {mt5TestResult.account.currency}</strong></div>
+                          <div>Equity: <strong>${mt5TestResult.account.equity?.toLocaleString()} {mt5TestResult.account.currency}</strong></div>
+                          <div>Free Margin: <strong>${mt5TestResult.account.margin_free?.toLocaleString()}</strong></div>
+                          <div>Leverage: <strong>1:{mt5TestResult.account.leverage}</strong></div>
+                        </div>
+                        <div className="pt-1 flex flex-wrap gap-2 text-[10px] font-sans">
+                          <span className={`px-2 py-0.5 rounded font-semibold ${mt5TestResult.health.algoTradingEnabled ? 'bg-emerald-500/20 text-emerald-700 dark:text-[#00FF88]' : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'}`}>
+                            Algo Trading: {mt5TestResult.health.algoTradingEnabled ? 'Enabled' : 'Disabled'}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded font-semibold ${mt5TestResult.health.bridgeAllowTrading ? 'bg-emerald-500/20 text-emerald-700 dark:text-[#00FF88]' : 'bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-300'}`}>
+                            {mt5TestResult.health.bridgeAllowTrading ? 'Trading Enabled' : 'Read-Only Mode'}
+                          </span>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="font-medium">
+                        <strong>Connection Error:</strong> {mt5TestResult.error}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-gray-200 dark:border-[#2f3b43]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeModalStep('mt5BridgeSettings');
+                      setShowMt5BridgeModal(true);
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border border-emerald-500/40 text-[#075E54] dark:text-[#00FF88] hover:bg-emerald-500/10 cursor-pointer transition-colors"
+                  >
+                    <span>Open MT5 Bridge Setup Guide & Script (.py)</span>
+                    <ExternalLink size={14} />
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       <LiveScoreModal
         isOpen={showLiveScoreModal}
