@@ -2972,11 +2972,22 @@ export async function sendMessageToGemini(
     forceWebSearch?: boolean;
     channelContext?: 'forex' | 'news';
     abortSignal?: AbortSignal;
+    isMt5BridgeContext?: boolean;
+    mt5AnalysisMode?: 'market' | 'account';
   }
 ): Promise<string> {
   const isForexChannel = options?.channelContext === 'forex';
   const isNewsChannel = options?.channelContext === 'news';
   const isDedicatedChannel = isForexChannel || isNewsChannel;
+  const hasMt5BridgeContext = Boolean(
+    options?.isMt5BridgeContext ||
+    /\[HIDDEN LIVE METATRADER 5 BRIDGE CONTEXT/i.test(latestMessage || '')
+  );
+  const mt5AnalysisMode: 'market' | 'account' | undefined = hasMt5BridgeContext
+    ? (options?.mt5AnalysisMode
+        ? options.mt5AnalysisMode
+        : (/\nTICK\s+[A-Z0-9]+:/i.test(latestMessage || '') ? 'market' : 'account'))
+    : undefined;
   const userExplicitlyAskedMarketOrNews = FOREX_OR_NEWS_EXPLICIT_USER_REGEX.test((latestMessage || '').trim());
 
   const advancedSettings = getAdvancedAiSettings();
@@ -3213,7 +3224,7 @@ export async function sendMessageToGemini(
   const memoryEnabled = isAiMemoryEnabled();
   const userMemoriesList: UserMemoryItem[] = activeUid ? getCachedUserMemories(activeUid) : [];
   let userMemoriesContext = '';
-  if (activeUid && memoryEnabled && advancedSettings.referenceRecordHistory) {
+  if (!hasMt5BridgeContext && activeUid && memoryEnabled && advancedSettings.referenceRecordHistory) {
     // Never block chat dispatch waiting on Firestore; use local cache immediately and refresh in background
     void fetchUserMemoriesFromCloud(activeUid).catch(() => {});
     const rawMemoriesContext = formatMemoriesForSystemPrompt(
@@ -3250,10 +3261,12 @@ export async function sendMessageToGemini(
     ? safeStorageGet('kevin_ai_custom_instructions')?.trim() || safeStorageGet('kevin_custom_instructions')?.trim() || ''
     : '';
 
-  const effectiveCustomInstructions = [
-    IZI_HIGH_ENERGY_EMOJI_DIRECTIVE,
-    customInstructions,
-  ].filter(Boolean).join('\n\n');
+  const effectiveCustomInstructions = hasMt5BridgeContext
+    ? ''
+    : [
+        IZI_HIGH_ENERGY_EMOJI_DIRECTIVE,
+        customInstructions,
+      ].filter(Boolean).join('\n\n');
 
   const executeDirectElectronChatRequest = async (requestContents: any[]) => {
     if (options?.abortSignal?.aborted) {
@@ -3266,27 +3279,76 @@ export async function sendMessageToGemini(
       );
     }
 
-    const modelsToTry = selectedModel === 'Prodix pro'
-      ? ['gemini-4-hydrogen', 'gemini-helium', 'gemini-3.5-flash-lite', 'gemini-2.5-flash']
-      : ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash', 'gemini-4-hydrogen'];
+    const isMt5MarketMode = hasMt5BridgeContext && mt5AnalysisMode === 'market';
+    const isMt5AccountMode = hasMt5BridgeContext && mt5AnalysisMode === 'account';
+
+    const baseModelsToTry = hasMt5BridgeContext
+      ? ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen']
+      : selectedModel === 'Prodix pro'
+        ? ['gemini-4-hydrogen', 'gemini-helium', 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite']
+        : ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen'];
     const notFoundModels = new Set<string>();
+    const invalidKeys = new Set<string>();
 
-    const systemInstructionParts = [
-      `You are Izi AI, a helpful, fast, accurate AI assistant created by Uwumukiza Kevin. Address the user naturally (name: ${userName}). Reply strictly in the same language the user writes in (fluent natural Kinyarwanda, English, French, or Swahili).`,
-      effectiveCustomInstructions,
-      userMemoriesContext ? `User Memories:\n${userMemoriesContext}` : '',
-    ].filter(Boolean);
-    const systemInstruction = systemInstructionParts.join('\n\n');
+    const buildSystemInstruction = (skipSearchDueToQuota: boolean) => {
+      if (isMt5MarketMode) {
+        return [
+          `You are a concise, objective MetaTrader 5 trading analyst for Izi AI. Reply strictly in the user's language (fluent Kinyarwanda, English, French, or Swahili). Base every price/level strictly on the live MT5 bridge technical data provided — never invent quotes or promise profits. Combine technical analysis from MT5 candles with fundamental/macro drivers (Fed/ECB/CPI/NFP/geopolitics from live Google Search when active and cached FX_NEWS headlines). Format concisely with: Technical Bias, Fundamental Drivers, Key Levels, Entry, SL, TP, R:R, Invalidation, Risk Note. No mentor lecturing or unrelated filler.`,
+          skipSearchDueToQuota
+            ? `NOTE: Live web search was skipped due to API rate limit/quota. Rely on the live MT5 technicals and cached FX_NEWS headlines above, and briefly mention in Fundamental Drivers that live web search was skipped due to quota.`
+            : '',
+        ].filter(Boolean).join('\n\n');
+      }
+      if (isMt5AccountMode) {
+        return `You are a concise, objective MetaTrader 5 account assistant for Izi AI. Reply strictly in the user's language (fluent Kinyarwanda, English, French, or Swahili) using ONLY the live MT5 account/positions/orders/history data provided. No web search, no mentor lecturing, no unrelated filler.`;
+      }
+      return [
+        `You are Izi AI, a helpful, fast, accurate AI assistant created by Uwumukiza Kevin. Address the user naturally (name: ${userName}). Reply strictly in the same language the user writes in (fluent natural Kinyarwanda, English, French, or Swahili).`,
+        effectiveCustomInstructions,
+        userMemoriesContext ? `User Memories:\n${userMemoriesContext}` : '',
+      ].filter(Boolean).join('\n\n');
+    };
 
-    const wantsSearch = Boolean(
+    const wantsNormalSearch = !hasMt5BridgeContext && Boolean(
       options?.forceWebSearch ||
       isDedicatedChannel ||
       (advancedSettings.webSearchEnabled && /\b(?:today|latest|news|price|score|amakuru|uyu munsi|igiciro|forex|xauusd|eurusd|weather)\b/i.test(trimmedLatest))
     );
 
-    const overallDeadlineMs = 55_000;
-    const perAttemptFirstChunkMs = 20_000;
-    const chunkInactivityMs = 18_000;
+    // For MT5 market analysis: Phase 1 tries Google Search grounding for live macro drivers;
+    // Phase 2 falls back cleanly WITHOUT Google Search to lighter Flash models on 429/quota.
+    const attemptPhases: Array<{
+      useSearch: boolean;
+      models: string[];
+      skipSearchNote: boolean;
+      phaseBudgetMs: number;
+    }> = isMt5MarketMode
+      ? [
+          {
+            useSearch: true,
+            models: ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash'],
+            skipSearchNote: false,
+            phaseBudgetMs: 18_000,
+          },
+          {
+            useSearch: false,
+            models: ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-helium'],
+            skipSearchNote: true,
+            phaseBudgetMs: 28_000,
+          },
+        ]
+      : [
+          {
+            useSearch: isMt5AccountMode ? false : wantsNormalSearch,
+            models: baseModelsToTry,
+            skipSearchNote: false,
+            phaseBudgetMs: 45_000,
+          },
+        ];
+
+    const overallDeadlineMs = 45_000;
+    const perAttemptFirstChunkMs = 11_000;
+    const chunkInactivityMs = 15_000;
     const startedAt = Date.now();
     let lastError: unknown = null;
 
@@ -3306,134 +3368,178 @@ export async function sendMessageToGemini(
       return found;
     };
 
-    for (let keyIdx = 0; keyIdx < keysToTry.length; keyIdx++) {
-      const apiKey = keysToTry[keyIdx];
-      for (const modelName of modelsToTry) {
+    for (const phase of attemptPhases) {
+      const phaseStartedAt = Date.now();
+      const systemInstruction = buildSystemInstruction(phase.skipSearchNote);
+      let quotaHitsInSearchPhase = 0;
+
+      for (const modelName of phase.models) {
         if (notFoundModels.has(modelName)) {
           continue;
         }
-        if (options?.abortSignal?.aborted) {
-          return { streamedText: '', streamedActions: [] as DeviceAction[], streamedSources: [] as GroundingSource[] };
-        }
-        const remainingOverallMs = overallDeadlineMs - (Date.now() - startedAt);
-        if (remainingOverallMs <= 1500) {
-          break;
-        }
+        if (Date.now() - startedAt >= overallDeadlineMs) break;
+        if (Date.now() - phaseStartedAt >= phase.phaseBudgetMs) break;
 
-        const attemptController = new AbortController();
-        const onUserAbort = () => {
-          try { attemptController.abort(new Error('User aborted generation')); } catch {}
-        };
-        if (options?.abortSignal) {
-          options.abortSignal.addEventListener('abort', onUserAbort, { once: true });
-        }
+        for (let keyIdx = 0; keyIdx < keysToTry.length; keyIdx++) {
+          const apiKey = keysToTry[keyIdx];
+          if (invalidKeys.has(apiKey)) {
+            continue;
+          }
+          if (options?.abortSignal?.aborted) {
+            return { streamedText: '', streamedActions: [] as DeviceAction[], streamedSources: [] as GroundingSource[] };
+          }
+          const remainingOverallMs = overallDeadlineMs - (Date.now() - startedAt);
+          const remainingPhaseMs = phase.phaseBudgetMs - (Date.now() - phaseStartedAt);
+          if (remainingOverallMs <= 1500 || remainingPhaseMs <= 1500) {
+            break;
+          }
 
-        let streamedText = '';
-        const streamedSources: GroundingSource[] = [];
-        try {
-          const ai = new GoogleGenAI({
-            apiKey,
-            httpOptions: { apiVersion: 'v1beta' },
-          });
-          const attemptConfig: Record<string, any> = {
-            systemInstruction,
-            ...(wantsSearch ? { tools: [{ googleSearch: {} }] } : {}),
-            abortSignal: attemptController.signal,
+          const attemptController = new AbortController();
+          const onUserAbort = () => {
+            try { attemptController.abort(new Error('User aborted generation')); } catch {}
           };
+          if (options?.abortSignal) {
+            options.abortSignal.addEventListener('abort', onUserAbort, { once: true });
+          }
 
-          const streamOpenTimeoutMs = Math.min(perAttemptFirstChunkMs, remainingOverallMs);
-          let openTimer: ReturnType<typeof setTimeout> | undefined;
-          const streamIterable = await Promise.race([
-            ai.models.generateContentStream({
-              model: modelName,
-              contents: requestContents,
-              config: attemptConfig,
-            }),
-            new Promise<never>((_, reject) => {
-              openTimer = setTimeout(() => {
-                try { attemptController.abort(new Error('Direct Gemini connect timeout')); } catch {}
-                reject(new Error(`Direct Gemini timed out on ${modelName} (key #${keyIdx + 1})`));
-              }, streamOpenTimeoutMs);
-            }),
-          ]).finally(() => {
-            if (openTimer) clearTimeout(openTimer);
-          });
+          let streamedText = '';
+          const streamedSources: GroundingSource[] = [];
+          try {
+            const ai = new GoogleGenAI({
+              apiKey,
+              httpOptions: { apiVersion: 'v1beta' },
+            });
+            const attemptConfig: Record<string, any> = {
+              systemInstruction,
+              ...(phase.useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+              abortSignal: attemptController.signal,
+            };
 
-          const iterator = (streamIterable as AsyncIterable<any>)[Symbol.asyncIterator]();
-          let gotAnyChunk = false;
-          while (true) {
-            if (options?.abortSignal?.aborted) {
-              try { await iterator.return?.(); } catch {}
-              return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
-            }
-            const stepLimitMs = gotAnyChunk
-              ? chunkInactivityMs
-              : Math.min(perAttemptFirstChunkMs, Math.max(2000, overallDeadlineMs - (Date.now() - startedAt)));
-            let stepTimer: ReturnType<typeof setTimeout> | undefined;
-            const nextRes = await Promise.race([
-              iterator.next(),
+            const streamOpenTimeoutMs = Math.min(perAttemptFirstChunkMs, remainingOverallMs, remainingPhaseMs);
+            let openTimer: ReturnType<typeof setTimeout> | undefined;
+            const streamIterable = await Promise.race([
+              ai.models.generateContentStream({
+                model: modelName,
+                contents: requestContents,
+                config: attemptConfig,
+              }),
               new Promise<never>((_, reject) => {
-                stepTimer = setTimeout(() => {
-                  try { attemptController.abort(new Error('Direct Gemini chunk timeout')); } catch {}
-                  reject(new Error(`Direct Gemini stream timed out on ${modelName} (key #${keyIdx + 1})`));
-                }, stepLimitMs);
+                openTimer = setTimeout(() => {
+                  try { attemptController.abort(new Error('Direct Gemini connect timeout')); } catch {}
+                  reject(new Error(`Direct Gemini timed out on ${modelName} (key #${keyIdx + 1})`));
+                }, streamOpenTimeoutMs);
               }),
             ]).finally(() => {
-              if (stepTimer) clearTimeout(stepTimer);
+              if (openTimer) clearTimeout(openTimer);
             });
 
-            if (nextRes.done) break;
-            const chunkObj = nextRes.value;
-            const chunkText = typeof chunkObj?.text === 'string' ? chunkObj.text : '';
-            if (chunkText) {
-              gotAnyChunk = true;
-              streamedText += chunkText;
-              onChunk?.(chunkText);
+            const iterator = (streamIterable as AsyncIterable<any>)[Symbol.asyncIterator]();
+            let gotAnyChunk = false;
+            while (true) {
+              if (options?.abortSignal?.aborted) {
+                try { await iterator.return?.(); } catch {}
+                return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
+              }
+              const stepLimitMs = gotAnyChunk
+                ? chunkInactivityMs
+                : Math.min(perAttemptFirstChunkMs, Math.max(2000, overallDeadlineMs - (Date.now() - startedAt)));
+              let stepTimer: ReturnType<typeof setTimeout> | undefined;
+              const nextRes = await Promise.race([
+                iterator.next(),
+                new Promise<never>((_, reject) => {
+                  stepTimer = setTimeout(() => {
+                    try { attemptController.abort(new Error('Direct Gemini chunk timeout')); } catch {}
+                    reject(new Error(`Direct Gemini stream timed out on ${modelName} (key #${keyIdx + 1})`));
+                  }, stepLimitMs);
+                }),
+              ]).finally(() => {
+                if (stepTimer) clearTimeout(stepTimer);
+              });
+
+              if (nextRes.done) break;
+              const chunkObj = nextRes.value;
+              const chunkText = typeof chunkObj?.text === 'string' ? chunkObj.text : '';
+              if (chunkText) {
+                gotAnyChunk = true;
+                streamedText += chunkText;
+                onChunk?.(chunkText);
+              }
+              const chunkSources = extractChunkSources(chunkObj);
+              if (chunkSources.length > 0) {
+                let added = false;
+                for (const s of chunkSources) {
+                  if (!streamedSources.some((existing) => existing.url === s.url)) {
+                    streamedSources.push(s);
+                    added = true;
+                  }
+                }
+                if (added) onSources?.([...streamedSources], []);
+              }
             }
-            const chunkSources = extractChunkSources(chunkObj);
-            if (chunkSources.length > 0) {
-              let added = false;
-              for (const s of chunkSources) {
-                if (!streamedSources.some((existing) => existing.url === s.url)) {
-                  streamedSources.push(s);
-                  added = true;
+
+            if (streamedText.trim()) {
+              if (streamedSources.length === 0 && phase.useSearch) {
+                const textSources = extractMarkdownUrls(streamedText);
+                if (textSources.length > 0) {
+                  streamedSources.push(...textSources);
+                  onSources?.([...streamedSources], []);
                 }
               }
-              if (added) onSources?.([...streamedSources], []);
+              return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
             }
-          }
+            throw new Error(`Empty response from ${modelName} (key #${keyIdx + 1})`);
+          } catch (attemptErr: any) {
+            if (options?.abortSignal?.aborted) {
+              return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
+            }
+            lastError = attemptErr;
+            const msg = attemptErr instanceof Error ? attemptErr.message : String(attemptErr);
+            const status = attemptErr?.status ?? attemptErr?.code;
+            const isNotFound = status === 404 || /NOT_FOUND|is not found for API version/i.test(msg);
+            const isRateLimit = status === 429 || /429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg);
+            const isInvalidKey = /API_KEY_INVALID|API key not valid|UNAUTHENTICATED|PERMISSION_DENIED/i.test(msg);
 
-          if (streamedText.trim()) {
-            if (streamedSources.length === 0) {
-              const textSources = extractMarkdownUrls(streamedText);
-              if (textSources.length > 0) {
-                streamedSources.push(...textSources);
-                onSources?.([...streamedSources], []);
+            if (isRateLimit) {
+              console.warn(
+                `[Electron Direct Gemini][429 RESOURCE_EXHAUSTED] search=${phase.useSearch} model=${modelName} key=#${keyIdx + 1}/${keysToTry.length} status=${status ?? 'unknown'} details:`,
+                msg,
+                attemptErr?.errorDetails ?? ''
+              );
+              if (phase.useSearch && isMt5MarketMode) {
+                quotaHitsInSearchPhase += 1;
               }
+            } else {
+              console.warn(
+                `[Electron Direct Gemini] search=${phase.useSearch} model=${modelName} key=#${keyIdx + 1}/${keysToTry.length} status=${status ?? 'unknown'} failed:`,
+                msg
+              );
             }
-            return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
-          }
-          throw new Error(`Empty response from ${modelName} (key #${keyIdx + 1})`);
-        } catch (attemptErr: any) {
-          if (options?.abortSignal?.aborted) {
-            return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
-          }
-          lastError = attemptErr;
-          const msg = attemptErr instanceof Error ? attemptErr.message : String(attemptErr);
-          const status = attemptErr?.status ?? attemptErr?.code;
-          if (status === 404 || /NOT_FOUND|is not found for API version/i.test(msg)) {
-            notFoundModels.add(modelName);
-          }
-          console.warn(`[Electron Direct Gemini] ${modelName} (key #${keyIdx + 1}/${keysToTry.length}) failed:`, msg);
-          if (streamedText.trim()) {
-            // Partial response already streamed to user — return it instead of failing/restarting
-            return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
-          }
-        } finally {
-          if (options?.abortSignal) {
-            options.abortSignal.removeEventListener('abort', onUserAbort);
+
+            if (streamedText.trim()) {
+              // Partial response already streamed to user — return it instead of failing/restarting
+              return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
+            }
+            if (isInvalidKey) {
+              invalidKeys.add(apiKey);
+              continue;
+            }
+            if (isNotFound) {
+              notFoundModels.add(modelName);
+              break; // skip remaining keys for a missing model; move straight to next model
+            }
+            // For 429 / transient errors: immediately rotate to next key
+          } finally {
+            if (options?.abortSignal) {
+              options.abortSignal.removeEventListener('abort', onUserAbort);
+            }
           }
         }
+        // In MT5 market search phase, if every key hit 429 on this model, jump immediately to no-search fallback phase!
+        if (phase.useSearch && isMt5MarketMode && quotaHitsInSearchPhase > 0) {
+          console.info('[Electron Direct Gemini] MT5 googleSearch hit 429/quota — falling back cleanly to lighter Flash without googleSearch.');
+          break;
+        }
+        if (Date.now() - startedAt >= overallDeadlineMs) break;
       }
       if (Date.now() - startedAt >= overallDeadlineMs) break;
     }
@@ -3491,6 +3597,7 @@ export async function sendMessageToGemini(
           channelThreadContext: isDedicatedChannel && channelThreadContext ? channelThreadContext : undefined,
           recentSources: recentConversationSources,
           isRegularChat: !isDedicatedChannel,
+          ...(hasMt5BridgeContext ? { isMt5BridgeContext: true, mt5AnalysisMode } : {}),
         }),
         signal: controller.signal,
       });

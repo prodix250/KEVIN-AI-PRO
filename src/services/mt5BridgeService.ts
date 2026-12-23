@@ -324,7 +324,7 @@ function formatCandleTime(rawTime: number): string {
   if (!Number.isFinite(rawTime)) return String(rawTime);
   const ms = rawTime > 1e12 ? rawTime : rawTime * 1000;
   try {
-    return new Date(ms).toISOString().replace('T', ' ').slice(0, 16) + 'Z';
+    return new Date(ms).toISOString().slice(5, 16).replace('T', ' ');
   } catch {
     return String(rawTime);
   }
@@ -412,49 +412,45 @@ export function summarizeMt5Candles(
     }
   }
 
-  let structure = 'Ranging / Mixed';
+  let structure = 'Range';
   if (swingHighs.length >= 2 && swingLows.length >= 2) {
     const lastSH = swingHighs[swingHighs.length - 1];
     const prevSH = swingHighs[swingHighs.length - 2];
     const lastSL = swingLows[swingLows.length - 1];
     const prevSL = swingLows[swingLows.length - 2];
     if (lastSH > prevSH && lastSL > prevSL) {
-      structure = `Bullish (HH/HL: ${fmt(prevSH)} -> ${fmt(lastSH)}, ${fmt(prevSL)} -> ${fmt(lastSL)})`;
+      structure = `HH/HL(${fmt(prevSH)}>${fmt(lastSH)},${fmt(prevSL)}>${fmt(lastSL)})`;
     } else if (lastSH < prevSH && lastSL < prevSL) {
-      structure = `Bearish (LH/LL: ${fmt(prevSH)} -> ${fmt(lastSH)}, ${fmt(prevSL)} -> ${fmt(lastSL)})`;
+      structure = `LH/LL(${fmt(prevSH)}>${fmt(lastSH)},${fmt(prevSL)}>${fmt(lastSL)})`;
     } else {
-      structure = `Consolidating/Transition (SH: ${fmt(prevSH)}->${fmt(lastSH)}, SL: ${fmt(prevSL)}->${fmt(lastSL)})`;
+      structure = `Mixed(SH:${fmt(prevSH)}/${fmt(lastSH)},SL:${fmt(prevSL)}/${fmt(lastSL)})`;
     }
   }
 
-  let trend = 'Sideways / Ranging';
+  let trend = 'Sideways';
   if (refPrice > ema20 && ema20 > ema50 && ema20Slope > 0) trend = 'Bullish';
   else if (refPrice < ema20 && ema20 < ema50 && ema20Slope < 0) trend = 'Bearish';
-  else if (ema20 > ema50) trend = 'Mildly Bullish / Pullback';
-  else if (ema20 < ema50) trend = 'Mildly Bearish / Pullback';
+  else if (ema20 > ema50) trend = 'MildBull/Pullback';
+  else if (ema20 < ema50) trend = 'MildBear/Pullback';
 
   const supports = [...new Set(swingLows.filter((v) => v <= refPrice).map((v) => fmt(v)))].slice(-3).reverse();
   const resistances = [...new Set(swingHighs.filter((v) => v >= refPrice).map((v) => fmt(v)))].slice(-3);
 
   const lines: string[] = [
-    `[MT5 ${symbol} ${timeframe} SUMMARY (${candles.length} candles, oldest ${formatCandleTime(candles[0].time)} -> latest ${formatCandleTime(latest.time)})]:`,
-    `- Latest OHLC: O=${fmt(Number(latest.open))}, H=${fmt(Number(latest.high))}, L=${fmt(Number(latest.low))}, C=${fmt(Number(latest.close))}`,
-    `- Trend Bias: ${trend} | EMA20=${fmt(ema20)} (slope ${ema20Slope >= 0 ? '+' : ''}${fmt(ema20Slope)}) | EMA50=${fmt(ema50)}`,
-    `- Structure: ${structure}`,
-    `- ATR(14): ${fmt(atr14)}`,
-    `- ${candles.length}-bar Range: High=${fmt(rangeHigh)} | Low=${fmt(rangeLow)}`,
-    `- Recent 20-bar Range: High=${fmt(recent20High)} | Low=${fmt(recent20Low)}`,
-    `- Key Support Zones (below price): ${supports.length > 0 ? supports.join(', ') : fmt(recent20Low)}`,
-    `- Key Resistance Zones (above price): ${resistances.length > 0 ? resistances.join(', ') : fmt(recent20High)}`,
+    `${symbol} ${timeframe} (n=${candles.length}, ${formatCandleTime(candles[0].time)}..${formatCandleTime(latest.time)}):`,
+    `Last: O=${fmt(Number(latest.open))}|H=${fmt(Number(latest.high))}|L=${fmt(Number(latest.low))}|C=${fmt(Number(latest.close))}`,
+    `Trend=${trend}|EMA20=${fmt(ema20)}(${ema20Slope >= 0 ? '+' : ''}${fmt(ema20Slope)})|EMA50=${fmt(ema50)}|ATR14=${fmt(atr14)}`,
+    `Struct=${structure}|Rng${candles.length}=${fmt(rangeLow)}-${fmt(rangeHigh)}|Rng20=${fmt(recent20Low)}-${fmt(recent20High)}`,
+    `S=${supports.length > 0 ? supports.join(',') : fmt(recent20Low)}|R=${resistances.length > 0 ? resistances.join(',') : fmt(recent20High)}`,
   ];
 
   const rowsCount = options?.includeRecentRows ?? 0;
   if (rowsCount > 0) {
     const tail = candles.slice(-rowsCount);
-    lines.push(`- Last ${tail.length} ${timeframe} Candles (time | O | H | L | C | V):`);
+    lines.push(`Last${tail.length} ${timeframe} (t|O|H|L|C):`);
     for (const c of tail) {
       lines.push(
-        `  ${formatCandleTime(c.time)} | ${fmt(Number(c.open))} | ${fmt(Number(c.high))} | ${fmt(Number(c.low))} | ${fmt(Number(c.close))} | ${c.tick_volume ?? 0}`
+        `${formatCandleTime(c.time)}|${fmt(Number(c.open))}|${fmt(Number(c.high))}|${fmt(Number(c.low))}|${fmt(Number(c.close))}`
       );
     }
   }

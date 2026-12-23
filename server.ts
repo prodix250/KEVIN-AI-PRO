@@ -4741,6 +4741,8 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         channelContext,
         channelThreadContext,
         isRegularChat,
+        isMt5BridgeContext,
+        mt5AnalysisMode,
       } = req.body as {
         contents?: unknown[];
         userName?: string;
@@ -4770,6 +4772,8 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         channelContext?: 'forex' | 'news';
         channelThreadContext?: string;
         isRegularChat?: boolean;
+        isMt5BridgeContext?: boolean;
+        mt5AnalysisMode?: 'market' | 'account';
       };
 
       if (!Array.isArray(contents) || contents.length === 0) {
@@ -4824,12 +4828,24 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
 - TOMORROW (Ejo hazaza / Demain): ${calTomorrow.enWeekday} (${calTomorrow.rwWeekday}), ${calTomorrow.dayNum} ${calTomorrow.enMonth} ${calTomorrow.year} (${calTomorrow.dayNum} ${calTomorrow.rwMonth} ${calTomorrow.year}) [${calTomorrow.isoDate}]
 CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly verify the weekday name matches the calendar table above (e.g., Sunday = ku Cyumweru, Monday = ku wa Mbere, Saturday = ku wa Gatandatu).`;
 
-      const latestUserText = Array.isArray(contents) && contents.length > 0
+      const rawLatestUserText = Array.isArray(contents) && contents.length > 0
         ? ((contents[contents.length - 1] as any)?.parts || [])
             .map((p: any) => (typeof p?.text === 'string' ? p.text : ''))
             .join(' ')
             .trim()
         : '';
+      const isMt5BridgeTurn = Boolean(
+        isMt5BridgeContext ||
+        /\[HIDDEN LIVE METATRADER 5 BRIDGE CONTEXT/i.test(rawLatestUserText)
+      );
+      const isMt5MarketTurn = isMt5BridgeTurn && (
+        mt5AnalysisMode === 'market' ||
+        (!mt5AnalysisMode && /\nTICK\s+[A-Z0-9]+:/i.test(rawLatestUserText))
+      );
+      const isMt5AccountTurn = isMt5BridgeTurn && !isMt5MarketTurn;
+      const latestUserText = isMt5BridgeTurn
+        ? rawLatestUserText.replace(/\n*\s*\[HIDDEN LIVE METATRADER 5 BRIDGE CONTEXT[\s\S]*$/i, '').trim()
+        : rawLatestUserText;
       const rawDetectedTurnLang = detectServerTurnLanguage(latestUserText);
       // For recorded voice messages, never lock to English/French/Swahili solely from a preliminary STT draft;
       // let the multimodal model detect the language straight from the raw audio bytes.
@@ -5320,14 +5336,16 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
         || needsTemporalOrLiveFactCheck
       );
       const shouldUseHybridVoiceTools = Boolean(
-        hasAudioAttachment
+        !isMt5BridgeTurn
+        && hasAudioAttachment
         && webSearchAllowed
         && !isVideoLinkTurn
         && !isExplicitDeviceCommand
         && (isForcedChannelSearch || hasExplicitLiveQueryIntent)
       );
       const shouldTryWebSearch = Boolean(
-        (newsRoute || (webSearchAllowed && hasExplicitLiveQueryIntent))
+        !isMt5BridgeTurn
+        && (newsRoute || (webSearchAllowed && hasExplicitLiveQueryIntent))
         && !isVideoLinkTurn
         && (isForcedChannelSearch || !isFileOrMediaAnalysis)
         && !isExplicitDeviceCommand
@@ -5438,31 +5456,43 @@ ${newsRoute.categories.includes('forex')
 
       const systemInstruction = newsRoute
         ? newsSystemInstruction
-        : [
-            turnLanguageDirective,
-            isSimpleGreetingOrAck
-              ? `You are Izi AI, created by Uwumukiza Kevin in Rwanda. Reply warmly, naturally, and concisely (1-2 short sentences max) in the EXACT language of the user's latest message. NEVER mention Forex, trading, or news updates.`
-              : KEVIN_CORE_SYSTEM_INSTRUCTION,
-            regularChatBoundaryBlock,
-            tradingChartVisionDirective,
-            needsDeviceTools ? KEVIN_AGENT_TOOLS_INSTRUCTION : '',
-            usernameContext,
-            channelThreadContextBlock,
-            isLearningMode
-              ? `[LEARNING / STUDY MODE ACTIVE]: The user explicitly requested to learn, study, or be taught. Apply any user custom instructions below and guide them clearly at their pace.`
-              : (!isSimpleGreetingOrAck
-                  ? `[DIRECT TASK / QUESTION MODE (DEFAULT)]: Answer the user's question or task directly, accurately, and completely. Go straight to the point without a mentor persona, lecturing, unsolicited critiques, follow-up assignments/stress-tests, or forced references to unrelated saved user facts or projects. Only reference saved user details if the user's current request directly asks about or requires them.`
-                  : ''),
-            isLearningMode ? customInstructionsContext : '',
-            referenceRecordHistoryEnabled && !isSimpleGreetingOrAck ? userMemoriesContext : '',
-            isSimpleGreetingOrAck ? '' : advancedSettingsDirectives,
-            audioInstruction,
-            needsDeviceTools ? contactsContext : '',
-            footballContext,
-            videoLinkContext,
-            isSimpleGreetingOrAck ? '' : realTimeContext,
-            turnLanguageDirective,
-          ].filter(Boolean).join('\n\n');
+        : isMt5MarketTurn
+          ? [
+              turnLanguageDirective,
+              `You are a concise, objective MetaTrader 5 trading analyst for Izi AI. Reply strictly in the user's language (fluent Kinyarwanda, English, French, or Swahili). Base every price/level strictly on the live MT5 bridge technical data provided — never invent quotes or promise profits. Combine technical analysis from MT5 candles with fundamental/macro drivers (Fed/ECB/CPI/NFP/geopolitics from live Google Search when active and cached FX_NEWS headlines). Format concisely with: Technical Bias, Fundamental Drivers, Key Levels, Entry, SL, TP, R:R, Invalidation, Risk Note. No mentor lecturing or unrelated filler.`,
+              turnLanguageDirective,
+            ].filter(Boolean).join('\n\n')
+          : isMt5AccountTurn
+            ? [
+                turnLanguageDirective,
+                `You are a concise, objective MetaTrader 5 account assistant for Izi AI. Reply strictly in the user's language (fluent Kinyarwanda, English, French, or Swahili) using ONLY the live MT5 account/positions/orders/history data provided. No web search, no mentor lecturing, no unrelated filler.`,
+                turnLanguageDirective,
+              ].filter(Boolean).join('\n\n')
+            : [
+              turnLanguageDirective,
+              isSimpleGreetingOrAck
+                ? `You are Izi AI, created by Uwumukiza Kevin in Rwanda. Reply warmly, naturally, and concisely (1-2 short sentences max) in the EXACT language of the user's latest message. NEVER mention Forex, trading, or news updates.`
+                : KEVIN_CORE_SYSTEM_INSTRUCTION,
+              regularChatBoundaryBlock,
+              tradingChartVisionDirective,
+              needsDeviceTools ? KEVIN_AGENT_TOOLS_INSTRUCTION : '',
+              usernameContext,
+              channelThreadContextBlock,
+              isLearningMode
+                ? `[LEARNING / STUDY MODE ACTIVE]: The user explicitly requested to learn, study, or be taught. Apply any user custom instructions below and guide them clearly at their pace.`
+                : (!isSimpleGreetingOrAck
+                    ? `[DIRECT TASK / QUESTION MODE (DEFAULT)]: Answer the user's question or task directly, accurately, and completely. Go straight to the point without a mentor persona, lecturing, unsolicited critiques, follow-up assignments/stress-tests, or forced references to unrelated saved user facts or projects. Only reference saved user details if the user's current request directly asks about or requires them.`
+                    : ''),
+              isLearningMode ? customInstructionsContext : '',
+              referenceRecordHistoryEnabled && !isSimpleGreetingOrAck ? userMemoriesContext : '',
+              isSimpleGreetingOrAck ? '' : advancedSettingsDirectives,
+              audioInstruction,
+              needsDeviceTools ? contactsContext : '',
+              footballContext,
+              videoLinkContext,
+              isSimpleGreetingOrAck ? '' : realTimeContext,
+              turnLanguageDirective,
+            ].filter(Boolean).join('\n\n');
 
       const needsDeepVideoModel = Boolean(
         isVideoLinkTurn
@@ -5473,29 +5503,33 @@ ${newsRoute.categories.includes('forex')
           || (videoAnalysis?.platform === 'youtube' && !videoAnalysis.durationSec && !/\/shorts\//i.test(videoAnalysis.url))
         )
       );
-      const modelsToTry = isVideoLinkTurn
-        ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
-        : isSimpleGreetingOrAck
-          ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
-          : hasAudioAttachment
-            ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
-            : newsRoute
+      const modelsToTry = isMt5BridgeTurn
+        ? ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen']
+        : isVideoLinkTurn
+          ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
+          : isSimpleGreetingOrAck
+            ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
+            : hasAudioAttachment
               ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
-              : (fastAnswersEnabled || selectedModel === 'Kevin 1.3 Lite')
-                ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
-                : shouldTryWebSearch
-                  ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
-                  : (selectedModel === 'Prodix pro' || hasAttachedBinaryMedia)
+              : newsRoute
+                ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
+                : (fastAnswersEnabled || selectedModel === 'Kevin 1.3 Lite')
+                  ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
+                  : shouldTryWebSearch
                     ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
-                    : ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+                    : (selectedModel === 'Prodix pro' || hasAttachedBinaryMedia)
+                      ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
+                      : ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
 
       const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const chatRequestStartMs = Date.now();
-      const CHAT_OVERALL_DEADLINE_MS = isVideoLinkTurn ? 42000 : 22000;
+      const CHAT_OVERALL_DEADLINE_MS = isVideoLinkTurn ? 42000 : (isMt5MarketTurn ? 28000 : 22000);
       const getRemainingBudgetMs = () => Math.max(0, CHAT_OVERALL_DEADLINE_MS - (Date.now() - chatRequestStartMs));
       const firstModelTimeoutMs = isVideoLinkTurn
         ? (needsDeepVideoModel ? 26000 : 18000)
-        : isTradingChartAnalysisTurn
+        : isMt5MarketTurn
+          ? 8000
+          : isTradingChartAnalysisTurn
           ? 16000
           : isFileOrMediaAnalysis
             ? 8500
@@ -5560,20 +5594,24 @@ ${newsRoute.categories.includes('forex')
       };
 
       const invalidKeys = new Set<string>();
-      type ChatPhase = 'search' | 'hybrid' | 'rss_text' | 'news_domain_rss' | 'device' | 'video_media' | 'video_url_context' | 'video_fallback';
-      const phases: ChatPhase[] = isVideoLinkTurn && videoAnalysis
-        ? (videoAnalysis.mediaParts.length > 0
-            ? ['video_media', 'video_fallback']
-            : ['video_url_context', 'video_fallback'])
-        : (isFileOrMediaAnalysis && !isForcedChannelSearch)
+      type ChatPhase = 'search' | 'mt5_no_search' | 'hybrid' | 'rss_text' | 'news_domain_rss' | 'device' | 'video_media' | 'video_url_context' | 'video_fallback';
+      const phases: ChatPhase[] = isMt5MarketTurn
+        ? ['search', 'mt5_no_search']
+        : isMt5AccountTurn
           ? ['device']
-          : newsRoute
-            ? ['news_domain_rss']
-            : shouldUseHybridVoiceTools
-              ? [needsDeviceTools ? 'hybrid' : 'search', ...(needsDeviceTools ? ['search' as ChatPhase] : []), ...(isPlaceholderAudioPrompt ? [] : ['rss_text' as ChatPhase]), ...(needsDeviceTools ? ['device' as ChatPhase] : [])]
-              : shouldTryWebSearch
-                ? ['search', 'rss_text']
-                : ['device'];
+          : isVideoLinkTurn && videoAnalysis
+            ? (videoAnalysis.mediaParts.length > 0
+                ? ['video_media', 'video_fallback']
+                : ['video_url_context', 'video_fallback'])
+            : (isFileOrMediaAnalysis && !isForcedChannelSearch)
+              ? ['device']
+              : newsRoute
+                ? ['news_domain_rss']
+                : shouldUseHybridVoiceTools
+                  ? [needsDeviceTools ? 'hybrid' : 'search', ...(needsDeviceTools ? ['search' as ChatPhase] : []), ...(isPlaceholderAudioPrompt ? [] : ['rss_text' as ChatPhase]), ...(needsDeviceTools ? ['device' as ChatPhase] : [])]
+                  : shouldTryWebSearch
+                    ? ['search', 'rss_text']
+                    : ['device'];
 
       let rssCache: { contextText: string; sources: Array<{ title: string; url: string; domain?: string }> } | null = null;
       const wantsAiWeeklyChat = Boolean(
@@ -5713,11 +5751,16 @@ ${newsRoute.categories.includes('forex')
           ];
         }
 
-        const phaseModels = (phase === 'rss_text' || phase === 'news_domain_rss')
-          ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
-          : modelsToTry;
+        const phaseModels = isMt5MarketTurn
+          ? (phase === 'search'
+              ? ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash']
+              : ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-helium'])
+          : (phase === 'rss_text' || phase === 'news_domain_rss')
+            ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
+            : modelsToTry;
 
         let jumpToNextPhase = false;
+        let mt5SearchQuotaHits = 0;
         for (const modelName of phaseModels) {
           if (jumpToNextPhase || getRemainingBudgetMs() <= 1500) break;
           const hasFallbackModel = modelName !== phaseModels[phaseModels.length - 1];
@@ -5744,6 +5787,7 @@ ${newsRoute.categories.includes('forex')
             const ai = new GoogleGenAI({
               apiKey: key,
               httpOptions: {
+                apiVersion: 'v1beta',
                 headers: {
                   'User-Agent': 'aistudio-build',
                 },
@@ -5782,7 +5826,13 @@ ${newsRoute.categories.includes('forex')
                 const aiWeeklyDirective = wantsAiWeeklyChat && aiWeeklyChatContext.contextText
                   ? ' Also inspect the verified https://aiweekly.co/ updates provided in the prompt while continuing to search other trusted global sources via Google Search.'
                   : '';
+                if (isMt5MarketTurn && phase === 'mt5_no_search') {
+                  return `${systemInstruction}\n\n[FALLBACK — LIVE WEB SEARCH SKIPPED]: Live web search was skipped due to API rate limit/quota. Analyze using the live MT5 technical data and cached FX_NEWS headlines provided, and briefly note in Fundamental Drivers that live web search was skipped due to quota.`;
+                }
                 if (toolMode === 'search' || toolMode === 'hybrid') {
+                  if (isMt5MarketTurn) {
+                    return `${systemInstruction}\n\n[LIVE MACRO SEARCH FOR MT5 ANALYSIS]: Today in Rwanda (CAT) is ${getKigaliTodayLabel()}. Use Google Search concisely for current fundamental/macro drivers (Fed/ECB/CPI/NFP/geopolitics) affecting the requested pair, combine with the live MT5 technicals and FX_NEWS headlines, and reply concisely.`;
+                  }
                   return `${systemInstruction}\n\n[MANDATORY LIVE GOOGLE SEARCH]: Today in Rwanda (CAT) is ${getKigaliTodayLabel()}. ${isForcedChannelSearch ? `Because the user is chatting in the ${channelContext === 'forex' ? 'Forex Market Updates' : 'Daily News'} channel, you MUST ALWAYS invoke the Google Search tool (even when the user writes in Kinyarwanda—translate your search query to concise English such as "${searchHint}") FIRST before answering ANY question or reply here.` : `Whenever the user asks about current events, upcoming or live sports fixtures/scores/standings, leaders, prices, weather, software versions, or facts that may have changed, you MUST invoke the Google Search tool (even when the user writes in Kinyarwanda—translate your search query to concise English such as "${searchHint}") to retrieve verified, up-to-date real-time information before answering.`}${aiWeeklyDirective} NEVER say information is missing simply because a partial LiveScore table does not list it, NEVER guess from outdated training memory, and NEVER mismatch weekday names with dates.`;
                 }
                 if (phase === 'rss_text') {
@@ -5977,7 +6027,7 @@ ${newsRoute.categories.includes('forex')
                       await writePayloadChunk([], directRssText);
                     }
                   }
-                } else if (phase === 'video_media' || phase === 'video_fallback') {
+                } else if (phase === 'video_media' || phase === 'video_fallback' || phase === 'mt5_no_search') {
                   await consumeStream('none');
                 } else {
                   await consumeStream(needsDeviceTools ? 'device' : 'none');
@@ -5996,7 +6046,7 @@ ${newsRoute.categories.includes('forex')
                 // If search returned empty text OR 0 grounding chunks on an ungrounded refusal or live-fact query, run a bounded forced Google Search rescue
                 const looksLikeUngroundedRefusal = googleSearchChunkCount === 0 && isRefusalText(accumulatedText);
                 const newsNeedsGroundedRescue = Boolean(newsRoute && validNewsChunkCount === 0);
-                if (!streamStarted && phase === 'search' && getRemainingBudgetMs() > 3000 && (
+                if (!isMt5MarketTurn && !streamStarted && phase === 'search' && getRemainingBudgetMs() > 3000 && (
                   !accumulatedText.trim()
                   || newsNeedsGroundedRescue
                   || (googleSearchChunkCount === 0 && (looksLikeUngroundedRefusal || (webSearchQueryCount === 0 && needsFreshSearchCitations)))
@@ -6222,6 +6272,16 @@ ${newsRoute.categories.includes('forex')
                     break;
                   }
                   if (isRotateKeyError) {
+                    console.warn(`[${phase}][429 RESOURCE_EXHAUSTED] key=#${keyIdx + 1}/${maxKeysToTry} model=${modelName} status=${error?.status ?? 'unknown'} details: ${errorText}. Rotating immediately...`);
+                    if (isMt5MarketTurn && phase === 'search') {
+                      mt5SearchQuotaHits += 1;
+                      if (!hasNextValidKey) {
+                        // All valid keys hit 429 with googleSearch — jump straight to mt5_no_search lighter Flash fallback
+                        console.info('[MT5 Search Fallback] Quota persisted across keys with googleSearch — switching cleanly to mt5_no_search.');
+                        jumpToNextPhase = true;
+                        abortModelLoop = true;
+                      }
+                    }
                     break;
                   }
                   if (phase === 'video_media' || phase === 'video_url_context') {
@@ -6246,7 +6306,7 @@ ${newsRoute.categories.includes('forex')
                 }
 
                 if (isRotateKeyError) {
-                  console.warn(`[Chat Key Rotation] Key #${keyIdx + 1} hit quota/rate limit on ${modelName}. Rotating immediately...`);
+                  console.warn(`[Chat Key Rotation][429 RESOURCE_EXHAUSTED] key=#${keyIdx + 1}/${maxKeysToTry} model=${modelName} status=${error?.status ?? 'unknown'} details: ${errorText}. Rotating immediately...`);
                   break;
                 }
 
