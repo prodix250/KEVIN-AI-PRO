@@ -11531,13 +11531,6 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
-        <AnimatePresence>
-          {toastMsg && (
-            <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="fixed bottom-24 left-1/2 -translate-x-1/2 max-w-[92vw] text-center bg-gray-800 dark:bg-[#111b21] dark:border dark:border-[#222e35] text-white text-sm py-2 px-4 rounded-full shadow-lg z-[120]">
-              {toastMsg}
-            </motion.div>
-          )}
-        </AnimatePresence>
         {attachedImages.length > 0 && (
           <div className="flex gap-2 overflow-x-auto bg-white dark:bg-[#2a3942] p-2.5 rounded-xl border border-gray-200 dark:border-[#222e35] shadow-sm mx-2 mb-1">
             {attachedImages.map((attachment, index) => (
@@ -15321,6 +15314,21 @@ export default function App() {
           }
         }}
       />
+
+      <AnimatePresence>
+        {toastMsg && (
+          <div className="fixed inset-x-0 bottom-24 z-[9999] flex justify-center px-4 pointer-events-none">
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              className="max-w-[92vw] text-center bg-gray-900/95 dark:bg-[#111b21]/95 backdrop-blur-md border border-gray-700 dark:border-[#2a3942] text-white text-sm py-2.5 px-5 rounded-full shadow-2xl pointer-events-auto"
+            >
+              {toastMsg}
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
