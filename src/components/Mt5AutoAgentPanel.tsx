@@ -9,7 +9,9 @@ import {
   Square,
 } from 'lucide-react';
 import {
+  formatMt5AgentTimestamp,
   getAgentStatus,
+  mergeLocalMt5AgentLogs,
   startAutoAgent,
   stopAutoAgent,
   type Mt5AutoAgentStartPayload,
@@ -52,18 +54,12 @@ function getEventBadgeClasses(event: string): string {
 
 function formatScanTime(iso: string | null | undefined): string {
   if (!iso) return 'Never';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return formatMt5AgentTimestamp(iso);
 }
 
 function formatLogTime(raw: string | undefined): string {
-  if (!raw) return '--:--:--';
-  const d = new Date(raw);
-  if (!Number.isNaN(d.getTime())) {
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  }
-  return String(raw).slice(0, 12);
+  if (!raw) return '--:--:-- CAT';
+  return formatMt5AgentTimestamp(raw);
 }
 
 export const Mt5AutoAgentPanel: React.FC<Mt5AutoAgentPanelProps> = ({
@@ -96,6 +92,9 @@ export const Mt5AutoAgentPanel: React.FC<Mt5AutoAgentPanelProps> = ({
   const applyStatus = useCallback((next: Mt5AutoAgentStatus, hydrateFormIfNeeded: boolean) => {
     setStatus(next);
     setFetchError(null);
+    if (Array.isArray(next?.logs) && next.logs.length > 0) {
+      mergeLocalMt5AgentLogs(next.logs);
+    }
     if (hydrateFormIfNeeded && next?.config) {
       if (Array.isArray(next.config.symbols) && next.config.symbols.length > 0) {
         setSymbolsInput(next.config.symbols.join(', '));

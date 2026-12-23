@@ -337,6 +337,158 @@ export async function stopAutoAgent(): Promise<Mt5AutoAgentStatus> {
   });
 }
 
+export const MT5_AGENT_LOGS_STORAGE_KEY = 'izi_ai_mt5_agent_logs_v1';
+export const MT5_AGENT_LAST_READ_STORAGE_KEY = 'izi_ai_mt5_agent_last_read_key_v1';
+export const MT5_AGENT_MAX_LOGS = 200;
+
+export function buildMt5AgentLogKey(entry: Mt5AutoAgentLogEntry): string {
+  return `${entry.time ?? ''}|${entry.event ?? ''}|${entry.symbol ?? ''}|${entry.detail ?? ''}`;
+}
+
+export function loadLocalMt5AgentLogs(): Mt5AutoAgentLogEntry[] {
+  try {
+    const raw = localStorage.getItem(MT5_AGENT_LOGS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && typeof item === 'object' && typeof item.event === 'string')
+      .slice(-MT5_AGENT_MAX_LOGS);
+  } catch {
+    return [];
+  }
+}
+
+export function mergeLocalMt5AgentLogs(
+  incoming: Mt5AutoAgentLogEntry[]
+): { logs: Mt5AutoAgentLogEntry[]; addedCount: number; latestKey: string } {
+  const existing = loadLocalMt5AgentLogs();
+  const seen = new Set<string>(existing.map(buildMt5AgentLogKey));
+  const merged = [...existing];
+  let addedCount = 0;
+
+  if (Array.isArray(incoming)) {
+    for (const entry of incoming) {
+      if (!entry || typeof entry !== 'object' || typeof entry.event !== 'string') continue;
+      const key = buildMt5AgentLogKey(entry);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push({
+        time: String(entry.time ?? ''),
+        event: String(entry.event ?? ''),
+        symbol: entry.symbol ? String(entry.symbol) : undefined,
+        detail: String(entry.detail ?? ''),
+      });
+      addedCount += 1;
+    }
+  }
+
+  const capped = merged.slice(-MT5_AGENT_MAX_LOGS);
+  if (addedCount > 0) {
+    try {
+      localStorage.setItem(MT5_AGENT_LOGS_STORAGE_KEY, JSON.stringify(capped));
+    } catch {}
+  }
+  const latestKey = capped.length > 0 ? buildMt5AgentLogKey(capped[capped.length - 1]) : '';
+  return { logs: capped, addedCount, latestKey };
+}
+
+export function clearLocalMt5AgentLogs(): void {
+  try {
+    localStorage.removeItem(MT5_AGENT_LOGS_STORAGE_KEY);
+    localStorage.removeItem(MT5_AGENT_LAST_READ_STORAGE_KEY);
+  } catch {}
+}
+
+export function getMt5AgentLastReadKey(): string {
+  try {
+    return localStorage.getItem(MT5_AGENT_LAST_READ_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setMt5AgentLastReadKey(key: string): void {
+  try {
+    if (key) localStorage.setItem(MT5_AGENT_LAST_READ_STORAGE_KEY, key);
+  } catch {}
+}
+
+function parseMt5BridgeTimestamp(raw: string | number | null | undefined): Date | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const ms = raw > 1e12 ? raw : raw * 1000;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const str = String(raw).trim();
+  if (!str) return null;
+
+  // Epoch numeric string
+  if (/^\d{10,13}$/.test(str)) {
+    const num = Number(str);
+    const ms = num > 1e12 ? num : num * 1000;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
+  // Normalize "YYYY-MM-DD HH:mm:ss" (or "YYYY-MM-DD HH:mm:ss UTC") into valid ISO UTC
+  const spaceDateMatch = str.match(
+    /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(?:\s*(UTC|GMT|Z|[+-]\d{2}:?\d{2}))?$/i
+  );
+  if (spaceDateMatch) {
+    const datePart = spaceDateMatch[1];
+    const timePart = spaceDateMatch[2];
+    const fracPart = spaceDateMatch[3] ? `.${spaceDateMatch[3].slice(0, 3)}` : '';
+    const tzRaw = spaceDateMatch[4];
+    const tzPart = !tzRaw || /^(UTC|GMT|Z)$/i.test(tzRaw)
+      ? 'Z'
+      : tzRaw.includes(':')
+        ? tzRaw
+        : `${tzRaw.slice(0, 3)}:${tzRaw.slice(3)}`;
+    const d = new Date(`${datePart}T${timePart}${fracPart}${tzPart}`);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+
+  const direct = new Date(str);
+  return Number.isNaN(direct.getTime()) ? null : direct;
+}
+
+export function formatMt5AgentTimestamp(
+  raw: string | number | null | undefined,
+  options?: { includeDateAlways?: boolean }
+): string {
+  if (raw === null || raw === undefined || raw === '') return '--:--:-- CAT';
+  const d = parseMt5BridgeTimestamp(raw);
+  if (!d) {
+    // Fallback: return full cleaned string (never clip to 12 chars like "2026-12-23 2")
+    return String(raw).trim();
+  }
+  try {
+    const tz = 'Africa/Kigali';
+    const timeStr = d.toLocaleTimeString('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+      timeZone: tz,
+    });
+    const todayKey = new Date().toLocaleDateString('en-CA', { timeZone: tz });
+    const entryKey = d.toLocaleDateString('en-CA', { timeZone: tz });
+    if (options?.includeDateAlways || todayKey !== entryKey) {
+      const dateStr = d.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        timeZone: tz,
+      });
+      return `${dateStr}, ${timeStr} CAT`;
+    }
+    return `${timeStr} CAT`;
+  } catch {
+    return d.toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+  }
+}
+
 export type Mt5Timeframe = 'M1' | 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'D1' | 'W1';
 
 export const MT5_HIGHER_TIMEFRAME: Record<Mt5Timeframe, Mt5Timeframe> = {

@@ -107,6 +107,7 @@ import Mt5BridgeModal from './components/Mt5BridgeModal';
 import Mt5SignalCard from './components/Mt5SignalCard';
 import Mt5TradeConfirmationCard from './components/Mt5TradeConfirmationCard';
 import { Mt5AutoAgentPanel } from './components/Mt5AutoAgentPanel';
+import { Mt5AgentChannelFeed } from './components/Mt5AgentChannelFeed';
 import GeneratedDocumentCard from './components/GeneratedDocumentCard';
 import {
   getStoredMt5BridgeUrl,
@@ -126,6 +127,12 @@ import {
   getAgentStatus,
   startAutoAgent,
   stopAutoAgent,
+  buildMt5AgentLogKey,
+  clearLocalMt5AgentLogs,
+  getMt5AgentLastReadKey,
+  loadLocalMt5AgentLogs,
+  mergeLocalMt5AgentLogs,
+  setMt5AgentLastReadKey,
   parseMt5SymbolAndTimeframe,
   summarizeMt5Candles,
   MT5_HIGHER_TIMEFRAME,
@@ -133,6 +140,7 @@ import {
   type Mt5BridgeAccount,
   type Mt5BridgePosition,
   type Mt5TradeOpenPayload,
+  type Mt5AutoAgentLogEntry,
   type Mt5AutoAgentStatus,
 } from './services/mt5BridgeService';
 import {
@@ -3547,6 +3555,130 @@ export default function App() {
     error?: string;
   } | null>(null);
 
+  // Forex Channel tab & MT5 Auto-Agent local-only live feed (ZERO Firestore reads/writes)
+  const [forexActiveTab, setForexActiveTab] = useState<'news' | 'agent'>('news');
+  const [mt5AgentStatus, setMt5AgentStatus] = useState<Mt5AutoAgentStatus | null>(null);
+  const [mt5AgentLogs, setMt5AgentLogs] = useState<Mt5AutoAgentLogEntry[]>(() => loadLocalMt5AgentLogs());
+  const [mt5AgentUnread, setMt5AgentUnread] = useState<boolean>(() => {
+    const existing = loadLocalMt5AgentLogs();
+    if (existing.length === 0) return false;
+    const latestKey = buildMt5AgentLogKey(existing[existing.length - 1]);
+    return Boolean(latestKey) && latestKey !== getMt5AgentLastReadKey();
+  });
+  const [isRefreshingMt5Agent, setIsRefreshingMt5Agent] = useState(false);
+  const [mt5AgentPollError, setMt5AgentPollError] = useState<string | null>(null);
+  const mt5AgentPollingBusyRef = useRef(false);
+  const forexActiveTabRef = useRef<'news' | 'agent'>('news');
+  const currentSessionIdForMt5Ref = useRef<number>(currentSessionId);
+  const showMt5ModalRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    forexActiveTabRef.current = forexActiveTab;
+  }, [forexActiveTab]);
+
+  useEffect(() => {
+    currentSessionIdForMt5Ref.current = currentSessionId;
+  }, [currentSessionId]);
+
+  useEffect(() => {
+    showMt5ModalRef.current = showMt5BridgeSettingsModal;
+  }, [showMt5BridgeSettingsModal]);
+
+  const markMt5AgentRead = useCallback((overrideLatestKey?: string) => {
+    const latestKey =
+      overrideLatestKey ??
+      (() => {
+        const stored = loadLocalMt5AgentLogs();
+        return stored.length > 0 ? buildMt5AgentLogKey(stored[stored.length - 1]) : '';
+      })();
+    if (latestKey) {
+      setMt5AgentLastReadKey(latestKey);
+    }
+    setMt5AgentUnread(false);
+  }, []);
+
+  const applyMt5AgentStatusResult = useCallback((next: Mt5AutoAgentStatus) => {
+    setMt5AgentStatus(next);
+    setMt5AgentPollError(null);
+    const { logs: mergedLogs, addedCount, latestKey } = mergeLocalMt5AgentLogs(
+      Array.isArray(next?.logs) ? next.logs : []
+    );
+    setMt5AgentLogs(mergedLogs);
+    const isViewingAgentFeed =
+      (currentSessionIdForMt5Ref.current === FOREX_CHANNEL_SESSION_ID &&
+        forexActiveTabRef.current === 'agent') ||
+      showMt5ModalRef.current;
+    if (isViewingAgentFeed) {
+      if (latestKey) setMt5AgentLastReadKey(latestKey);
+      setMt5AgentUnread(false);
+    } else if (addedCount > 0 && latestKey && latestKey !== getMt5AgentLastReadKey()) {
+      setMt5AgentUnread(true);
+    }
+  }, []);
+
+  const refreshMt5AgentStatus = useCallback(async (manual = false) => {
+    if (!getStoredMt5BridgeUrl().trim()) {
+      setMt5AgentPollError(null);
+      return;
+    }
+    if (mt5AgentPollingBusyRef.current) return;
+    mt5AgentPollingBusyRef.current = true;
+    if (manual) setIsRefreshingMt5Agent(true);
+    try {
+      const next = await getAgentStatus();
+      applyMt5AgentStatusResult(next);
+    } catch (err: any) {
+      setMt5AgentPollError(err?.message || String(err));
+    } finally {
+      mt5AgentPollingBusyRef.current = false;
+      if (manual) setIsRefreshingMt5Agent(false);
+    }
+  }, [applyMt5AgentStatusResult]);
+
+  const handleClearMt5AgentLogs = useCallback(() => {
+    clearLocalMt5AgentLogs();
+    setMt5AgentLogs([]);
+    setMt5AgentUnread(false);
+    showToastMessage('🗑️ MT5 Agent logs cleared (local only).');
+  }, []);
+
+  // Mark agent logs read whenever the user opens the MT5 Agent tab or Agent Controls modal
+  useEffect(() => {
+    const viewingAgentTab =
+      currentSessionId === FOREX_CHANNEL_SESSION_ID && forexActiveTab === 'agent';
+    if (viewingAgentTab || showMt5BridgeSettingsModal) {
+      const stored = loadLocalMt5AgentLogs();
+      setMt5AgentLogs(stored);
+      markMt5AgentRead(
+        stored.length > 0 ? buildMt5AgentLogKey(stored[stored.length - 1]) : undefined
+      );
+    }
+  }, [currentSessionId, forexActiveTab, showMt5BridgeSettingsModal, markMt5AgentRead]);
+
+  // Initial lightweight status check on mount when bridge is already configured (updates chat bar status dot)
+  useEffect(() => {
+    if (getStoredMt5BridgeUrl().trim()) {
+      void refreshMt5AgentStatus(false);
+    }
+  }, [refreshMt5AgentStatus]);
+
+  // Safe 10s polling ONLY when bridge is configured AND (MT5 Agent tab is active OR agent is running)
+  useEffect(() => {
+    const isAgentTabActive =
+      currentSessionId === FOREX_CHANNEL_SESSION_ID && forexActiveTab === 'agent';
+    const shouldPoll =
+      Boolean(getStoredMt5BridgeUrl().trim()) &&
+      (isAgentTabActive || mt5AgentStatus?.running === true);
+    if (!shouldPoll) return;
+    if (isAgentTabActive) {
+      void refreshMt5AgentStatus(false);
+    }
+    const timer = window.setInterval(() => {
+      void refreshMt5AgentStatus(false);
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [currentSessionId, forexActiveTab, mt5AgentStatus?.running, refreshMt5AgentStatus]);
+
   type ModalStepId =
     | 'drawer'
     | 'settings'
@@ -3600,7 +3732,10 @@ export default function App() {
       case 'about': setShowAbout(open); break;
       case 'help': setShowHelpModal(open); break;
       case 'profileModal': setShowProfileModal(open); break;
-      case 'mt5BridgeSettings': setShowMt5BridgeSettingsModal(open); break;
+      case 'mt5BridgeSettings':
+        if (open) markMt5AgentRead();
+        setShowMt5BridgeSettingsModal(open);
+        break;
     }
   };
 
@@ -8012,14 +8147,17 @@ export default function App() {
           let replyContent = '';
           if (autoAgentStartMatch) {
             const st = await startAutoAgent();
+            applyMt5AgentStatusResult(st);
             replyContent = formatAgentReply('Started', st);
             showToastMessage('🤖 Autonomous Demo Agent yatangiye!');
           } else if (autoAgentStopMatch) {
             const st = await stopAutoAgent();
+            applyMt5AgentStatusResult(st);
             replyContent = formatAgentReply('Stopped', st);
             showToastMessage('🛑 Autonomous Demo Agent yahagaritswe.');
           } else {
             const st = await getAgentStatus();
+            applyMt5AgentStatusResult(st);
             replyContent = formatAgentReply('Status', st);
             showToastMessage(st.running ? '🟢 Auto-Agent is RUNNING' : '⚪ Auto-Agent is STOPPED');
           }
@@ -10518,11 +10656,68 @@ export default function App() {
 
       {/* Chat Area */}
       <div className="relative flex-1 min-h-0 flex flex-col">
+      {currentSessionId === FOREX_CHANNEL_SESSION_ID && (
+        <div className="shrink-0 z-20 pt-14 px-4 pb-2 bg-[#efeae2]/85 dark:bg-[#0b141a]/80 backdrop-blur-md border-b border-black/5 dark:border-white/10">
+          <div className="max-w-3xl mx-auto flex items-center gap-1.5 p-1 rounded-xl bg-black/5 dark:bg-white/5 border border-black/5 dark:border-white/10">
+            <button
+              type="button"
+              onClick={() => setForexActiveTab('news')}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                forexActiveTab === 'news'
+                  ? 'bg-white dark:bg-[#202c33] text-[#075E54] dark:text-[#00FF88] shadow-sm'
+                  : 'text-gray-600 dark:text-[#aebac1] hover:text-gray-900 dark:hover:text-white'
+              }`}
+            >
+              <Newspaper size={13} />
+              <span>News</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setForexActiveTab('agent');
+                markMt5AgentRead();
+              }}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                forexActiveTab === 'agent'
+                  ? 'bg-white dark:bg-[#202c33] text-[#075E54] dark:text-[#00FF88] shadow-sm'
+                  : 'text-gray-600 dark:text-[#aebac1] hover:text-gray-900 dark:hover:text-white'
+              }`}
+            >
+              <Bot size={13} />
+              <span>MT5 Agent</span>
+              {mt5AgentStatus?.killSwitchTriggered ? (
+                <span className="w-2 h-2 rounded-full bg-red-500" title="Kill switch triggered" />
+              ) : mt5AgentStatus?.running ? (
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" title="Agent running" />
+              ) : null}
+              {mt5AgentUnread && forexActiveTab !== 'agent' && (
+                <span className="w-2 h-2 rounded-full bg-amber-400" title="New agent events" />
+              )}
+            </button>
+          </div>
+        </div>
+      )}
       <main
         ref={chatContainerRef}
-        className="flex-1 overflow-y-auto pt-14 px-4 pb-4 relative chat-scroll-area"
+        className={`flex-1 overflow-y-auto px-4 pb-4 relative chat-scroll-area ${
+          currentSessionId === FOREX_CHANNEL_SESSION_ID ? 'pt-3' : 'pt-14'
+        }`}
       >
-        {(messages.length === 0 || (messages.length === 1 && messages[0].sender === 'kevin' && messages[0].text.includes("Hello! I'm Izi AI"))) ? (
+        {currentSessionId === FOREX_CHANNEL_SESSION_ID && forexActiveTab === 'agent' ? (
+          <Mt5AgentChannelFeed
+            bridgeConfigured={Boolean(getStoredMt5BridgeUrl().trim())}
+            status={mt5AgentStatus}
+            logs={mt5AgentLogs}
+            isRefreshing={isRefreshingMt5Agent}
+            pollError={mt5AgentPollError}
+            onRefresh={() => void refreshMt5AgentStatus(true)}
+            onClearLogs={handleClearMt5AgentLogs}
+            onOpenControls={() => {
+              markMt5AgentRead();
+              navigateModalStep(null, 'mt5BridgeSettings');
+            }}
+          />
+        ) : (messages.length === 0 || (messages.length === 1 && messages[0].sender === 'kevin' && messages[0].text.includes("Hello! I'm Izi AI"))) ? (
           currentSessionId === NEWS_CHANNEL_SESSION_ID ? (
             <div className="flex flex-col items-center justify-center min-h-[75%] text-center py-10 px-4">
               <div className="w-20 h-20 rounded-3xl bg-gradient-to-br from-[#075E54] to-[#00a884] text-white flex items-center justify-center shadow-xl mb-5">
@@ -11757,6 +11952,42 @@ export default function App() {
                   className="w-9 h-9 rounded-full flex items-center justify-center text-[#075E54] dark:text-[#00FF88] hover:bg-emerald-500/10 transition-colors cursor-pointer touch-manipulation shrink-0"
                 >
                   <CandlestickChart className="w-[19px] h-[19px]" strokeWidth={1.9} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="MT5 Autonomous Demo Agent"
+                  title={
+                    mt5AgentStatus?.killSwitchTriggered
+                      ? 'MT5 Agent: KILL SWITCH triggered — Open controls'
+                      : mt5AgentStatus?.running
+                      ? 'MT5 Agent: RUNNING — Open controls'
+                      : 'MT5 Agent: STOPPED — Open controls'
+                  }
+                  onClick={() => {
+                    setAttachmentPopupOpen(false);
+                    setEmojiPickerOpen(false);
+                    setComposerModelMenuOpen(false);
+                    markMt5AgentRead();
+                    navigateModalStep(null, 'mt5BridgeSettings');
+                  }}
+                  className="relative w-9 h-9 rounded-full flex items-center justify-center text-gray-600 dark:text-[#c4c7c5] hover:bg-gray-100 dark:hover:bg-[#2d2e30] transition-colors cursor-pointer touch-manipulation shrink-0"
+                >
+                  <Bot className="w-[19px] h-[19px]" strokeWidth={1.9} />
+                  <span
+                    className={`absolute bottom-1.5 right-1.5 w-2 h-2 rounded-full ring-2 ring-white dark:ring-[#1e1f20] ${
+                      mt5AgentStatus?.killSwitchTriggered
+                        ? 'bg-red-500'
+                        : mt5AgentStatus?.running
+                        ? 'bg-emerald-500 animate-pulse'
+                        : 'bg-gray-400 dark:bg-gray-500'
+                    }`}
+                  />
+                  {mt5AgentUnread && (
+                    <span
+                      className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-amber-400"
+                      title="Unread MT5 Agent activity"
+                    />
+                  )}
                 </button>
               </div>
             }
@@ -15213,6 +15444,7 @@ export default function App() {
                       setStoredMt5BridgeUrl(mt5BridgeUrlInput);
                       setStoredMt5BridgeToken(mt5BridgeTokenInput);
                       showToastMessage('✅ MT5 Bridge settings saved locally!');
+                      void refreshMt5AgentStatus(false);
                     }}
                     className="flex-1 px-4 py-2 rounded-xl text-xs font-bold bg-[#075E54] hover:bg-[#0a7a6d] dark:bg-[#00a884] text-white cursor-pointer transition-colors"
                   >
@@ -15230,6 +15462,7 @@ export default function App() {
                         const res = await testMt5BridgeConnection();
                         setMt5TestResult({ success: true, health: res.health, account: res.account });
                         showToastMessage('🟢 MT5 Bridge connection successful!');
+                        void refreshMt5AgentStatus(false);
                       } catch (err: any) {
                         setMt5TestResult({ success: false, error: err?.message || String(err) });
                         showToastMessage(`❌ MT5 Bridge connection failed: ${err?.message || err}`);
