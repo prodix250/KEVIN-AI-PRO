@@ -106,6 +106,7 @@ import ChartAnalyzerModal from './components/ChartAnalyzerModal';
 import Mt5BridgeModal from './components/Mt5BridgeModal';
 import Mt5SignalCard from './components/Mt5SignalCard';
 import Mt5TradeConfirmationCard from './components/Mt5TradeConfirmationCard';
+import { Mt5AutoAgentPanel } from './components/Mt5AutoAgentPanel';
 import GeneratedDocumentCard from './components/GeneratedDocumentCard';
 import {
   getStoredMt5BridgeUrl,
@@ -122,6 +123,9 @@ import {
   openMt5BridgeTrade,
   modifyMt5BridgeTrade,
   closeMt5BridgeTrade,
+  getAgentStatus,
+  startAutoAgent,
+  stopAutoAgent,
   parseMt5SymbolAndTimeframe,
   summarizeMt5Candles,
   MT5_HIGHER_TIMEFRAME,
@@ -129,6 +133,7 @@ import {
   type Mt5BridgeAccount,
   type Mt5BridgePosition,
   type Mt5TradeOpenPayload,
+  type Mt5AutoAgentStatus,
 } from './services/mt5BridgeService';
 import {
   requestMultiFormatDocumentGeneration,
@@ -7971,6 +7976,84 @@ export default function App() {
       });
       activeStreamerRef.current = streamer;
 
+      // Direct chat/voice shortcut for MT5 Autonomous Demo Agent (status / start / stop)
+      const autoAgentTrimmed = textToSend.trim();
+      const autoAgentStartMatch = !audioBase64 && /(?:tangiza|start|run|fungura)\s+(?:mt5\s+)?auto[\s-]*agent/i.test(autoAgentTrimmed);
+      const autoAgentStopMatch = !audioBase64 && /(?:hagarika|stop|pause|funga)\s+(?:mt5\s+)?auto[\s-]*agent/i.test(autoAgentTrimmed);
+      const autoAgentStatusMatch = !audioBase64 && !autoAgentStartMatch && !autoAgentStopMatch && (
+        /(?:check|show|get|reba|rebe|suza|suzuma)\s+(?:mt5\s+)?auto[\s-]*agent(?:\s+status)?/i.test(autoAgentTrimmed) ||
+        /^auto[\s-]*agent(?:\s+status)?$/i.test(autoAgentTrimmed)
+      );
+      if (autoAgentStartMatch || autoAgentStopMatch || autoAgentStatusMatch) {
+        streamer.cancel();
+        if (activeStreamerRef.current === streamer) {
+          activeStreamerRef.current = null;
+        }
+        const formatAgentReply = (actionLabel: string, st: Mt5AutoAgentStatus): string => {
+          const stateBadge = st.killSwitchTriggered
+            ? '🛑 **KILL SWITCH TRIGGERED**'
+            : st.running
+              ? '🟢 **RUNNING**'
+              : '⚪ **STOPPED**';
+          const pnl = Number(st.dailyPnlUsd ?? 0);
+          const pnlStr = `${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}`;
+          const scanStr = st.lastScanAt ? new Date(st.lastScanAt).toLocaleString() : 'Never';
+          const cfg = st.config;
+          const cfgLine = cfg
+            ? `Symbols: \`${(cfg.symbols || []).join(', ')}\` | TF: \`${cfg.timeframe}\` | Lot: \`${cfg.lot_size}\` | BE: \`${cfg.break_even_pips}p\` | TS: \`${cfg.trailing_stop_pips}p\` | Max Daily Loss: \`$${cfg.max_daily_loss_usd}\``
+            : '';
+          const recentLogs = Array.isArray(st.logs) ? st.logs.slice(-3).reverse() : [];
+          const logsBlock = recentLogs.length > 0
+            ? `\n\n**Recent Activity:**\n` + recentLogs.map((l) => `- \`${l.event}\`${l.symbol ? ` **${l.symbol}**` : ''}: ${l.detail}`).join('\n')
+            : '';
+          return `### 🤖 MT5 Autonomous Demo Agent — ${actionLabel}\n- **Status:** ${stateBadge}\n- **Daily P&L:** \`${pnlStr}\`\n- **Last Scan:** ${scanStr}\n- **AI Keys:** ${st.hasGeminiKeys ? 'Configured ✅' : 'Missing ⚠️'}${cfgLine ? `\n- **Config:** ${cfgLine}` : ''}${logsBlock}`;
+        };
+        try {
+          let replyContent = '';
+          if (autoAgentStartMatch) {
+            const st = await startAutoAgent();
+            replyContent = formatAgentReply('Started', st);
+            showToastMessage('🤖 Autonomous Demo Agent yatangiye!');
+          } else if (autoAgentStopMatch) {
+            const st = await stopAutoAgent();
+            replyContent = formatAgentReply('Stopped', st);
+            showToastMessage('🛑 Autonomous Demo Agent yahagaritswe.');
+          } else {
+            const st = await getAgentStatus();
+            replyContent = formatAgentReply('Status', st);
+            showToastMessage(st.running ? '🟢 Auto-Agent is RUNNING' : '⚪ Auto-Agent is STOPPED');
+          }
+          const agentMsg: Message = {
+            id: aiMessageId,
+            text: replyContent,
+            sender: 'kevin',
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            status: 'read' as MessageStatus,
+          };
+          updateSessionMessages([...messages, { ...userMessage, status: 'read' as MessageStatus }, agentMsg], activeSessionIdForSend);
+          playWhatsAppSound('receive');
+        } catch (agentErr: any) {
+          const msg = agentErr?.message || String(agentErr);
+          showToastMessage(`❌ Auto-Agent error: ${msg}`);
+          const errMsgObj: Message = {
+            id: aiMessageId,
+            text: `⚠️ **MT5 Auto-Agent Error:** ${msg}`,
+            sender: 'kevin',
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            status: 'read' as MessageStatus,
+          };
+          updateSessionMessages([...messages, userMessage, errMsgObj], activeSessionIdForSend);
+        } finally {
+          if (activeAbortControllerRef.current === abortController) {
+            activeAbortControllerRef.current = null;
+          }
+          setIsTyping(false);
+          setIsGenerating(false);
+          setAiThinkingSteps([]);
+        }
+        return;
+      }
+
       // Keep user's displayed chat bubble clean; attach live MT5 bridge data strictly to the hidden model prompt
       const mt5LiveResultForModel = !audioBase64
         ? await maybeFetchMt5LiveContextForQuery(textToSend)
@@ -15202,6 +15285,18 @@ export default function App() {
                     )}
                   </div>
                 )}
+
+                <Mt5AutoAgentPanel
+                  isOpen={showMt5BridgeSettingsModal}
+                  bridgeConfigured={Boolean(getStoredMt5BridgeUrl())}
+                  accountMode={mt5TestResult?.health?.accountMode}
+                  maxLotSize={mt5TestResult?.health?.maxLotSize}
+                  onEnsureSaved={() => {
+                    setStoredMt5BridgeUrl(mt5BridgeUrlInput);
+                    setStoredMt5BridgeToken(mt5BridgeTokenInput);
+                  }}
+                  onToast={showToastMessage}
+                />
 
                 <div className="pt-2 border-t border-gray-200 dark:border-[#2f3b43]">
                   <button

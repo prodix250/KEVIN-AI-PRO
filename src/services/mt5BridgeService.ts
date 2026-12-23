@@ -272,6 +272,71 @@ export async function testMt5BridgeConnection(): Promise<{
   return { health, account };
 }
 
+export interface Mt5AutoAgentConfig {
+  symbols: string[];
+  timeframe: string;
+  lot_size: number;
+  max_open_trades: number;
+  max_daily_loss_usd: number;
+  break_even_pips: number;
+  trailing_stop_pips: number;
+  min_confidence: number;
+  min_rr?: number;
+  max_spread_points?: number;
+  scan_interval_sec?: number;
+}
+
+export type Mt5AutoAgentStartPayload = Partial<
+  Pick<
+    Mt5AutoAgentConfig,
+    | 'symbols'
+    | 'timeframe'
+    | 'lot_size'
+    | 'max_open_trades'
+    | 'max_daily_loss_usd'
+    | 'break_even_pips'
+    | 'trailing_stop_pips'
+    | 'min_confidence'
+  >
+>;
+
+export interface Mt5AutoAgentLogEntry {
+  time: string;
+  event: string;
+  symbol?: string;
+  detail: string;
+}
+
+export interface Mt5AutoAgentStatus {
+  running: boolean;
+  killSwitchTriggered: boolean;
+  dailyPnlUsd: number;
+  lastScanAt: string | null;
+  hasGeminiKeys: boolean;
+  config: Mt5AutoAgentConfig;
+  logs: Mt5AutoAgentLogEntry[];
+}
+
+export async function getAgentStatus(): Promise<Mt5AutoAgentStatus> {
+  return requestMt5Bridge<Mt5AutoAgentStatus>('/agent/status');
+}
+
+export async function startAutoAgent(
+  config?: Mt5AutoAgentStartPayload
+): Promise<Mt5AutoAgentStatus> {
+  return requestMt5Bridge<Mt5AutoAgentStatus>('/agent/start', {
+    method: 'POST',
+    body: JSON.stringify(config ?? {}),
+  });
+}
+
+export async function stopAutoAgent(): Promise<Mt5AutoAgentStatus> {
+  return requestMt5Bridge<Mt5AutoAgentStatus>('/agent/stop', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
 export type Mt5Timeframe = 'M1' | 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'D1' | 'W1';
 
 export const MT5_HIGHER_TIMEFRAME: Record<Mt5Timeframe, Mt5Timeframe> = {
