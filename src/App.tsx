@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useState, useEffect, useRef } from 'react';
+import { useCallback, useState, useEffect, useRef, useMemo } from 'react';
 import { Send, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X, Menu, Plus, Trash2, Camera as CameraIcon, Image as ImageIcon, FileText, Check, CheckCheck, Bot, Sparkles, Info, Copy, ClipboardPaste, Download, Sun, Moon, Pencil, MessageSquare, Clock, History, AlertTriangle, Key, ShieldCheck, ExternalLink, User, Volume2, UserPlus, Upload, ChevronRight, Globe, ChevronDown, Pause, Play, RotateCcw, Square, Loader2, Newspaper, Eye, EyeOff, Mail, Trophy, Lock, ArrowRight, ArrowUp, Pin, Brain, Zap, FolderOpen, AudioLines, ZoomIn, Minus, Maximize2, Minimize2, Palette, TrendingUp, RefreshCw, RefreshCcw, Languages, CandlestickChart, Terminal } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { App as CapApp } from '@capacitor/app';
@@ -44,7 +44,7 @@ import {
   type LibraryItem,
 } from './services/libraryService';
 import { downloadAIImage } from './utils/download';
-import { getNewsCustomInstructions, initDailyNewsDelivery, isDailyNewsEnabled, NEWS_ENABLED_STORAGE_KEY, NEWS_PENDING_TOAST_EVENT, saveNewsCustomInstructions, setDailyNewsEnabledLocal } from './services/dailyNewsService';
+import { getNewsCustomInstructions, initDailyNewsDelivery, isDailyNewsEnabled, markAllCurrentNewsSlotsCleared, NEWS_ENABLED_STORAGE_KEY, NEWS_PENDING_TOAST_EVENT, saveNewsCustomInstructions, setDailyNewsEnabledLocal } from './services/dailyNewsService';
 import type { DailyNewsBriefing } from './services/dailyNewsConfig';
 import {
   DEFAULT_FOREX_MONITOR_SETTINGS,
@@ -149,13 +149,25 @@ import {
   stopAutoAgent,
   buildMt5AgentLogKey,
   clearLocalMt5AgentLogs,
+  clearLocalMt5AgentNewsPosts,
+  appendLocalMt5AgentNewsPosts,
+  formatMt5AgentTimestamp,
   getMt5AgentLastReadKey,
+  getMt5AgentPostInChatPref,
+  getMt5AgentShowHoldPref,
   loadLocalMt5AgentLogs,
+  loadLocalMt5AgentNewsPosts,
   mergeLocalMt5AgentLogs,
+  MT5_AGENT_PREFS_EVENT,
+  parseMt5BridgeTimestamp,
   setMt5AgentLastReadKey,
+  setMt5AgentPostInChatPref,
+  setMt5AgentShowHoldPref,
   parseMt5SymbolAndTimeframe,
   summarizeMt5Candles,
   MT5_HIGHER_TIMEFRAME,
+  type Mt5AgentNewsPost,
+  type Mt5AgentPrefsDetail,
   type Mt5BridgeHealth,
   type Mt5BridgeAccount,
   type Mt5BridgePosition,
@@ -163,6 +175,7 @@ import {
   type Mt5AutoAgentLogEntry,
   type Mt5AutoAgentStatus,
 } from './services/mt5BridgeService';
+import { buildProTraderAnalysis } from './utils/mt5AgentExplainer';
 import {
   requestMultiFormatDocumentGeneration,
   resolveDocumentIntentWithFallback,
@@ -278,10 +291,12 @@ import {
   DEFAULT_APPEARANCE_SETTINGS,
   deleteChatSessionFromCloud,
   emptyUserChatTrashInCloud,
+  fetchChatMessagesFromCloud,
   fetchUserApiKeysFromCloud,
   fetchUserChatTrashFromCloud,
   fetchUserChatsFromCloud,
   fetchUserSettingsFromCloud,
+  getChannelClearedBarrierMs,
   getPendingCloudSyncSnapshot,
   hasAnyApiKeys,
   hasPendingApiKeysSync,
@@ -289,6 +304,8 @@ import {
   markChatMessagesPendingCloudSync,
   mergeCloudAndLocalChatSessions,
   normalizeAppearanceSettings,
+  normalizeMt5AgentCloudConfig,
+  permanentlyClearChannelInCloud,
   permanentlyDeleteTrashItemsFromCloud,
   resetCloudSyncCache,
   restoreChatFromTrashInCloud,
@@ -309,6 +326,7 @@ import {
   type AppearanceFontStyle,
   type AppearanceSettings,
   type CloudChatTrashSession,
+  type Mt5AgentCloudConfig,
   type UserCloudSettings,
 } from './services/cloudSyncService';
 import {
@@ -556,6 +574,7 @@ type Message = {
   generatedDocument?: GeneratedDocumentArtifact;
   generatedDocuments?: GeneratedDocumentArtifact[];
   mcqQuiz?: McqQuizSession;
+  orderIndex?: number;
 };
 
 const WRAPPER_SOURCE_HOSTS = new Set([
@@ -1065,6 +1084,10 @@ type ChatSession = {
   isForexChannel?: boolean;
   isPinned?: boolean;
   pinnedAt?: number;
+  messagesLoaded?: boolean;
+  hasMoreOlderMessages?: boolean;
+  oldestOrderIndex?: number;
+  highestOrderIndex?: number;
 };
 
 const isNewsChannelSession = (s: ChatSession): boolean =>
@@ -1512,6 +1535,7 @@ export default function App() {
       ...advancedAiSettingsRef.current,
       ...appearanceSettingsRef.current,
       ...forexSettingsRef.current,
+      ...(mt5AgentConfigRef.current ? { mt5AgentConfig: mt5AgentConfigRef.current } : {}),
     })
       .then(() => {
         if (localSettingsRevisionRef.current <= nextRevision) {
@@ -2277,8 +2301,13 @@ export default function App() {
   const [isLoadingGoldSpot, setIsLoadingGoldSpot] = useState<boolean>(false);
   const [showClearForexConfirm, setShowClearForexConfirm] = useState<boolean>(false);
   const [isClearingForex, setIsClearingForex] = useState<boolean>(false);
+  const [showClearNewsConfirm, setShowClearNewsConfirm] = useState<boolean>(false);
+  const [isClearingNews, setIsClearingNews] = useState<boolean>(false);
+  const [isLoadingChatMessages, setIsLoadingChatMessages] = useState<boolean>(false);
+  const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState<boolean>(false);
   const [showChartAnalyzerModal, setShowChartAnalyzerModal] = useState<boolean>(false);
   const [showMt5BridgeModal, setShowMt5BridgeModal] = useState<boolean>(false);
+  const [mt5AgentConfig, setMt5AgentConfig] = useState<Mt5AgentCloudConfig | undefined>(undefined);
 
   const handleComposerPasteImage = useCallback((event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = event.clipboardData?.items;
@@ -2397,8 +2426,9 @@ export default function App() {
 
       const targetUid = auth.currentUser?.uid || authUid;
       if (targetUid && auth.currentUser?.uid === targetUid) {
-        await deleteChatSessionFromCloud(targetUid, FOREX_CHANNEL_SESSION_ID, {
-          moveToTrash: false,
+        await permanentlyClearChannelInCloud(targetUid, FOREX_CHANNEL_SESSION_ID, {
+          title: FOREX_CHANNEL_TITLE,
+          isForexChannel: true,
         }).catch((err) => {
           console.warn('Cloud Forex thread clear warning:', err);
         });
@@ -2412,8 +2442,8 @@ export default function App() {
       const isRw = resetForex.forexLanguage === 'rw';
       showToastMessage(
         isRw
-          ? "🧹 Amakuru yose ya Forex yasibwe! Kanda 'Check Now' ubonereho amashya."
-          : "🧹 All Forex updates cleared! Tap 'Check Now' for fresh live updates."
+          ? "🧹 Amakuru yose ya Forex yasibwe burundu! Kanda 'Check Now' ubonereho amashya."
+          : "🧹 All Forex updates permanently cleared! Tap 'Check Now' for fresh live updates."
       );
     } catch (err) {
       console.error('Clear Forex data error:', err);
@@ -2421,6 +2451,191 @@ export default function App() {
     } finally {
       isClearingChatsRef.current = false;
       setIsClearingForex(false);
+    }
+  };
+
+  const handleClearAllNewsData = async (): Promise<void> => {
+    if (isClearingNews || isClearingChatsRef.current) return;
+    isClearingChatsRef.current = true;
+    setIsClearingNews(true);
+
+    if (chatSyncTimerRef.current !== null) {
+      window.clearTimeout(chatSyncTimerRef.current);
+      chatSyncTimerRef.current = null;
+    }
+
+    try {
+      const oldNewsSession = latestSessionsRef.current.find(isNewsChannelSession);
+      const oldMessages = oldNewsSession?.messages || [];
+      const oldMessageIds = new Set(oldMessages.map((m) => m.id));
+      const existingSlotIds: string[] = [];
+      for (const m of oldMessages) {
+        const match = /^news_([0-9]{4}-[0-9]{2}-[0-9]{2}_[a-z_]+)/.exec(String(m.id || ''));
+        if (match?.[1]) existingSlotIds.push(match[1]);
+      }
+
+      const clearedAtMs = markAllCurrentNewsSlotsCleared(existingSlotIds);
+
+      const nextSessions = latestSessionsRef.current.map((s) =>
+        isNewsChannelSession(s)
+          ? {
+              ...s,
+              id: NEWS_CHANNEL_SESSION_ID,
+              title: NEWS_CHANNEL_TITLE,
+              isNewsChannel: true,
+              messages: [],
+              messagesLoaded: true,
+              hasMoreOlderMessages: false,
+              oldestOrderIndex: undefined,
+              highestOrderIndex: -1,
+              timestamp: clearedAtMs,
+            }
+          : s
+      );
+
+      latestSessionsRef.current = nextSessions;
+      setSessions(nextSessions);
+      if (currentSessionIdRef.current === NEWS_CHANNEL_SESSION_ID) {
+        setMessages([]);
+      }
+      saveChatHistory(nextSessions);
+      setActiveNewsPopup(null);
+
+      if (oldMessageIds.size > 0) {
+        setTranslatedMessages((prev) => {
+          const next = { ...prev };
+          for (const mid of oldMessageIds) {
+            delete next[mid];
+          }
+          return next;
+        });
+      }
+
+      const targetUid = auth.currentUser?.uid || authUid;
+      if (targetUid && auth.currentUser?.uid === targetUid) {
+        await permanentlyClearChannelInCloud(targetUid, NEWS_CHANNEL_SESSION_ID, {
+          title: NEWS_CHANNEL_TITLE,
+          isNewsChannel: true,
+        }).catch((err) => {
+          console.warn('Cloud News thread clear warning:', err);
+        });
+      }
+
+      setShowClearNewsConfirm(false);
+      showToastMessage('🧹 Amakuru yose ya Izi AI yasibwe burundu!');
+    } catch (err) {
+      console.error('Clear News data error:', err);
+      showToastMessage('⚠️ Ntibyashobotse gusiba amakuru. Ongera ugerageze.');
+    } finally {
+      isClearingChatsRef.current = false;
+      setIsClearingNews(false);
+    }
+  };
+
+  const ensureChatMessagesLoaded = async (
+    targetSessionId: number,
+    options?: { forceRefresh?: boolean; loadOlder?: boolean; remoteTimestamp?: number }
+  ): Promise<void> => {
+    const targetUid = auth.currentUser?.uid || authUid;
+    if (!targetUid || auth.currentUser?.uid !== targetUid) return;
+
+    const session = latestSessionsRef.current.find((s) => s.id === targetSessionId);
+    const remoteTs = options?.remoteTimestamp ?? session?.timestamp ?? 0;
+    const isLoadOlder = Boolean(options?.loadOlder);
+
+    // Zero Firestore reads if channel was cleared and no newer timestamp arrived
+    const barrierMs = getChannelClearedBarrierMs(targetUid, targetSessionId);
+    if (barrierMs > 0 && remoteTs > 0 && remoteTs <= barrierMs && !isLoadOlder) {
+      return;
+    }
+
+    if (
+      !isLoadOlder &&
+      !options?.forceRefresh &&
+      session?.messagesLoaded &&
+      (remoteTs === 0 || remoteTs <= (session.timestamp || 0))
+    ) {
+      return;
+    }
+
+    if (isLoadOlder) {
+      if (!session?.hasMoreOlderMessages || typeof session.oldestOrderIndex !== 'number') return;
+      setIsLoadingOlderMessages(true);
+    } else {
+      setIsLoadingChatMessages(true);
+    }
+
+    try {
+      const result = await fetchChatMessagesFromCloud(targetUid, targetSessionId, {
+        limitCount: 30,
+        beforeOrderIndex: isLoadOlder ? session?.oldestOrderIndex ?? null : null,
+        forceRefresh: Boolean(options?.forceRefresh),
+        chatTimestamp: remoteTs,
+      });
+      if (auth.currentUser?.uid !== targetUid) return;
+      if (result.fromCache && !isLoadOlder) {
+        if (session) {
+          const next = latestSessionsRef.current.map((s) =>
+            s.id === targetSessionId
+              ? {
+                  ...s,
+                  messagesLoaded: true,
+                  hasMoreOlderMessages: result.hasMore,
+                  oldestOrderIndex: result.oldestOrderIndex ?? s.oldestOrderIndex,
+                  highestOrderIndex: Math.max(s.highestOrderIndex ?? -1, result.highestOrderIndex),
+                }
+              : s
+          );
+          latestSessionsRef.current = next;
+          setSessions(next);
+        }
+        return;
+      }
+
+      const fetchedMsgs = result.messages as Message[];
+      const nextSessions = latestSessionsRef.current.map((s) => {
+        if (s.id !== targetSessionId) return s;
+        let combined: Message[];
+        if (isLoadOlder) {
+          const existingIds = new Set(s.messages.map((m) => m.id));
+          const uniqueOlder = fetchedMsgs.filter((m) => !existingIds.has(m.id));
+          combined = [...uniqueOlder, ...s.messages];
+        } else {
+          const fetchedIds = new Set(fetchedMsgs.map((m) => m.id));
+          const pendingLocal = getPendingCloudSyncSnapshot(targetUid).pendingMessages;
+          const preservedPending = s.messages.filter(
+            (m) => !fetchedIds.has(m.id) && Boolean(pendingLocal[`${targetSessionId}/${m.id}`])
+          );
+          combined = [...fetchedMsgs, ...preservedPending];
+        }
+        return {
+          ...s,
+          messages: combined,
+          messagesLoaded: true,
+          hasMoreOlderMessages: result.hasMore,
+          oldestOrderIndex: result.oldestOrderIndex ?? s.oldestOrderIndex,
+          highestOrderIndex: Math.max(s.highestOrderIndex ?? -1, result.highestOrderIndex),
+        };
+      });
+
+      latestSessionsRef.current = nextSessions;
+      setSessions(nextSessions);
+      saveChatHistory(nextSessions);
+
+      if (currentSessionIdRef.current === targetSessionId) {
+        const updated = nextSessions.find((s) => s.id === targetSessionId);
+        if (updated) {
+          setMessages(updated.messages);
+        }
+      }
+    } catch (err) {
+      console.warn('Lazy chat messages load warning:', err);
+    } finally {
+      if (isLoadOlder) {
+        setIsLoadingOlderMessages(false);
+      } else {
+        setIsLoadingChatMessages(false);
+      }
     }
   };
 
@@ -3580,6 +3795,18 @@ export default function App() {
   const [forexActiveTab, setForexActiveTab] = useState<'news' | 'agent'>('news');
   const [mt5AgentStatus, setMt5AgentStatus] = useState<Mt5AutoAgentStatus | null>(null);
   const [mt5AgentLogs, setMt5AgentLogs] = useState<Mt5AutoAgentLogEntry[]>(() => loadLocalMt5AgentLogs());
+  const [mt5AgentNewsPosts, setMt5AgentNewsPosts] = useState<Mt5AgentNewsPost[]>(() => {
+    const existingPosts = loadLocalMt5AgentNewsPosts();
+    if (existingPosts.length > 0) return existingPosts;
+    const existingLogs = loadLocalMt5AgentLogs();
+    if (existingLogs.length === 0) return [];
+    const initLang: 'rw' | 'en' = loadLocalForexSettings().forexLanguage === 'rw' ? 'rw' : 'en';
+    return appendLocalMt5AgentNewsPosts(existingLogs, (entry) =>
+      buildProTraderAnalysis(entry, initLang)
+    ).posts;
+  });
+  const [postAgentLogsInChat, setPostAgentLogsInChat] = useState<boolean>(() => getMt5AgentPostInChatPref());
+  const [showHoldAgentScans, setShowHoldAgentScans] = useState<boolean>(() => getMt5AgentShowHoldPref());
   const [mt5AgentUnread, setMt5AgentUnread] = useState<boolean>(() => {
     const existing = loadLocalMt5AgentLogs();
     if (existing.length === 0) return false;
@@ -3592,6 +3819,20 @@ export default function App() {
   const forexActiveTabRef = useRef<'news' | 'agent'>('news');
   const currentSessionIdForMt5Ref = useRef<number>(currentSessionId);
   const showMt5ModalRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    const handlePrefsSync = (ev: Event) => {
+      const detail = (ev as CustomEvent<Mt5AgentPrefsDetail>).detail;
+      if (typeof detail?.postInChat === 'boolean') {
+        setPostAgentLogsInChat(detail.postInChat);
+      }
+      if (typeof detail?.showHold === 'boolean') {
+        setShowHoldAgentScans(detail.showHold);
+      }
+    };
+    window.addEventListener(MT5_AGENT_PREFS_EVENT, handlePrefsSync);
+    return () => window.removeEventListener(MT5_AGENT_PREFS_EVENT, handlePrefsSync);
+  }, []);
 
   useEffect(() => {
     forexActiveTabRef.current = forexActiveTab;
@@ -3621,10 +3862,24 @@ export default function App() {
   const applyMt5AgentStatusResult = useCallback((next: Mt5AutoAgentStatus) => {
     setMt5AgentStatus(next);
     setMt5AgentPollError(null);
-    const { logs: mergedLogs, addedCount, latestKey } = mergeLocalMt5AgentLogs(
-      Array.isArray(next?.logs) ? next.logs : []
-    );
+    const incomingLogs = Array.isArray(next?.logs) ? next.logs : [];
+    const { logs: mergedLogs, addedCount, latestKey } = mergeLocalMt5AgentLogs(incomingLogs);
     setMt5AgentLogs(mergedLogs);
+    // Strictly localStorage-only deep pro-trader analysis posts (ZERO Firestore reads/writes)
+    if (incomingLogs.length > 0) {
+      const lang: 'rw' | 'en' = forexSettingsRef.current.forexLanguage === 'rw' ? 'rw' : 'en';
+      const { posts: updatedPosts, addedCount: postsAdded } = appendLocalMt5AgentNewsPosts(
+        incomingLogs,
+        (entry) => buildProTraderAnalysis(entry, lang)
+      );
+      if (postsAdded > 0) {
+        setMt5AgentNewsPosts(updatedPosts);
+      } else {
+        setMt5AgentNewsPosts((prev) =>
+          prev.length === updatedPosts.length ? prev : updatedPosts
+        );
+      }
+    }
     const isViewingAgentFeed =
       (currentSessionIdForMt5Ref.current === FOREX_CHANNEL_SESSION_ID &&
         forexActiveTabRef.current === 'agent') ||
@@ -3658,10 +3913,64 @@ export default function App() {
 
   const handleClearMt5AgentLogs = useCallback(() => {
     clearLocalMt5AgentLogs();
+    clearLocalMt5AgentNewsPosts();
     setMt5AgentLogs([]);
+    setMt5AgentNewsPosts([]);
     setMt5AgentUnread(false);
-    showToastMessage('🗑️ MT5 Agent logs cleared (local only).');
+    showToastMessage('🗑️ MT5 Agent logs & local analysis posts cleared.');
   }, []);
+
+  const handleClearMt5AgentNewsPosts = useCallback(() => {
+    clearLocalMt5AgentNewsPosts();
+    setMt5AgentNewsPosts([]);
+    showToastMessage('🗑️ Agent analysis posts cleared (localStorage only).');
+  }, []);
+
+  const visibleMt5AgentNewsPosts = useMemo(() => {
+    if (!postAgentLogsInChat) return [];
+    if (showHoldAgentScans) return mt5AgentNewsPosts;
+    return mt5AgentNewsPosts.filter((p) => !(p.event || '').toUpperCase().includes('HOLD'));
+  }, [mt5AgentNewsPosts, postAgentLogsInChat, showHoldAgentScans]);
+
+  const mergedForexNewsTimeline = useMemo(() => {
+    type TimelineItem =
+      | { kind: 'msg'; id: string; timestampMs: number; order: number; message: Message }
+      | { kind: 'mt5_agent'; id: string; timestampMs: number; order: number; post: Mt5AgentNewsPost };
+
+    const items: TimelineItem[] = [];
+    messages.forEach((msg, idx) => {
+      let ts = 0;
+      const idEpochMatch = msg.id.match(/_(\d{13})$/);
+      if (idEpochMatch) {
+        ts = Number(idEpochMatch[1]);
+      } else {
+        ts = parseMt5BridgeTimestamp(msg.timestamp)?.getTime() ?? 0;
+      }
+      items.push({ kind: 'msg', id: msg.id, timestampMs: ts, order: idx, message: msg });
+    });
+
+    if (currentSessionId === FOREX_CHANNEL_SESSION_ID && forexActiveTab === 'news') {
+      visibleMt5AgentNewsPosts.forEach((post, idx) => {
+        const ts =
+          Number.isFinite(post.timestampMs) && post.timestampMs > 0
+            ? post.timestampMs
+            : (parseMt5BridgeTimestamp(post.time)?.getTime() ?? 0);
+        items.push({
+          kind: 'mt5_agent',
+          id: post.id,
+          timestampMs: ts,
+          order: messages.length + idx,
+          post,
+        });
+      });
+    }
+
+    items.sort((a, b) => {
+      if (a.timestampMs !== b.timestampMs) return a.timestampMs - b.timestampMs;
+      return a.order - b.order;
+    });
+    return items;
+  }, [messages, visibleMt5AgentNewsPosts, currentSessionId, forexActiveTab]);
 
   // Mark agent logs read whenever the user opens the MT5 Agent tab or Agent Controls modal
   useEffect(() => {
@@ -4912,6 +5221,7 @@ export default function App() {
     if (showMt5BridgeModal) { setShowMt5BridgeModal(false); return; }
     if (showChartAnalyzerModal) { setShowChartAnalyzerModal(false); return; }
     if (showClearForexConfirm) { setShowClearForexConfirm(false); return; }
+    if (showClearNewsConfirm) { setShowClearNewsConfirm(false); return; }
     if (showForexSettingsModal) { closeModalStep('forexSettings'); return; }
     if (showLogoutConfirm) { setShowLogoutConfirm(false); return; }
     if (showClearConfirm) { setShowClearConfirm(false); return; }
@@ -5176,6 +5486,8 @@ export default function App() {
   appearanceSettingsRef.current = appearanceSettings;
   const forexSettingsRef = useRef<ForexMonitorSettings>(forexSettings);
   forexSettingsRef.current = forexSettings;
+  const mt5AgentConfigRef = useRef<Mt5AgentCloudConfig | undefined>(mt5AgentConfig);
+  mt5AgentConfigRef.current = mt5AgentConfig;
   const showSettingsModalRef = useRef(showSettingsModal);
   showSettingsModalRef.current = showSettingsModal;
   const showAppearanceModalRef = useRef(showAppearanceModal);
@@ -5368,6 +5680,14 @@ export default function App() {
       setForexSettings(restoredForex);
       syncForexConfigToNative(restoredForex);
       setActiveForexPopup(null);
+
+      if (cloudSettings.mt5AgentConfig) {
+        const normalizedAgent = normalizeMt5AgentCloudConfig(cloudSettings.mt5AgentConfig);
+        if (normalizedAgent) {
+          mt5AgentConfigRef.current = normalizedAgent;
+          setMt5AgentConfig(normalizedAgent);
+        }
+      }
     } finally {
       settingsHydratedUidRef.current = uid;
       lastCloudSettingApplyTimerRef.current = window.setTimeout(() => {
@@ -5410,6 +5730,7 @@ export default function App() {
       forexWatchedPairs: string[];
       forexLanguage: ForexMonitorLanguage;
       forexSeenHashes: string[];
+      mt5AgentConfig: Mt5AgentCloudConfig;
     }>,
     options?: { force?: boolean; mutationRevision?: number; throwOnAuthMissing?: boolean }
   ): Promise<void> => {
@@ -5462,6 +5783,9 @@ export default function App() {
         forexWatchedPairs: overrides?.forexWatchedPairs ?? forexSettingsRef.current.forexWatchedPairs,
         forexLanguage: overrides?.forexLanguage ?? forexSettingsRef.current.forexLanguage,
         forexSeenHashes: overrides?.forexSeenHashes ?? forexSettingsRef.current.forexSeenHashes,
+        ...((overrides?.mt5AgentConfig ?? mt5AgentConfigRef.current)
+          ? { mt5AgentConfig: overrides?.mt5AgentConfig ?? mt5AgentConfigRef.current }
+          : {}),
       },
       { force: options?.force }
     );
@@ -5579,6 +5903,9 @@ export default function App() {
     setLastForexCheckedAtMs(0);
     setShowForexSettingsModal(false);
 
+    mt5AgentConfigRef.current = undefined;
+    setMt5AgentConfig(undefined);
+
     selectedModelRef.current = 'Kevin pro';
     setSelectedModel('Kevin pro');
 
@@ -5689,6 +6016,7 @@ export default function App() {
                 ...advancedAiSettingsRef.current,
                 ...appearanceSettingsRef.current,
                 ...forexSettingsRef.current,
+                ...(mt5AgentConfigRef.current ? { mt5AgentConfig: mt5AgentConfigRef.current } : {}),
               })
                 .then(() => {
                   if (localSettingsRevisionRef.current <= rev) {
@@ -5807,6 +6135,7 @@ export default function App() {
                 ...advancedAiSettingsRef.current,
                 ...appearanceSettingsRef.current,
                 ...forexSettingsRef.current,
+                ...(mt5AgentConfigRef.current ? { mt5AgentConfig: mt5AgentConfigRef.current } : {}),
               }).then(() => {
                 if (localSettingsRevisionRef.current <= startSettingsRevision) {
                   hasLocalAppearanceOverrideRef.current = false;
@@ -5947,6 +6276,11 @@ export default function App() {
           if (targetSession) {
             setCurrentSessionId(targetSession.id);
             setMessages(targetSession.messages);
+            if (targetSession.messagesLoaded === false) {
+              void ensureChatMessagesLoaded(targetSession.id, {
+                remoteTimestamp: targetSession.timestamp,
+              });
+            }
           }
 
           if (hasPendingLocalChanges) {
@@ -5955,7 +6289,7 @@ export default function App() {
             });
           }
 
-          // 3. Hydrate paginated per-user Library metadata & backfill existing chat attachments/generated files
+          // 3. Hydrate single paginated page of per-user Library metadata (no duplicate boot onSnapshot)
           setIsLoadingLibrary(true);
           void fetchUserLibraryMetadataPage(uid, { pageSize: 30 })
             .then((page) => {
@@ -5964,7 +6298,12 @@ export default function App() {
               libraryNextCursorRef.current = page.nextCursor;
               setHasMoreLibraryItems(page.hasMore);
               setLibraryItems(page.items);
-              return backfillLibraryFromChatSessions(uid, mergedSessions);
+              const loadedOnlySessions = mergedSessions.filter(
+                (s) => s.messagesLoaded !== false && s.messages.length > 0
+              );
+              if (loadedOnlySessions.length > 0) {
+                return backfillLibraryFromChatSessions(uid, loadedOnlySessions);
+              }
             })
             .catch((err) => {
               console.warn('Library hydration warning:', err);
@@ -5972,16 +6311,7 @@ export default function App() {
             .finally(() => {
               if (active) setIsLoadingLibrary(false);
             });
-
-          // 4. Hydrate 15-day Chat Trash & auto-purge expired entries (>15 days)
-          void fetchUserChatTrashFromCloud(uid)
-            .then((trashList) => {
-              if (!active || auth.currentUser?.uid !== uid) return;
-              setChatTrashItems(trashList);
-            })
-            .catch((err) => {
-              console.warn('Chat trash hydration warning:', err);
-            });
+          // Note: Chat Trash is intentionally lazy-loaded ONLY when the user opens the Trash modal.
         }
 
         if (active && auth.currentUser?.uid === uid) {
@@ -6097,6 +6427,7 @@ export default function App() {
         saveChatHistory(merged);
 
         const activeId = currentSessionIdRef.current;
+        const prevActive = prevLocal.find((s) => s.id === activeId);
         const updatedActive =
           merged.find((s) => s.id === activeId) ||
           merged.find((s) => !isSystemChannelSession(s)) ||
@@ -6106,6 +6437,15 @@ export default function App() {
             setCurrentSessionId(updatedActive.id);
           }
           setMessages(updatedActive.messages);
+          const remoteTsIncreased =
+            updatedActive.id === activeId &&
+            (updatedActive.timestamp || 0) > (prevActive?.timestamp || 0);
+          if (remoteTsIncreased || updatedActive.messagesLoaded === false) {
+            void ensureChatMessagesLoaded(updatedActive.id, {
+              forceRefresh: remoteTsIncreased,
+              remoteTimestamp: updatedActive.timestamp,
+            });
+          }
         }
       } catch (err) {
         console.warn('Quiet cloud chat refresh warning:', err);
@@ -6142,45 +6482,10 @@ export default function App() {
       applyCloudApiKeysIfChanged(cloudKeys);
     });
 
-    const unsubMemories = subscribeToUserMemoriesInCloud(authUid, (items) => {
-      if (!active || auth.currentUser?.uid !== authUid) return;
-      setSavedMemoriesList(items);
-      if (
-        showAiMemoryModalRef.current &&
-        aiMemoryEnabledRef.current &&
-        memoryActiveTabRef.current === 'summary'
-      ) {
-        if (items.length === 0) {
-          setMemorySummaryText('');
-        } else {
-          void refreshMemorySummaryForItems(items);
-        }
-      }
-    });
+
 
     const unsubChats = subscribeToUserChatsInCloud(authUid, () => {
       void refreshChatsFromCloudQuietly();
-    });
-
-    const unsubChatTrash = subscribeToUserChatTrashInCloud(authUid, (trashItems) => {
-      if (!active || auth.currentUser?.uid !== authUid) return;
-      setChatTrashItems(trashItems);
-    });
-
-    const unsubLibrary = subscribeToUserLibraryInCloud(authUid, (cloudLibraryItems) => {
-      if (!active || auth.currentUser?.uid !== authUid) return;
-      if (!hasLoadedExtraLibraryPagesRef.current) {
-        setLibraryItems(cloudLibraryItems);
-      } else {
-        setLibraryItems((prev) => {
-          const map = new Map<string, LibraryItem>();
-          for (const item of prev) map.set(item.itemId, item);
-          for (const item of cloudLibraryItems) map.set(item.itemId, item);
-          return Array.from(map.values()).sort(
-            (a, b) => (b.updatedAtMs || b.createdAtMs) - (a.updatedAtMs || a.createdAtMs)
-          );
-        });
-      }
     });
 
     const syncOnResumeOrFocus = () => {
@@ -6204,6 +6509,7 @@ export default function App() {
           ...advancedAiSettingsRef.current,
           ...appearanceSettingsRef.current,
           ...forexSettingsRef.current,
+          ...(mt5AgentConfigRef.current ? { mt5AgentConfig: mt5AgentConfigRef.current } : {}),
         })
           .then(() => {
             if (localSettingsRevisionRef.current <= rev) {
@@ -6223,43 +6529,9 @@ export default function App() {
           force: true,
           mutationRevision: localSettingsRevisionRef.current,
         }).catch(() => undefined);
-      } else if (
-        !hasLocalThemeOverrideRef.current &&
-        !hasPendingSettingsSync(authUid) &&
-        isHydratingSettingsForUidRef.current !== authUid
-      ) {
-        void fetchUserSettingsFromCloud(authUid)
-          .then((cloudSettings) => {
-            if (!active || auth.currentUser?.uid !== authUid || !cloudSettings) return;
-            if (
-              hasPendingSettingsSync(authUid) ||
-              hasLocalAppearanceOverrideRef.current ||
-              hasLocalThemeOverrideRef.current
-            ) {
-              return;
-            }
-            applyCloudSettingsToApp(authUid, cloudSettings, {
-              syncDraftInputs: settingsHydratedUidRef.current !== authUid,
-            });
-          })
-          .catch((err) => {
-            console.error('[Theme/Settings Sync] Resume fetchUserSettingsFromCloud failed:', {
-              uid: authUid,
-              error: err instanceof Error ? err.message : String(err),
-            });
-          });
       }
 
-      if (!hasPendingApiKeysSync(authUid)) {
-        void fetchUserApiKeysFromCloud(authUid)
-          .then((cloudKeys) => {
-            if (!active || auth.currentUser?.uid !== authUid || !cloudKeys) return;
-            if (hasPendingApiKeysSync(authUid)) return;
-            applyCloudApiKeysIfChanged(cloudKeys);
-          })
-          .catch(() => undefined);
-      }
-
+      // Metadata-only quiet refresh (active onSnapshot listeners handle userSettings & userApiKeys)
       void refreshChatsFromCloudQuietly();
     };
 
@@ -6276,15 +6548,76 @@ export default function App() {
       active = false;
       unsubSettings();
       unsubApiKeys();
-      unsubMemories();
       unsubChats();
-      unsubChatTrash();
-      unsubLibrary();
       window.removeEventListener('focus', syncOnResumeOrFocus);
       window.removeEventListener('online', syncOnResumeOrFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [authUid]);
+
+  // Lazy Firestore listener for Memories — ONLY active when AI Memory is enabled or the modal is open
+  useEffect(() => {
+    if (!authUid || (!aiMemoryEnabled && !showAiMemoryModal)) return;
+    let active = true;
+    const unsub = subscribeToUserMemoriesInCloud(authUid, (items) => {
+      if (!active || auth.currentUser?.uid !== authUid) return;
+      setSavedMemoriesList(items);
+      if (
+        showAiMemoryModalRef.current &&
+        aiMemoryEnabledRef.current &&
+        memoryActiveTabRef.current === 'summary'
+      ) {
+        if (items.length === 0) {
+          setMemorySummaryText('');
+        } else {
+          void refreshMemorySummaryForItems(items);
+        }
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [authUid, aiMemoryEnabled, showAiMemoryModal]);
+
+  // Lazy Firestore listener for Chat Trash — ONLY active while the Trash modal is open
+  useEffect(() => {
+    if (!authUid || !showChatTrashModal) return;
+    let active = true;
+    const unsub = subscribeToUserChatTrashInCloud(authUid, (trashItems) => {
+      if (!active || auth.currentUser?.uid !== authUid) return;
+      setChatTrashItems(trashItems);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [authUid, showChatTrashModal]);
+
+  // Lazy Firestore listener for Library — ONLY active while the Library modal is open
+  useEffect(() => {
+    if (!authUid || !showLibraryModal) return;
+    let active = true;
+    const unsub = subscribeToUserLibraryInCloud(authUid, (cloudLibraryItems) => {
+      if (!active || auth.currentUser?.uid !== authUid) return;
+      if (!hasLoadedExtraLibraryPagesRef.current) {
+        setLibraryItems(cloudLibraryItems);
+      } else {
+        setLibraryItems((prev) => {
+          const map = new Map<string, LibraryItem>();
+          for (const item of prev) map.set(item.itemId, item);
+          for (const item of cloudLibraryItems) map.set(item.itemId, item);
+          return Array.from(map.values()).sort(
+            (a, b) => (b.updatedAtMs || b.createdAtMs) - (a.updatedAtMs || a.createdAtMs)
+          );
+        });
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [authUid, showLibraryModal]);
 
   // Auto-sync finalized chat sessions & messages to Firestore when logged in
   useEffect(() => {
@@ -6334,6 +6667,7 @@ export default function App() {
           ...advancedAiSettingsRef.current,
           ...appearanceSettingsRef.current,
           ...forexSettingsRef.current,
+          ...(mt5AgentConfigRef.current ? { mt5AgentConfig: mt5AgentConfigRef.current } : {}),
         }).catch((err) => {
           console.error('[Theme Sync] Background flush theme save failed:', {
             uid: authUid,
@@ -6392,6 +6726,7 @@ export default function App() {
         ...advancedAiSettings,
         ...appearanceSettings,
         ...forexSettings,
+        ...(mt5AgentConfigRef.current ? { mt5AgentConfig: mt5AgentConfigRef.current } : {}),
       }).catch((err) => {
         console.warn('Cloud settings sync warning:', err);
       });
@@ -6436,6 +6771,7 @@ export default function App() {
         ...advancedAiSettingsRef.current,
         ...appearanceSettingsRef.current,
         ...forexSettingsRef.current,
+        ...(mt5AgentConfigRef.current ? { mt5AgentConfig: mt5AgentConfigRef.current } : {}),
       }).catch((err) => {
         console.warn('Cloud favorites sync warning:', err);
       });
@@ -6576,6 +6912,9 @@ export default function App() {
       }
       setCurrentSessionId(NEWS_CHANNEL_SESSION_ID);
       setMessages(existingNews.messages);
+      void ensureChatMessagesLoaded(NEWS_CHANNEL_SESSION_ID, {
+        remoteTimestamp: existingNews.timestamp,
+      });
     }
     setDrawerOpen(false);
     setTimeout(() => {
@@ -6620,6 +6959,9 @@ export default function App() {
       }
       setCurrentSessionId(FOREX_CHANNEL_SESSION_ID);
       setMessages(existingForex.messages);
+      void ensureChatMessagesLoaded(FOREX_CHANNEL_SESSION_ID, {
+        remoteTimestamp: existingForex.timestamp,
+      });
     }
     setDrawerOpen(false);
     void refreshLiveGoldSpot(true);
@@ -9249,6 +9591,23 @@ export default function App() {
                 />
               </button>
             )}
+            {currentSessionId === NEWS_CHANNEL_SESSION_ID && (
+              <button
+                type="button"
+                disabled={isClearingNews || messages.length === 0}
+                onClick={() => setShowClearNewsConfirm(true)}
+                title="Siba Amakuru Yose / Clear All"
+                aria-label="Siba Amakuru Yose"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-red-500/15 hover:bg-red-500/25 text-red-600 dark:text-red-400 border border-red-500/30 text-[11px] font-bold transition-colors cursor-pointer shrink-0 shadow-xs disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {isClearingNews ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <Trash2 size={13} />
+                )}
+                <span>Siba</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setMenuOpen(!menuOpen)}
@@ -10074,10 +10433,11 @@ export default function App() {
                                     ? 'bg-gray-50/70 dark:bg-[#1f2428]/70 hover:bg-gray-100 dark:hover:bg-[#252a30] border border-gray-200/70 dark:border-white/10'
                                     : 'hover:bg-gray-100 dark:hover:bg-[#222222] border border-transparent'
                               }`} 
-                              onClick={() => { 
-                                setCurrentSessionId(s.id); 
-                                setMessages(s.messages); 
-                                setDrawerOpen(false); 
+                              onClick={() => {
+                                setCurrentSessionId(s.id);
+                                setMessages(s.messages);
+                                setDrawerOpen(false);
+                                void ensureChatMessagesLoaded(s.id, { remoteTimestamp: s.timestamp });
                               }}
                             >
                               <div className="flex items-center gap-2 min-w-0 flex-1 pr-1.5">
@@ -10958,6 +11318,53 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {/* Clear All News Data Confirmation Modal */}
+      <AnimatePresence>
+        {showClearNewsConfirm && (
+          <div className="fixed inset-0 z-[60] bg-black/65 flex items-center justify-center p-4 backdrop-blur-xs">
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white dark:bg-[#1e2428] rounded-2xl p-5 max-w-sm w-full shadow-2xl border border-gray-200 dark:border-[#2f3b43]"
+            >
+              <div className="flex items-start gap-3 mb-3">
+                <div className="w-10 h-10 rounded-full bg-red-100 dark:bg-red-950/50 flex items-center justify-center text-red-600 dark:text-red-400 shrink-0">
+                  <Trash2 size={20} />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-gray-900 dark:text-white">
+                    Siba amakuru yose ya Izi AI?
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 leading-relaxed">
+                    Ibi birasiba burundu amakuru yose ari muri iyi channel hano no muri Cloud Firestore. Amakuru ashize ntazongera kugaruka cyangwa kwisubiramo; ibiganiro byawe bisanzwe na Settings ntibikorwaho.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 mt-5">
+                <button
+                  type="button"
+                  disabled={isClearingNews}
+                  onClick={() => setShowClearNewsConfirm(false)}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  Reka
+                </button>
+                <button
+                  type="button"
+                  disabled={isClearingNews}
+                  onClick={() => void handleClearAllNewsData()}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  {isClearingNews && <Loader2 size={13} className="animate-spin" />}
+                  <span>{isClearingNews ? 'Gusiba...' : 'Siba Yose / Clear All'}</span>
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       <ChartAnalyzerModal
         isOpen={showChartAnalyzerModal}
         language={forexSettings.forexLanguage}
@@ -11137,7 +11544,10 @@ export default function App() {
               navigateModalStep(null, 'mt5BridgeSettings');
             }}
           />
-        ) : (messages.length === 0 || (messages.length === 1 && messages[0].sender === 'kevin' && messages[0].text.includes("Hello! I'm Izi AI"))) ? (
+        ) : (
+          !(currentSessionId === FOREX_CHANNEL_SESSION_ID && forexActiveTab === 'news' && visibleMt5AgentNewsPosts.length > 0) &&
+          (messages.length === 0 || (messages.length === 1 && messages[0].sender === 'kevin' && messages[0].text.includes("Hello! I'm Izi AI")))
+        ) ? (
           currentSessionId === NEWS_CHANNEL_SESSION_ID ? (
             <div className="flex flex-col items-center justify-center min-h-[75%] text-center py-10 px-4">
               <div className="w-20 h-20 rounded-3xl bg-gradient-to-br from-[#075E54] to-[#00a884] text-white flex items-center justify-center shadow-xl mb-5">
@@ -11148,7 +11558,7 @@ export default function App() {
               </h2>
               <p className="text-sm text-gray-600 dark:text-[#b1bcc2] max-w-md leading-relaxed">
                 {newsEnabled
-                  ? "Hano ni ho amakuru mashya yose azajya aza buri gihe (06:00 Tech/AI, 12:00 Siporo, 15:00 Matches, 18:00 Showbiz) atabangamiye ibiganiro byawe bya buri munsi."
+                  ? "Hano ni ho amakuru mashya yose azajya aza buri gihe (06:00 Tech/AI na 15:00 Ubusesenguzi bwa Siporo) atabangamiye ibiganiro byawe bya buri munsi."
                   : 'Amakuru mashya ya buri munsi arafunze kuri ubu. Kanda buto iri hasi kugira ngo uyafungure (Enable News).'}
               </p>
               <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
@@ -11308,30 +11718,190 @@ export default function App() {
                       {newsEnabled ? 'Amakuru ya buri munsi arafunguye' : 'Amakuru ya buri munsi arafunze'}
                     </div>
                     <div className="text-[11px] text-gray-500 dark:text-[#8696a0] truncate">
-                      {newsEnabled ? 'Uzakomeza guhabwa amakuru buri gihe.' : 'Fungura switch kugira ngo wongere guhabwa amakuru.'}
+                      {newsEnabled ? '06:00 Tech/AI & 15:00 Siporo buri munsi.' : 'Fungura switch kugira ngo wongere guhabwa amakuru.'}
                     </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={newsEnabled}
-                  aria-label="Enable News"
-                  onClick={() => handleToggleNewsEnabled(!newsEnabled)}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
-                    newsEnabled ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#444]'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
-                      newsEnabled ? 'translate-x-5' : 'translate-x-0'
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isClearingNews || messages.length === 0}
+                    onClick={() => setShowClearNewsConfirm(true)}
+                    className="px-2.5 py-1.5 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 border border-red-500/25 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-40"
+                    title="Siba Amakuru Yose / Clear All"
+                  >
+                    <Trash2 size={12} />
+                    <span>Siba Yose</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={newsEnabled}
+                    aria-label="Enable News"
+                    onClick={() => handleToggleNewsEnabled(!newsEnabled)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                      newsEnabled ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#444]'
                     }`}
-                  />
-                </button>
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                        newsEnabled ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
             )}
+            {currentSessionId === FOREX_CHANNEL_SESSION_ID && forexActiveTab === 'news' && (
+              <div className="p-2.5 rounded-2xl bg-white/95 dark:bg-[#202c33] border border-emerald-500/25 flex flex-wrap items-center justify-between gap-2 shadow-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-7 h-7 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-[#00FF88] flex items-center justify-center shrink-0">
+                    <Bot size={14} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold text-gray-900 dark:text-white truncate">
+                      MT5 Agent Analysis ({visibleMt5AgentNewsPosts.length}/{mt5AgentNewsPosts.length})
+                    </div>
+                    <div className="text-[10px] text-gray-500 dark:text-[#8696a0] truncate">
+                      {forexSettings.forexLanguage === 'rw'
+                        ? 'Bikwa kuri localStorage gusa (ZERO Firestore)'
+                        : 'Device localStorage only (ZERO Firestore)'}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !postAgentLogsInChat;
+                      setPostAgentLogsInChat(next);
+                      setMt5AgentPostInChatPref(next);
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-colors cursor-pointer ${
+                      postAgentLogsInChat
+                        ? 'bg-teal-500/15 border-teal-500/40 text-teal-700 dark:text-teal-300'
+                        : 'bg-gray-100 dark:bg-[#182229] border-gray-300 dark:border-[#374248] text-gray-600 dark:text-[#aebac1]'
+                    }`}
+                  >
+                    <MessageSquare size={11} />
+                    <span>Chat: {postAgentLogsInChat ? 'ON' : 'OFF'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !showHoldAgentScans;
+                      setShowHoldAgentScans(next);
+                      setMt5AgentShowHoldPref(next);
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-colors cursor-pointer ${
+                      showHoldAgentScans
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-[#00FF88]'
+                        : 'bg-gray-100 dark:bg-[#182229] border-gray-300 dark:border-[#374248] text-gray-600 dark:text-[#aebac1]'
+                    }`}
+                  >
+                    {showHoldAgentScans ? <Eye size={11} /> : <EyeOff size={11} />}
+                    <span>HOLD: {showHoldAgentScans ? 'ON' : 'OFF'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={mt5AgentNewsPosts.length === 0}
+                    onClick={handleClearMt5AgentNewsPosts}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 text-red-600 dark:text-red-400 transition-colors cursor-pointer disabled:opacity-40"
+                    title="Clear local MT5 Agent analysis posts (does not touch Firestore)"
+                  >
+                    <Trash2 size={11} />
+                    <span>Clear Agent Posts</span>
+                  </button>
+                </div>
+              </div>
+            )}
+            {isLoadingChatMessages && (
+              <div className="flex justify-center py-1">
+                <div className="px-3 py-1 rounded-full text-[11px] font-medium bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#2f3b43] text-gray-500 dark:text-[#8696a0] flex items-center gap-1.5 shadow-xs">
+                  <Loader2 size={12} className="animate-spin" />
+                  <span>Loading messages...</span>
+                </div>
+              </div>
+            )}
+            {(() => {
+              const activeSessionObj = sessions.find((s) => s.id === currentSessionId);
+              if (activeSessionObj?.hasMoreOlderMessages) {
+                return (
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      disabled={isLoadingOlderMessages}
+                      onClick={() => void ensureChatMessagesLoaded(currentSessionId, { loadOlder: true })}
+                      className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#2f3b43] text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-[#28363e] transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {isLoadingOlderMessages && <Loader2 size={12} className="animate-spin" />}
+                      <span>{isLoadingOlderMessages ? 'Loading...' : 'Load older messages'}</span>
+                    </button>
+                  </div>
+                );
+              }
+              return null;
+            })()}
             <AnimatePresence>
-              {messages.map((message) => (
+              {(currentSessionId === FOREX_CHANNEL_SESSION_ID && forexActiveTab === 'news'
+                ? mergedForexNewsTimeline
+                : messages.map((m, idx) => ({ kind: 'msg' as const, id: m.id, timestampMs: idx, order: idx, message: m }))
+              ).map((timelineItem) => {
+                if (timelineItem.kind === 'mt5_agent') {
+                  const post = timelineItem.post;
+                  const activeAgentLang: 'rw' | 'en' = forexSettings.forexLanguage === 'rw' ? 'rw' : 'en';
+                  const upperEv = (post.event || '').toUpperCase();
+                  const badgeTone = upperEv.includes('KILL_SWITCH') || upperEv.includes('ERR')
+                    ? 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/35'
+                    : upperEv.includes('OPEN_TRADE') || upperEv.includes('EXECUTE')
+                      ? 'bg-emerald-500/20 text-emerald-700 dark:text-[#00FF88] border-emerald-500/40'
+                      : upperEv.includes('BREAK_EVEN') || upperEv.includes('TRAILING')
+                        ? 'bg-teal-500/20 text-teal-700 dark:text-teal-300 border-teal-500/40'
+                        : upperEv.includes('SKIP_SPREAD') || upperEv.includes('REJECT_') || upperEv.includes('RATE_LIMIT')
+                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                          : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
+
+                  return (
+                    <motion.div
+                      key={post.id}
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0 }}
+                      className="flex justify-start"
+                    >
+                      <div className="relative max-w-[92%] sm:max-w-[85%] w-full p-3.5 sm:p-4 rounded-2xl rounded-tl-none shadow-sm bg-emerald-50/60 dark:bg-[#132422] border border-emerald-500/35 border-l-4 border-l-emerald-500 dark:border-l-[#00FF88] text-gray-900 dark:text-[#e9edef] space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-emerald-500/20">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-600 dark:bg-teal-600 text-white tracking-wide">
+                              <Bot size={11} />
+                              MT5 Agent Analysis
+                            </span>
+                            <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${badgeTone}`}>
+                              {post.event}
+                            </span>
+                            {post.symbol && (
+                              <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/80 dark:bg-[#0b141a]/70 border border-emerald-500/25 text-emerald-800 dark:text-emerald-200">
+                                {post.symbol}
+                              </span>
+                            )}
+                          </div>
+                          <span className="font-mono text-[10px] text-emerald-800/80 dark:text-teal-200/80">
+                            {formatMt5AgentTimestamp(post.time)}
+                          </span>
+                        </div>
+                        <div className="text-xs sm:text-[13px] leading-relaxed">
+                          <MarkdownRenderer content={buildProTraderAnalysis(post, activeAgentLang)} />
+                        </div>
+                        <div className="flex items-center justify-between pt-1 text-[10px] text-emerald-800/70 dark:text-teal-200/60">
+                          <span>Local analysis • saved on device only</span>
+                          <span className="font-mono">Izi AI</span>
+                        </div>
+                      </div>
+                    </motion.div>
+                  );
+                }
+                const message = timelineItem.message;
+                return (
                 <motion.div
                   key={message.id}
                   initial={{ opacity: 0, y: 10 }}
@@ -12136,7 +12706,8 @@ export default function App() {
                     })()}
                   </div>
                 </motion.div>
-              ))}
+                );
+              })}
             </AnimatePresence>
             {(isTyping || isTranscribingSTT) && (
               <div
@@ -13379,7 +13950,7 @@ export default function App() {
                     className="w-full bg-gray-50 dark:bg-[#111b21] text-gray-900 dark:text-[#e9edef] px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-[#2f3b43] focus:border-[#00a884] focus:outline-none text-sm transition-all placeholder:text-gray-400 dark:placeholder:text-gray-500 resize-none"
                   />
                   <p className="mt-1.5 text-[11px] text-gray-500 dark:text-[#8696a0]">
-                    Ibi bikoreshwa ku makuru Izi AI yohereza buri munsi (06:00 Tech/AI, 12:00 Siporo, 15:00 Matches, 18:00 Showbiz).
+                    Ibi bikoreshwa ku makuru Izi AI yohereza buri munsi (06:00 Tech/AI na 15:00 Ubusesenguzi bwa Siporo).
                   </p>
                 </div>
 
@@ -15996,6 +16567,19 @@ export default function App() {
                   bridgeConfigured={Boolean(getStoredMt5BridgeUrl())}
                   accountMode={mt5TestResult?.health?.accountMode}
                   maxLotSize={mt5TestResult?.health?.maxLotSize}
+                  initialAgentConfig={mt5AgentConfig}
+                  onSaveAgentConfig={async (config) => {
+                    const normalized = normalizeMt5AgentCloudConfig(config);
+                    if (!normalized) return;
+                    mt5AgentConfigRef.current = normalized;
+                    setMt5AgentConfig(normalized);
+                    if (auth.currentUser?.uid) {
+                      await flushCurrentSettingsToCloud(
+                        { mt5AgentConfig: normalized },
+                        { force: true, throwOnAuthMissing: false }
+                      );
+                    }
+                  }}
                   onEnsureSaved={() => {
                     setStoredMt5BridgeUrl(mt5BridgeUrlInput);
                     setStoredMt5BridgeToken(mt5BridgeTokenInput);

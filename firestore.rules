@@ -168,6 +168,7 @@ service cloud.firestore {
                'forexWatchedPairs',
                'forexLanguage',
                'forexSeenHashes',
+               'mt5AgentConfig',
                'createdAt',
                'updatedAt'
              ]) &&
@@ -226,6 +227,27 @@ service cloud.firestore {
              (!('forexWatchedPairs' in data) || (data.forexWatchedPairs is list && data.forexWatchedPairs.size() <= 24 && (data.forexWatchedPairs.size() == 0 || (data.forexWatchedPairs[0] is string && data.forexWatchedPairs[0].size() <= 32)))) &&
              (!('forexLanguage' in data) || (data.forexLanguage is string && data.forexLanguage in ['en', 'rw', 'fr', 'sw'])) &&
              (!('forexSeenHashes' in data) || (data.forexSeenHashes is list && data.forexSeenHashes.size() <= 200 && (data.forexSeenHashes.size() == 0 || (data.forexSeenHashes[0] is string && data.forexSeenHashes[0].size() <= 128)))) &&
+             (!('mt5AgentConfig' in data) || (
+               data.mt5AgentConfig is map &&
+               data.mt5AgentConfig.keys().hasAll(['symbols', 'timeframe', 'lotSize', 'maxDailyLossUsd', 'breakEvenPips', 'trailingStopPips']) &&
+               data.mt5AgentConfig.keys().hasOnly(['symbols', 'timeframe', 'lotSize', 'maxDailyLossUsd', 'breakEvenPips', 'trailingStopPips', 'maxOpenTrades', 'minConfidence']) &&
+               data.mt5AgentConfig.symbols is list &&
+               data.mt5AgentConfig.symbols.size() <= 20 &&
+               (data.mt5AgentConfig.symbols.size() == 0 || (data.mt5AgentConfig.symbols[0] is string && data.mt5AgentConfig.symbols[0].size() <= 32)) &&
+               data.mt5AgentConfig.timeframe is string &&
+               data.mt5AgentConfig.timeframe.size() <= 16 &&
+               data.mt5AgentConfig.lotSize is number &&
+               data.mt5AgentConfig.lotSize >= 0.01 &&
+               data.mt5AgentConfig.lotSize <= 100.0 &&
+               data.mt5AgentConfig.maxDailyLossUsd is number &&
+               data.mt5AgentConfig.maxDailyLossUsd >= 1 &&
+               data.mt5AgentConfig.breakEvenPips is number &&
+               data.mt5AgentConfig.breakEvenPips >= 0 &&
+               data.mt5AgentConfig.trailingStopPips is number &&
+               data.mt5AgentConfig.trailingStopPips >= 0 &&
+               (!('maxOpenTrades' in data.mt5AgentConfig) || (data.mt5AgentConfig.maxOpenTrades is number && data.mt5AgentConfig.maxOpenTrades >= 1 && data.mt5AgentConfig.maxOpenTrades <= 50)) &&
+               (!('minConfidence' in data.mt5AgentConfig) || (data.mt5AgentConfig.minConfidence is number && data.mt5AgentConfig.minConfidence >= 0 && data.mt5AgentConfig.minConfidence <= 100))
+             )) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -1346,6 +1368,7 @@ service cloud.firestore {
           'forexWatchedPairs',
           'forexLanguage',
           'forexSeenHashes',
+          'mt5AgentConfig',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -1388,6 +1411,7 @@ service cloud.firestore {
           'forexWatchedPairs',
           'forexLanguage',
           'forexSeenHashes',
+          'mt5AgentConfig',
           'createdAt',
           'updatedAt'
         ]);

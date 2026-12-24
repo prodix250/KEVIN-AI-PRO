@@ -1,4 +1,9 @@
-import { DailyNewsBriefing } from './dailyNewsConfig';
+import {
+  DailyNewsBriefing,
+  DAILY_NEWS_SLOTS,
+  buildNewsSlotId,
+  getKigaliClockInfo,
+} from './dailyNewsConfig';
 import {
   getGeminiApiKeysArray,
   getUserCustomApiKey,
@@ -7,6 +12,7 @@ import {
 } from './geminiService';
 
 export const DELIVERED_NEWS_SLOTS_KEY = 'kevin_ai_delivered_news_slots_v1';
+export const NEWS_CLEARED_AT_KEY = 'izi_ai_news_cleared_at_ms_v1';
 export const NEWS_PENDING_TOAST_EVENT = 'kevinNewsBriefingReceived';
 export const NEWS_CUSTOM_INSTRUCTIONS_KEY = 'kevin_news_custom_instructions';
 export const NEWS_CUSTOM_INSTRUCTIONS_LEGACY_KEY = 'kevin_ai_news_custom_instructions';
@@ -84,6 +90,24 @@ export function getDeliveredSlotIds(): string[] {
   }
 }
 
+export function getNewsClearedAtMs(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = Number(window.localStorage.getItem(NEWS_CLEARED_AT_KEY) || 0);
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setNewsClearedAtMs(timestampMs: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const safe = Math.max(0, Math.floor(timestampMs || Date.now()));
+    window.localStorage.setItem(NEWS_CLEARED_AT_KEY, String(safe));
+  } catch {}
+}
+
 export function markSlotIdDelivered(slotId: string): void {
   if (typeof window === 'undefined' || !slotId) return;
   try {
@@ -97,6 +121,43 @@ export function markSlotIdDelivered(slotId: string): void {
       bridge.syncDeliveredSlotId(slotId);
     }
   } catch {}
+}
+
+export function markAllCurrentNewsSlotsCleared(existingSlotIds: string[] = []): number {
+  const clearedAtMs = Date.now();
+  setNewsClearedAtMs(clearedAtMs);
+  if (typeof window === 'undefined') return clearedAtMs;
+  try {
+    const clock = getKigaliClockInfo(new Date(clearedAtMs));
+    const currentTotalMinutes = clock.hour * 60 + clock.minute;
+    const toMark = new Set<string>(existingSlotIds.filter(Boolean));
+    for (const slot of DAILY_NEWS_SLOTS) {
+      if (currentTotalMinutes >= slot.hourKigali * 60 + slot.minuteKigali) {
+        toMark.add(buildNewsSlotId(clock.kigaliDate, slot.key));
+      }
+    }
+    for (const id of toMark) {
+      markSlotIdDelivered(id);
+    }
+    // Drop any pending native briefings queued before clear
+    (window as any).__kevinPendingNativeBriefings = [];
+    const bridge = (window as any).KevinAgentBridge;
+    if (bridge?.consumePendingNewsBriefingsJson) {
+      bridge.consumePendingNewsBriefingsJson();
+    }
+  } catch {}
+  return clearedAtMs;
+}
+
+function isBriefingBeforeClearBarrier(b: Partial<DailyNewsBriefing> | null | undefined): boolean {
+  if (!b) return false;
+  const clearedAtMs = getNewsClearedAtMs();
+  if (!clearedAtMs) return false;
+  const genMs = Number(b.generatedAtMs || 0);
+  const schedMs = Number(b.scheduledAtMs || 0);
+  if (schedMs > 0 && schedMs <= clearedAtMs) return true;
+  if (genMs > 0 && genMs <= clearedAtMs) return true;
+  return false;
 }
 
 export function triggerHeadsUpNewsNotification(briefing: DailyNewsBriefing): void {
@@ -218,6 +279,10 @@ export async function fetchAndDeliverDueNewsBriefings(
 
     for (const b of briefings) {
       if (!b || !b.slotId || !b.body) continue;
+      if (isBriefingBeforeClearBarrier(b)) {
+        markSlotIdDelivered(b.slotId);
+        continue;
+      }
       const currentDelivered = getDeliveredSlotIds();
       if (currentDelivered.includes(b.slotId)) continue;
 
@@ -247,6 +312,10 @@ export function consumeNativePendingBriefings(
 
   const deliverItem = (b: any) => {
     if (b && b.slotId && b.body && !deliveredInPass.has(b.slotId)) {
+      if (isBriefingBeforeClearBarrier(b)) {
+        markSlotIdDelivered(b.slotId);
+        return;
+      }
       deliveredInPass.add(b.slotId);
       markSlotIdDelivered(b.slotId);
       onDeliverBriefing(b);

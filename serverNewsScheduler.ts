@@ -341,7 +341,7 @@ async function fetchFreshRssForSlot(
   cleanCustomNews = ''
 ): Promise<RssArticleItem[]> {
   const nowMs = Date.now();
-  const maxAgeHours = slotKey === 'evening_tech' ? 30 : 18;
+  const maxAgeHours = 18;
   const minPubMs = nowMs - maxAgeHours * 3600 * 1000;
 
   const baseFeedUrls =
@@ -351,29 +351,6 @@ async function fetchFreshRssForSlot(
           'https://news.google.com/rss/search?q=(%22tactical+analysis%22+OR+%22football+analysis%22+OR+%22match+preview%22+OR+%22Premier+League%22+OR+%22Champions+League%22+OR+%22Real+Madrid%22+OR+%22Barcelona%22+OR+%22Arsenal%22+OR+%22Manchester+City%22+OR+%22Liverpool%22+OR+%22Bayern+Munich%22)+when:1d&hl=en&gl=US&ceid=US:en',
           'https://news.google.com/rss/search?q=(football+tactics+OR+club+analysis+OR+manager+analysis+OR+squad+depth+OR+transfer+analysis)+when:1d&hl=en&gl=GB&ceid=GB:en',
           'https://news.google.com/rss/topics/CAAqJggKIiBDQkFTRWdvSUwyMHZNRFp1ZEdvU0FtVnVHZ0pWVXlnQVAB?hl=en-US&gl=US&ceid=US:en',
-        ]
-      : slotKey === 'noon_world'
-      ? [
-          // World general news + Sports + Rwanda/Africa breaking news (1d recency filter)
-          'https://news.google.com/rss/topics/CAAqJggKIiBDQkFTRWdvSUwyMHZNRGx1YlY4U0FtVnVHZ0pWVXlnQVAB?hl=en-US&gl=US&ceid=US:en',
-          'https://news.google.com/rss/topics/CAAqJggKIiBDQkFTRWdvSUwyMHZNRFp1ZEdvU0FtVnVHZ0pWVXlnQVAB?hl=en-US&gl=US&ceid=US:en',
-          'https://news.google.com/rss/search?q=(Rwanda+OR+Africa+OR+world+breaking+news+OR+football+OR+Champions+League+OR+Premier+League)+when:1d&hl=en&gl=RW&ceid=RW:en',
-        ]
-      : slotKey === 'evening_rwanda'
-      ? [
-          // Rwanda regional & national news across Kigali & all provinces (today)
-          'https://news.google.com/rss/search?q=(Rwanda+OR+Kigali+OR+Musanze+OR+Rubavu+OR+Huye+OR+Rusizi+OR+Nyagatare+OR+Muhanga+OR+Rwamagana+OR+Karongi)+when:1d&hl=en&gl=RW&ceid=RW:en',
-          'https://news.google.com/rss/search?q=(Rwanda+news+OR+IGIHE+OR+%22Kigali+Today%22+OR+RBA+OR+%22New+Times+Rwanda%22+OR+Umuseke)+when:1d&hl=en&gl=RW&ceid=RW:en',
-          'https://news.google.com/rss/search?q=(Rwanda+OR+%22Northern+Province%22+OR+%22Southern+Province%22+OR+%22Eastern+Province%22+OR+%22Western+Province%22+OR+Amajyaruguru+OR+Amajyepfo+OR+Iburasirazuba+OR+Iburengerazuba)+when:1d&hl=en&gl=RW&ceid=RW:en',
-        ]
-      : slotKey === 'evening_tech'
-      ? [
-          // Global Showbiz & Entertainment (Artists, Music, Celebrities, Concerts, Awards)
-          'https://news.google.com/rss/search?q=(entertainment+OR+music+OR+celebrity+OR+Hollywood+OR+Billboard+OR+Grammy+OR+concert+OR+album+OR+singer+OR+Afrobeats)+when:1d&hl=en&gl=US&ceid=US:en',
-          // Global Movies, Film, Series, Dance & Pop Culture
-          'https://news.google.com/rss/search?q=(movies+OR+cinema+OR+%22box+office%22+OR+Netflix+OR+film+OR+trailer+OR+dance+OR+choreography+OR+showbiz)+when:1d&hl=en&gl=US&ceid=US:en',
-          // Rwanda Showbiz, Artists, Music, Film, Dance & Entertainment
-          'https://news.google.com/rss/search?q=(InyaRwanda+OR+%22Rwanda+music%22+OR+%22Rwandan+artist%22+OR+imyidagaduro+OR+%22Rwanda+showbiz%22+OR+%22Rwanda+entertainment%22+OR+%22Bruce+Melodie%22+OR+%22The+Ben%22+OR+Meddy+OR+Kigali+concert)+when:2d&hl=en&gl=RW&ceid=RW:en',
         ]
       : [
           // Technology & AI global breaking news (overnight or today)
@@ -401,39 +378,6 @@ async function fetchFreshRssForSlot(
             url: 'https://www.kigalitoday.com/spip.php?page=backend',
             fallbackSourceName: 'Kigali Today Imikino',
             urlFilter: (u, t) => /\/imikino\b/i.test(u) || isSportsHeadline(t),
-          },
-        ]
-      : slotKey === 'noon_world'
-      ? [
-          {
-            url: 'https://news.google.com/rss/search?q=(site:bbc.com/sport/football+OR+site:espn.co.uk/football+OR+site:supersport.com+OR+site:kigalitoday.com/imikino+OR+site:igihe.com)+when:1d&hl=en&gl=RW&ceid=RW:en',
-          },
-          {
-            url: 'https://feeds.bbci.co.uk/sport/football/rss.xml',
-            fallbackSourceName: 'BBC Sport Football',
-          },
-          {
-            url: 'https://www.kigalitoday.com/spip.php?page=backend',
-            fallbackSourceName: 'Kigali Today',
-          },
-        ]
-      : slotKey === 'evening_rwanda'
-      ? [
-          {
-            url: 'https://news.google.com/rss/search?q=(site:igihe.com+OR+site:kigalitoday.com+OR+site:inyarwanda.com)+when:2d&hl=en&gl=RW&ceid=RW:en',
-          },
-          {
-            url: 'https://www.kigalitoday.com/spip.php?page=backend',
-            fallbackSourceName: 'Kigali Today',
-          },
-        ]
-      : slotKey === 'evening_tech'
-      ? [
-          {
-            url: 'https://news.google.com/rss/search?q=(site:inyarwanda.com+OR+site:igihe.com+OR+site:variety.com)+(showbiz+OR+entertainment+OR+music+OR+film+OR+movie+OR+celebrity+OR+imyidagaduro+OR+abahanzi+OR+indirimbo+OR+filime)+when:2d&hl=en&gl=RW&ceid=RW:en',
-          },
-          {
-            url: 'https://news.google.com/rss/search?q=(site:variety.com+OR+site:inyarwanda.com)+when:2d&hl=en&gl=US&ceid=US:en',
           },
         ]
       : [
@@ -474,7 +418,6 @@ async function fetchFreshRssForSlot(
   const domainExtraRaw = domainFeedBatches.flat();
   const baseRaw = baseArrays.flat();
   const seenKeys = new Set<string>();
-  const morningUsed = slotKey === 'evening_tech' ? (usedMorningUrlsByDate.get(kigaliDate) || new Set<string>()) : new Set<string>();
   const customAsksSports = Boolean(
     cleanCustomNews && /\b(sport|sports|siporo|imikino|football|soccer|umupira|arsenal|chelsea|liverpool|barcelona|madrid|bayern|psg|nba|mlb|nfl|uefa|premier|champions)\b/i.test(cleanCustomNews)
   );
@@ -484,10 +427,8 @@ async function fetchFreshRssForSlot(
     const kept: RssArticleItem[] = [];
     for (const item of list) {
       if (item.pubMs < minPubMs) continue;
-      if (!isCustom && (slotKey === 'noon_world' || slotKey === 'afternoon_sports_analysis') && isTechOrAiArticle(item.title)) continue;
-      if (!isCustom && slotKey === 'evening_tech' && isSportsHeadline(item.title)) continue;
+      if (!isCustom && slotKey === 'afternoon_sports_analysis' && isTechOrAiArticle(item.title)) continue;
       if (isCustom && isTechSlot && !customAsksSports && isSportsHeadline(item.title) && !isTechOrAiArticle(item.title)) continue;
-      if (slotKey === 'evening_tech' && morningUsed.has(item.url)) continue;
 
       const normTitle = item.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 48);
       if (!normTitle || seenKeys.has(normTitle) || seenKeys.has(item.url)) continue;
@@ -504,7 +445,6 @@ async function fetchFreshRssForSlot(
   const aiWeeklyMapped: RssArticleItem[] = [];
   for (const aw of aiWeeklyItems) {
     if (!aw?.title || !aw?.url) continue;
-    if (slotKey === 'evening_tech' && morningUsed.has(aw.url)) continue;
     const isFreshAlert = aw.kind === 'live_alert';
     const isRecentIssue = nowMs - aw.pubMs <= aiWeeklyMaxIssueAgeMs;
     if (!isFreshAlert && !isRecentIssue) continue;
@@ -614,27 +554,9 @@ ${articlesBlock}`,
     };
   }
 
-  if (slotKey === 'noon_world') {
-    return {
-      systemInstruction,
-      userPrompt: `Tegura ubutumwa bwa saa sita z'amanywa (12:00 PM Rwanda) bw'amakuru ASANZWE mashya ku isi hose, mu Rwanda/Afurika, n'ay'IMIKINO (Sport).
-ITEGEKO RIKOMEYE:
-- HATARIMO IKORANABUHANGA NA BUSA (NO technology news, NO AI news, NO apps/phones/software/cyber news).
-- Tangira uti: "Mwiriwe neza! 🌍⚽ Dore amakuru mashya y'isi n'imikino (Sport) agezweho kuri uyu munsi saa sita:"
-- Vuga inkuru 4-6 zitandukanye z'imikino (football, shampiyona, imikino y'uyu munsi/ijoro ryashize), ubukungu, politiki cyangwa amakuru akomeye yo mu Rwanda, Afurika n'ahandi ku isi. Buri ngingo yisobanure mu buryo burambuye kandi bwumvikana (interuro 3-4 z'ukuri zirimo amazina, ahantu, amatariki n'icyo bivuze).
-- Mu gushaka amakuru, usibye amasoko asanzwe ukoresha, genzura kandi wifashishe n'izi mbuga zizewe: bbc.com/sport/football, espn.co.uk/football, supersport.com, kigalitoday.com/imikino, igihe.com.
-- NTUSHIRMO amakuru ashaje cyangwa gusubiramo inkuru imwe.
-- Soza uvuga uti "Niba wifuza, nshobora:" maze utange ibintu 2 wabasobanurira birambuye ku nkuru zivuzwe.
-
-AMAKURU MASHYA YABONETSE KURI INTERNET:
-${articlesBlock}`,
-    };
-  }
-
-  if (slotKey === 'afternoon_sports_analysis') {
-    return {
-      systemInstruction,
-      userPrompt: `Tegura ubutumwa bwa saa cyenda z'amanywa (15:00 / 3:00 PM Rwanda) bw'UBUSESENGUZI NYABWO BW'AMAKIPE N'IMIKINO YO KU ISI (Sports & Football Tactical Analysis).
+  return {
+    systemInstruction,
+    userPrompt: `Tegura ubutumwa bwa saa cyenda z'amanywa (15:00 / 3:00 PM Rwanda) bw'UBUSESENGUZI NYABWO BW'AMAKIPE N'IMIKINO YO KU ISI (Sports & Football Tactical Analysis).
 ITEGEKO RIKOMEYE RY'UBUSESENGUZI NYABWO:
 - Iki ntabwo ari amakuru asanzwe gusa y'amanota cyangwa ibitego—ahubwo ni UBUSESENGUZI BUHAMYE ("Ubusesenguzi nyabwo bw'amakipe n'abatoza").
 - Ibanze cyane ku makipe yo ku mugabane w'Uburayi (Premier League mu Bwongereza, UEFA Champions League, La Liga muri Esipanye, Serie A mu Butaliyani, Bundesliga mu Budage, amakipe nka Real Madrid, Barcelona, Arsenal, Manchester City, Liverpool, Chelsea, Bayern Munich, PSG, n'ayandi), ariko uvanzemo n'ubusesenguzi bucye ku yandi makipe akomeye yo ku yindi migabane (Afurika nka CAF Champions League, Amerika y'Epfo, cyangwa Saudi Pro League) mu buryo buringaniye.
@@ -649,42 +571,6 @@ ITEGEKO RIKOMEYE RY'UBUSESENGUZI NYABWO:
 - Soza uvuga uti "Niba wifuza, nshobora:" maze utange ibintu 2 wabasobanurira birambuye ku makipe cyangwa imikino yavuzwe.
 
 UBUSESENGUZI BUKOMEYE BWAVUZWE KURI INTERNET UYU MUNSI:
-${articlesBlock}`,
-    };
-  }
-
-  if (slotKey === 'evening_rwanda') {
-    return {
-      systemInstruction,
-      userPrompt: `Tegura ubutumwa bwa saa mbiri z'umugoroba (20:00 / 8:00 PM Rwanda) bw'AMAKURU MASHYA YO MU RWANDA HOSE N'UKO BYIRIWE BYIFASHE HIRYA NO HINO MU DUCE DUTANDUKANYE TW'IGIHUGU uyu munsi.
-Ibyo ubandikaho:
-- Tangira uti: "Mwiriwe neza! 🇷🇼📰 Dore amakuru mashya yo mu Rwanda hose n'uko byiriwe byifashe hirya no hino mu duce tw'igihugu uyu munsi:"
-- Ibanze ku makuru nyayo kandi mashya (ingingo 4-6 zitandukanye, buri yose ifite umutwe w'umukara n'interuro 3-4 zisobanutse neza) yiriwe avugwa uyu munsi mu Rwanda mbere ya saa mbiri: mu Mujyi wa Kigali no mu ntara zose (Amajyaruguru, Amajyepfo, Iburasirazuba, Iburengerazuba — uturere nka Musanze, Rubavu, Huye, Rusizi, Nyagatare, Muhanga, Rwamagana, Karongi, n'ahandi habonetse inkuru z'ukuri).
-- Mu gushaka amakuru yo mu Rwanda, usibye amasoko asanzwe ukoresha, genzura kandi wifashishe n'izi mbuga zo mu Rwanda zizewe: igihe.com, kigalitoday.com, inyarwanda.com.
-- Vuga ibyiriwe bibera mu Rwanda mu bukungu, iterambere, ibikorwaremezo, ubuhinzi, uburezi, ubuzima, imibereho y'abaturage, umutekano, ibyemezo by'inzego cyangwa imikino/umuco mu Rwanda (uhereye ku makuru y'ukuri yiriwe avugwa uyu munsi gusa).
-- NTUKABESHYE, NTUKARANGAGE, kandi NTUSHIRMO amakuru ashaje y'iminsi yashize cyangwa ayo hanze atari ayo mu Rwanda.
-- Soza uvuga uti "Niba wifuza, nshobora:" maze utange ibintu 2 wabasobanurira birambuye ku turere cyangwa inkuru zo mu Rwanda zavuzwe.
-
-AMAKURU MASHYA YO MU RWANDA YABONETSE KURI INTERNET:
-${articlesBlock}`,
-    };
-  }
-
-  return {
-    systemInstruction,
-    userPrompt: `Tegura ubutumwa bwa saa kumi n'ebyiri z'umugoroba (18:00 / 6:00 PM Rwanda) bw'AMAKURU MASHYA YA SHOWBIZ N'IMYIDAGADURO (Abahanzi, Indirimbo, Filime, Imbyino/Dance, Ibitaramo n'Ibyamamare) yavugwaga uyu munsi.
-Ibyo ubandikaho mu buryo burambuye kandi busobanutse neza cyane:
-- Tangira uti: "Mwiriwe neza! 🎬🎤 Dore amakuru mashya ya Showbiz n'imyidagaduro (abahanzi, filime, imbyino n'ibyamamare) yavugwaga uyu munsi ku isi no mu Rwanda:"
-- IGICE CYA 1 — SHOWBIZ KU MUGABANE W'ISI MURI RUSANGE (Ingingo 4 kugeza kuri 5 zihagije kandi zisobanuye neza cyane):
-  * Vuga amakuru nyayo yavugwaga uyu munsi ku isi muri Showbiz: ibishya by'abahanzi n'indirimbo/album/ibitaramo, ibishya muri sinema na filime (Hollywood, Netflix, box office, series), imbyino zigezweho (dance/choreography), n'ibyaranze ibyamamare muri entertainment uyu munsi.
-  * Buri ngingo igomba kugira umutwe w'umukara (bold) n'interuro 3 kugeza kuri 4 zisobanutse neza cyane zivuga amazina nyayo y'abahanzi, abakinnyi ba filime, ibikorwa/indirimbo/filime byabo, ibyabaye n'impamvu bivugwa uyu munsi.
-- IGICE CYA 2 — UKO SHOWBIZ YO MU RWANDA IHAGAZE UYU MUNSI (Ingingo 1 kugeza kuri 2 zigufi ariko zisobanutse neza):
-  * Nyuma y'amakuru yo ku isi, shyiraho agace ka Showbiz yo mu Rwanda kagaragaza uko imyidagaduro mu Rwanda ihagaze uyu munsi: amakuru mashya y'abahanzi nyarwanda, indirimbo nshya, ibitaramo, filime, imbyino cyangwa ibikorwa by'imyidagaduro byavuzwe uyu munsi mu Rwanda (uhereye ku makuru y'ukuri yabonetse gusa—ntukabeshye cyangwa ngo uhimbe!).
-- Mu gushaka amakuru ya Showbiz, usibye amasoko asanzwe ukoresha, genzura kandi wifashishe n'izi mbuga za Showbiz zizewe: variety.com, inyarwanda.com, igihe.com.
-- NTUSHIRMO amakuru ashaje, politiki zidasobanutse cyangwa AI/tech, kandi ntugasubiremo inkuru imwe kabiri.
-- Ntugasoze ubaza umukoresha ngo agusubize muri iki gice cy'amakuru; soza gusa n'interuro ngufi ishimangira incamake ya showbiz y'uyu munsi.
-
-AMAKURU MASHYA YA SHOWBIZ N'IMYIDAGADURO YABONETSE KURI INTERNET:
 ${articlesBlock}`,
   };
 }
@@ -732,7 +618,7 @@ export async function generateOrGetBriefingForSlot(
   const cacheKey = makeBriefingCacheKey(slotId, customSig);
 
   const existing = briefingCache.get(cacheKey);
-  if (existing && !forceGenerate && !(slotKey === 'evening_tech' && existing.category !== 'showbiz')) {
+  if (existing && !forceGenerate) {
     return existing;
   }
 
@@ -881,15 +767,7 @@ export async function generateOrGetBriefingForSlot(
               sources: collectedSources.slice(0, 10),
               generatedAtMs: Date.now(),
               scheduledAtMs,
-              category: slotKey === 'noon_world'
-                ? 'world_sports'
-                : slotKey === 'afternoon_sports_analysis'
-                  ? 'sports_analysis'
-                  : slotKey === 'evening_tech'
-                    ? 'showbiz'
-                    : slotKey === 'evening_rwanda'
-                      ? 'rwanda_news'
-                      : 'tech_ai',
+              category: slotKey === 'afternoon_sports_analysis' ? 'sports_analysis' : 'tech_ai',
               ...(customSig !== 'default' ? { customSig } : {}),
             };
             briefingCache.set(cacheKey, briefing);

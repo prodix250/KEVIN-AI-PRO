@@ -5,6 +5,7 @@ import {
   ArrowUpDown,
   Eye,
   EyeOff,
+  MessageSquare,
   RefreshCw,
   SlidersHorizontal,
   Trash2,
@@ -12,7 +13,16 @@ import {
 import {
   buildMt5AgentLogKey,
   formatMt5AgentTimestamp,
+  getMt5AgentPostInChatPref,
+  getMt5AgentShowHoldPref,
+  getMt5AgentSortOrder,
+  MT5_AGENT_PREFS_EVENT,
+  MT5_AGENT_SORT_EVENT,
   parseMt5BridgeTimestamp,
+  setMt5AgentPostInChatPref,
+  setMt5AgentShowHoldPref,
+  setMt5AgentSortOrder,
+  type Mt5AgentPrefsDetail,
   type Mt5AutoAgentLogEntry,
   type Mt5AutoAgentStatus,
 } from '../services/mt5BridgeService';
@@ -29,7 +39,6 @@ interface Mt5AgentChannelFeedProps {
   onOpenControls: () => void;
 }
 
-const MT5_AGENT_SORT_PREF_KEY = 'izi_ai_mt5_agent_sort_order_v1';
 
 function getEventBadgeStyle(event: string): string {
   const upper = (event || '').toUpperCase();
@@ -64,20 +73,51 @@ export const Mt5AgentChannelFeed: React.FC<Mt5AgentChannelFeedProps> = ({
   onClearLogs,
   onOpenControls,
 }) => {
-  const [showHoldScans, setShowHoldScans] = useState<boolean>(true);
-  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>(() => {
-    try {
-      const saved = localStorage.getItem(MT5_AGENT_SORT_PREF_KEY);
-      if (saved === 'asc' || saved === 'desc') return saved;
-    } catch {}
-    return 'desc'; // Default: Newest first
-  });
+  const [showHoldScans, setShowHoldScans] = useState<boolean>(() => getMt5AgentShowHoldPref());
+  const [postInChat, setPostInChat] = useState<boolean>(() => getMt5AgentPostInChatPref());
+  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>(() => getMt5AgentSortOrder());
 
   useEffect(() => {
-    try {
-      localStorage.setItem(MT5_AGENT_SORT_PREF_KEY, sortOrder);
-    } catch {}
-  }, [sortOrder]);
+    const handleSortSync = (ev: Event) => {
+      const next = (ev as CustomEvent<'desc' | 'asc'>).detail;
+      if (next === 'asc' || next === 'desc') {
+        setSortOrder(next);
+      }
+    };
+    const handlePrefsSync = (ev: Event) => {
+      const detail = (ev as CustomEvent<Mt5AgentPrefsDetail>).detail;
+      if (typeof detail?.showHold === 'boolean') {
+        setShowHoldScans(detail.showHold);
+      }
+      if (typeof detail?.postInChat === 'boolean') {
+        setPostInChat(detail.postInChat);
+      }
+    };
+    window.addEventListener(MT5_AGENT_SORT_EVENT, handleSortSync);
+    window.addEventListener(MT5_AGENT_PREFS_EVENT, handlePrefsSync);
+    return () => {
+      window.removeEventListener(MT5_AGENT_SORT_EVENT, handleSortSync);
+      window.removeEventListener(MT5_AGENT_PREFS_EVENT, handlePrefsSync);
+    };
+  }, []);
+
+  const handleToggleShowHold = () => {
+    const next = !showHoldScans;
+    setShowHoldScans(next);
+    setMt5AgentShowHoldPref(next);
+  };
+
+  const handleTogglePostInChat = () => {
+    const next = !postInChat;
+    setPostInChat(next);
+    setMt5AgentPostInChatPref(next);
+  };
+
+  const handleToggleSortOrder = () => {
+    const next = sortOrder === 'desc' ? 'asc' : 'desc';
+    setSortOrder(next);
+    setMt5AgentSortOrder(next);
+  };
 
   const visibleLogs = useMemo(() => {
     const filtered = showHoldScans
@@ -157,7 +197,21 @@ export const Mt5AgentChannelFeed: React.FC<Mt5AgentChannelFeedProps> = ({
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-gray-200/80 dark:border-[#2a3942]">
           <button
             type="button"
-            onClick={() => setShowHoldScans((prev) => !prev)}
+            onClick={handleTogglePostInChat}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-semibold border transition-colors cursor-pointer ${
+              postInChat
+                ? 'bg-teal-500/15 border-teal-500/40 text-teal-700 dark:text-teal-300'
+                : 'bg-gray-100 dark:bg-[#182229] border-gray-300 dark:border-[#374248] text-gray-600 dark:text-[#aebac1]'
+            }`}
+            title="Show MT5 Agent deep analysis cards in the Forex News tab (localStorage only)"
+          >
+            <MessageSquare size={12} />
+            <span>Post Agent logs in chat: {postInChat ? 'ON' : 'OFF'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleShowHold}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-semibold border transition-colors cursor-pointer ${
               showHoldScans
                 ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-[#00FF88]'
@@ -170,7 +224,7 @@ export const Mt5AgentChannelFeed: React.FC<Mt5AgentChannelFeedProps> = ({
 
           <button
             type="button"
-            onClick={() => setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
+            onClick={handleToggleSortOrder}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-semibold bg-gray-100 dark:bg-[#182229] hover:bg-gray-200 dark:hover:bg-[#2a3942] border border-gray-300 dark:border-[#374248] text-gray-700 dark:text-[#e9edef] transition-colors cursor-pointer"
             title="Sort Order"
           >

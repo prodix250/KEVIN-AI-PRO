@@ -287,6 +287,10 @@
           "description": "Persisted article URL/title deduplication hashes for Forex updates.",
           "items": { "type": "string" }
         },
+        "mt5AgentConfig": {
+          "type": "object",
+          "description": "Optional non-secret MT5 Autonomous Demo Agent settings synced across devices (bridge tokens remain strictly in device localStorage)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

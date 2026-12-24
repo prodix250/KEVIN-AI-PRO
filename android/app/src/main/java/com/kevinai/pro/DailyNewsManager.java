@@ -92,8 +92,33 @@ public final class DailyNewsManager {
                 nextTriggerMs = System.currentTimeMillis() + 60_000L;
             }
 
+            // Cancel any legacy scheduled alarm PendingIntents before scheduling 06:00 / 15:00 only
+            int[] legacyRequestCodes = new int[] {
+                    ALARM_REQUEST_CODE,
+                    9003,
+                    9004,
+                    9005,
+                    9012,
+                    9018,
+                    9020
+            };
             Intent alarmIntent = new Intent(context, DailyNewsAlarmReceiver.class);
             alarmIntent.setAction(DailyNewsAlarmReceiver.ACTION_CHECK_DAILY_NEWS);
+
+            for (int reqCode : legacyRequestCodes) {
+                try {
+                    PendingIntent existingPi = PendingIntent.getBroadcast(
+                            context,
+                            reqCode,
+                            alarmIntent,
+                            PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
+                    );
+                    if (existingPi != null) {
+                        am.cancel(existingPi);
+                        existingPi.cancel();
+                    }
+                } catch (Throwable ignored) {}
+            }
 
             PendingIntent pi = PendingIntent.getBroadcast(
                     context,
@@ -130,11 +155,8 @@ public final class DailyNewsManager {
         Calendar now = Calendar.getInstance(tz);
 
         int[][] slotHours = new int[][] {
-                { 6, 0 },   // 06:00 Morning Tech
-                { 12, 0 },  // 12:00 Noon World & Sports
-                { 15, 0 },  // 15:00 Afternoon Football & Sports Analysis (Saa Cyenda)
-                { 18, 0 },  // 18:00 Evening Tech
-                { 20, 0 }   // 20:00 Evening Rwanda Regional News (Saa Mbiri)
+                { 6, 0 },   // 06:00 Morning Tech & AI
+                { 15, 0 }   // 15:00 Afternoon Football & Sports Analysis (Saa Cyenda)
         };
 
         long earliestFuture = Long.MAX_VALUE;
@@ -254,17 +276,9 @@ public final class DailyNewsManager {
             Set<String> deliveredIds = KevinAgentPrefs.getDeliveredNewsSlotIds(context);
             List<String> dueSlotIds = new ArrayList<>();
 
-            // 06:00 Morning Tech
+            // 06:00 Morning Tech & AI
             if (curTotalMin >= 6 * 60) {
                 String sId = todayDate + "_morning_tech";
-                if (!deliveredIds.contains(sId)) {
-                    dueSlotIds.add(sId);
-                }
-            }
-
-            // 12:00 Noon World & Sports
-            if (curTotalMin >= 12 * 60) {
-                String sId = todayDate + "_noon_world";
                 if (!deliveredIds.contains(sId)) {
                     dueSlotIds.add(sId);
                 }
@@ -275,38 +289,6 @@ public final class DailyNewsManager {
                 String sId = todayDate + "_afternoon_sports_analysis";
                 if (!deliveredIds.contains(sId)) {
                     dueSlotIds.add(sId);
-                }
-            }
-
-            // 18:00 Evening Tech
-            if (curTotalMin >= 18 * 60) {
-                String sId = todayDate + "_evening_tech";
-                if (!deliveredIds.contains(sId)) {
-                    dueSlotIds.add(sId);
-                }
-            }
-
-            // 20:00 Evening Rwanda Regional News (Saa Mbiri)
-            if (curTotalMin >= 20 * 60) {
-                String sId = todayDate + "_evening_rwanda";
-                if (!deliveredIds.contains(sId)) {
-                    dueSlotIds.add(sId);
-                }
-            }
-
-            // If early morning before 06:00, check if yesterday late slots were delivered
-            if (curTotalMin < 6 * 60) {
-                Calendar yest = (Calendar) cal.clone();
-                yest.add(Calendar.DAY_OF_YEAR, -1);
-                String yestDate = String.format(Locale.ROOT, "%04d-%02d-%02d",
-                        yest.get(Calendar.YEAR), yest.get(Calendar.MONTH) + 1, yest.get(Calendar.DAY_OF_MONTH));
-                String yestTechSlot = yestDate + "_evening_tech";
-                if (!deliveredIds.contains(yestTechSlot)) {
-                    dueSlotIds.add(yestTechSlot);
-                }
-                String yestRwandaSlot = yestDate + "_evening_rwanda";
-                if (!deliveredIds.contains(yestRwandaSlot)) {
-                    dueSlotIds.add(yestRwandaSlot);
                 }
             }
 
@@ -478,7 +460,7 @@ public final class DailyNewsManager {
                         "Izi AI Daily News & Briefings",
                         NotificationManager.IMPORTANCE_HIGH
                 );
-                channel.setDescription("Amakuru agezweho ya Izi AI (06:00 Tech & AI, 12:00 Isi & Sport, 15:00 Ubusesenguzi bwa Siporo, 18:00 Showbiz, 20:00 Rwanda)");
+                channel.setDescription("Amakuru agezweho ya Izi AI (06:00 Tech & AI, 15:00 Ubusesenguzi bwa Siporo)");
                 channel.enableVibration(true);
                 channel.setVibrationPattern(new long[]{0, 260, 120, 260});
                 channel.enableLights(true);
@@ -632,15 +614,6 @@ public final class DailyNewsManager {
                     "https://news.google.com/rss/search?q=(%22artificial+intelligence%22+OR+OpenAI+OR+Google+AI+OR+Anthropic+OR+new+AI+model)+when:1d&hl=en&gl=US&ceid=US:en",
                     "https://news.google.com/rss/search?q=(technology+news+OR+Apple+OR+Microsoft+OR+Nvidia+OR+Meta+OR+cybersecurity)+when:1d&hl=en&gl=US&ceid=US:en"
             };
-        } else if ("noon_world".equals(slotKey)) {
-            scheduledLabel = "12:00";
-            titleRw = "Amakuru y'Isi & Imikino (Saa Sita)";
-            emoji = "🌍⚽";
-            category = "world_sports";
-            rssUrls = new String[] {
-                    "https://news.google.com/rss/topics/CAAqJggKIiBDQkFTRWdvSUwyMHZNRGx1YlY4U0FtVnVHZ0pWVXlnQVAB?hl=en-US&gl=US&ceid=US:en",
-                    "https://news.google.com/rss/search?q=(Rwanda+OR+Africa+OR+world+breaking+news+OR+football+OR+Premier+League)+when:1d&hl=en&gl=RW&ceid=RW:en"
-            };
         } else if ("afternoon_sports_analysis".equals(slotKey)) {
             scheduledLabel = "15:00";
             titleRw = "Ubusesenguzi bw'Amakipe & Imikino yo ku Isi (Saa Cyenda)";
@@ -650,25 +623,8 @@ public final class DailyNewsManager {
                     "https://news.google.com/rss/search?q=(%22tactical+analysis%22+OR+%22football+analysis%22+OR+%22Premier+League%22+OR+%22Champions+League%22+OR+%22Real+Madrid%22+OR+%22Barcelona%22+OR+%22Arsenal%22)+when:1d&hl=en&gl=US&ceid=US:en",
                     "https://news.google.com/rss/search?q=(football+tactics+OR+club+analysis+OR+transfer+analysis)+when:1d&hl=en&gl=GB&ceid=GB:en"
             };
-        } else if ("evening_rwanda".equals(slotKey)) {
-            scheduledLabel = "20:00";
-            titleRw = "Amakuru yo mu Rwanda Hirya no Hino (Saa Mbiri)";
-            emoji = "🇷🇼📰";
-            category = "rwanda_news";
-            rssUrls = new String[] {
-                    "https://news.google.com/rss/search?q=(Rwanda+OR+Kigali+OR+Musanze+OR+Rubavu+OR+Huye+OR+Rusizi+OR+Nyagatare+OR+Muhanga+OR+Rwamagana)+when:1d&hl=en&gl=RW&ceid=RW:en",
-                    "https://news.google.com/rss/search?q=(Rwanda+news+OR+IGIHE+OR+%22Kigali+Today%22+OR+RBA+OR+%22New+Times+Rwanda%22)+when:1d&hl=en&gl=RW&ceid=RW:en"
-            };
         } else {
-            scheduledLabel = "18:00";
-            titleRw = "Amakuru ya Showbiz & Imyidagaduro (Saa Kumi n'Ebyiri)";
-            emoji = "🎬🎤";
-            category = "showbiz";
-            rssUrls = new String[] {
-                    "https://news.google.com/rss/search?q=(entertainment+OR+music+OR+celebrity+OR+Hollywood+OR+Billboard+OR+concert+OR+album+OR+singer)+when:1d&hl=en&gl=US&ceid=US:en",
-                    "https://news.google.com/rss/search?q=(movies+OR+cinema+OR+%22box+office%22+OR+Netflix+OR+film+OR+dance+OR+showbiz)+when:1d&hl=en&gl=US&ceid=US:en",
-                    "https://news.google.com/rss/search?q=(InyaRwanda+OR+%22Rwanda+music%22+OR+%22Rwandan+artist%22+OR+imyidagaduro+OR+%22Rwanda+showbiz%22)+when:2d&hl=en&gl=RW&ceid=RW:en"
-            };
+            return null;
         }
 
         List<String[]> articles = new ArrayList<>();
@@ -708,14 +664,8 @@ public final class DailyNewsManager {
         String slotPrompt;
         if ("morning_tech".equals(slotKey)) {
             slotPrompt = "Tangira uti: \"Mwaramutse neza! ☀️💻 Dore amakuru mashya y'ikoranabuhanga na AI yavugwaga muri iri joro ku isi:\"\nTanga inkuru 4-6 z'ukuri z'ikoranabuhanga na AI.";
-        } else if ("noon_world".equals(slotKey)) {
-            slotPrompt = "Tangira uti: \"Mwiriwe neza! 🌍⚽ Dore amakuru mashya y'isi n'imikino (Sport) agezweho kuri uyu munsi saa sita:\"\nHATARIMO ikoranabuhanga/AI; vuga imikino, ubukungu, politiki n'amakuru yo mu Rwanda, Afurika n'isi.";
-        } else if ("afternoon_sports_analysis".equals(slotKey)) {
-            slotPrompt = "Tangira uti: \"Mwiriwe neza! ⚽📊 Dore ubusesenguzi bwimbitse bw'amakipe n'imikino yo ku isi (by'umwihariko ku mugabane w'Uburayi) bwiriwe buvugwa uyu munsi:\"\nTanga ubusesenguzi nyabwo bw'imikinire, ingamba z'abatoza n'isoko ry'abakinnyi cyane cyane i Burayi n'iyindi migabane.";
-        } else if ("evening_rwanda".equals(slotKey)) {
-            slotPrompt = "Tangira uti: \"Mwiriwe neza! 🇷🇼📰 Dore amakuru mashya yo mu Rwanda hose n'uko byiriwe byifashe hirya no hino mu duce tw'igihugu uyu munsi:\"\nIbanze ku makuru mashya y'ukuri yiriwe avugwa mu Mujyi wa Kigali no mu ntara zose z'u Rwanda.";
         } else {
-            slotPrompt = "Tangira uti: \"Mwiriwe neza! 🎬🎤 Dore amakuru mashya ya Showbiz n'imyidagaduro (abahanzi, filime, imbyino n'ibyamamare) yavugwaga uyu munsi ku isi no mu Rwanda:\"\nTanga inkuru 4-5 zisobanutse neza z'ibya showbiz ku isi uyu munsi, wongerereho ingingo 1-2 z'uko showbiz yo mu Rwanda ihagaze uyu munsi.";
+            slotPrompt = "Tangira uti: \"Mwiriwe neza! ⚽📊 Dore ubusesenguzi bwimbitse bw'amakipe n'imikino yo ku isi (by'umwihariko ku mugabane w'Uburayi) bwiriwe buvugwa uyu munsi:\"\nTanga ubusesenguzi nyabwo bw'imikinire, ingamba z'abatoza n'isoko ry'abakinnyi cyane cyane i Burayi n'iyindi migabane.";
         }
 
         String fullPrompt = slotPrompt + "\n\nAMAKURU MASHYA YABONETSE KURI INTERNET:\n"

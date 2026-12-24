@@ -7,9 +7,11 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
@@ -78,6 +80,49 @@ export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
   darkFontStyle: 'sans',
 };
 
+export interface Mt5AgentCloudConfig {
+  symbols: string[];
+  timeframe: string;
+  lotSize: number;
+  maxDailyLossUsd: number;
+  breakEvenPips: number;
+  trailingStopPips: number;
+  maxOpenTrades?: number;
+  minConfidence?: number;
+}
+
+export function normalizeMt5AgentCloudConfig(
+  input: Partial<Mt5AgentCloudConfig> | null | undefined
+): Mt5AgentCloudConfig | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const parsedSymbols = Array.isArray(input.symbols)
+    ? input.symbols
+        .map((s) => String(s).trim().toUpperCase().slice(0, 32))
+        .filter(Boolean)
+        .slice(0, 20)
+    : [];
+  const rawLot = Number(input.lotSize);
+  const rawLoss = Number(input.maxDailyLossUsd);
+  const rawBe = Number(input.breakEvenPips);
+  const rawTs = Number(input.trailingStopPips);
+  const rawMaxOpen = input.maxOpenTrades !== undefined ? Number(input.maxOpenTrades) : NaN;
+  const rawMinConf = input.minConfidence !== undefined ? Number(input.minConfidence) : NaN;
+  return {
+    symbols: parsedSymbols.length > 0 ? parsedSymbols : ['EURUSD', 'XAUUSD'],
+    timeframe: String(input.timeframe || 'H1').trim().toUpperCase().slice(0, 16) || 'H1',
+    lotSize: Number.isFinite(rawLot) ? Math.min(100, Math.max(0.01, Number(rawLot.toFixed(2)))) : 0.01,
+    maxDailyLossUsd: Number.isFinite(rawLoss) ? Math.max(1, rawLoss) : 20,
+    breakEvenPips: Number.isFinite(rawBe) ? Math.max(0, rawBe) : 15,
+    trailingStopPips: Number.isFinite(rawTs) ? Math.max(0, rawTs) : 20,
+    ...(Number.isFinite(rawMaxOpen)
+      ? { maxOpenTrades: Math.min(50, Math.max(1, Math.round(rawMaxOpen))) }
+      : {}),
+    ...(Number.isFinite(rawMinConf)
+      ? { minConfidence: Math.min(100, Math.max(0, rawMinConf)) }
+      : {}),
+  };
+}
+
 export interface UserCloudSettings extends AppearanceSettings, ForexMonitorSettings {
   displayName: string;
   customInstructions: string;
@@ -100,6 +145,7 @@ export interface UserCloudSettings extends AppearanceSettings, ForexMonitorSetti
   webSearchEnabled: boolean;
   voiceAudioOutput: boolean;
   referenceRecordHistory: boolean;
+  mt5AgentConfig?: Mt5AgentCloudConfig;
 }
 
 export interface CloudChatMessage {
@@ -122,6 +168,7 @@ export interface CloudChatMessage {
   sources?: GroundingSource[];
   generatedDocument?: GeneratedDocumentArtifact;
   generatedDocuments?: GeneratedDocumentArtifact[];
+  orderIndex?: number;
 }
 
 export interface CloudChatSession {
@@ -133,6 +180,55 @@ export interface CloudChatSession {
   isForexChannel?: boolean;
   isPinned?: boolean;
   pinnedAt?: number;
+  messagesLoaded?: boolean;
+  hasMoreOlderMessages?: boolean;
+  oldestOrderIndex?: number;
+  highestOrderIndex?: number;
+}
+
+export const MAX_CHATS_METADATA_LIMIT = 25;
+export const DEFAULT_MESSAGES_PAGE_SIZE = 30;
+const CHANNEL_CLEAR_BARRIER_PREFIX = 'izi_ai_channel_clear_barrier_v1_';
+
+interface LoadedChatMeta {
+  loaded: boolean;
+  hasMore: boolean;
+  oldestOrderIndex: number | null;
+  highestOrderIndex: number;
+  loadedAtMs: number;
+  chatTimestamp: number;
+}
+
+const loadedChatMetaMap = new Map<string, LoadedChatMeta>();
+let chatTimestampIndexUnavailable = false;
+let messageOrderIndexUnavailable = false;
+
+export function getChannelClearedBarrierMs(uid: string | null | undefined, chatId: string | number): number {
+  if (typeof window === 'undefined' || !uid) return 0;
+  try {
+    const safeChatId = toSafeFirestoreId(chatId);
+    const raw = Number(window.localStorage.getItem(`${CHANNEL_CLEAR_BARRIER_PREFIX}${uid}_${safeChatId}`) || 0);
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setChannelClearedBarrierMs(
+  uid: string | null | undefined,
+  chatId: string | number,
+  timestampMs: number
+): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    const safeChatId = toSafeFirestoreId(chatId);
+    const safe = Math.max(0, Math.floor(timestampMs || Date.now()));
+    window.localStorage.setItem(`${CHANNEL_CLEAR_BARRIER_PREFIX}${uid}_${safeChatId}`, String(safe));
+  } catch {}
+}
+
+export function markChatMessagesCacheInvalidated(chatId: string | number): void {
+  loadedChatMetaMap.delete(toSafeFirestoreId(chatId));
 }
 
 export const CHAT_TRASH_RETENTION_DAYS = 15;
@@ -288,6 +384,10 @@ export function normalizeCloudSettings(input: Partial<UserCloudSettings>): UserC
     forexWatchedPairs: normalizeForexWatchedPairs(input.forexWatchedPairs),
     forexLanguage: normalizeForexLanguage(input.forexLanguage),
     forexSeenHashes: sanitizeForexSeenHashes(input.forexSeenHashes),
+    ...((() => {
+      const normalizedAgent = normalizeMt5AgentCloudConfig(input.mt5AgentConfig);
+      return normalizedAgent ? { mt5AgentConfig: normalizedAgent } : {};
+    })()),
   };
 }
 
@@ -474,6 +574,7 @@ export function resetCloudSyncCache(): void {
   lastSyncedApiKeysSig = null;
   syncedChatSignatures.clear();
   syncedMessageSignatures.clear();
+  loadedChatMetaMap.clear();
   latestQueuedSettingsWriteByUid.clear();
   activePendingSettingsWritesByUid.clear();
   activePendingApiKeysWritesByUid.clear();
@@ -1511,155 +1612,350 @@ export function buildMessageCloudFields(msg: CloudChatMessage, orderIndex: numbe
   };
 }
 
-export async function fetchUserChatsFromCloud(uid: string): Promise<CloudChatSession[]> {
-  if (!uid || !VALID_ID_REGEX.test(uid)) return [];
-  ensureCacheForUid(uid);
+function isMissingIndexError(err: unknown): boolean {
+  const code = String((err as any)?.code || '').toLowerCase();
+  const msg = String((err as any)?.message || '').toLowerCase();
+  return code === 'failed-precondition' || msg.includes('requires an index');
+}
 
-  const chatsQ = query(collection(db, 'chats'), where('userId', '==', uid));
-  const [chatsSnap, userGeneratedDocs] = await Promise.all([
-    getDocs(chatsQ).catch((error) => {
-      handleFirestoreError(error, OperationType.LIST, 'chats');
-    }),
-    fetchUserGeneratedDocumentsFromCloud(uid).catch(() => [] as GeneratedDocumentArtifact[]),
-  ]);
+function hydrateMessageDocWithRegistry(
+  chatIdStr: string,
+  mDocId: string,
+  m: Record<string, any>,
+  fallbackOrderIndex: number,
+  registryDocsByChatAndMsg?: Map<string, GeneratedDocumentArtifact[]>,
+  registryDocsByMsgOnly?: Map<string, GeneratedDocumentArtifact[]>
+): CloudChatMessage {
+  const msgId = String(m.messageId || mDocId);
+  const safeMsgId = toSafeFirestoreId(msgId);
+  const sender: 'user' | 'kevin' = m.sender === 'user' ? 'user' : 'kevin';
+  const status: 'sent' | 'delivered' | 'read' =
+    m.status === 'sent' || m.status === 'delivered' ? m.status : 'read';
+  const rawOrder = Number(m.orderIndex);
+  const orderIndex = Number.isFinite(rawOrder) && rawOrder >= 0 ? Math.floor(rawOrder) : fallbackOrderIndex;
 
-  const registryDocsByChatAndMsg = new Map<string, GeneratedDocumentArtifact[]>();
-  const registryDocsByMsgOnly = new Map<string, GeneratedDocumentArtifact[]>();
-  for (const genDoc of userGeneratedDocs) {
-    const safeMsgId = genDoc.messageId ? toSafeFirestoreId(genDoc.messageId) : '';
-    const safeChatId = genDoc.chatId ? toSafeFirestoreId(genDoc.chatId) : '';
-    if (safeChatId && safeMsgId) {
-      const key = `${safeChatId}/${safeMsgId}`;
-      registryDocsByChatAndMsg.set(key, [...(registryDocsByChatAndMsg.get(key) || []), genDoc]);
-    } else if (safeMsgId) {
-      registryDocsByMsgOnly.set(safeMsgId, [...(registryDocsByMsgOnly.get(safeMsgId) || []), genDoc]);
+  const restoredMsg: CloudChatMessage = {
+    id: msgId,
+    text: String(m.text || ''),
+    sender,
+    timestamp: String(m.timestamp || ''),
+    status,
+    orderIndex,
+  };
+
+  if (typeof m.imageUrl === 'string' && m.imageUrl) {
+    restoredMsg.image = m.imageUrl;
+  }
+  if (typeof m.docName === 'string' && m.docName) {
+    restoredMsg.document = {
+      type: (m.docType as any) || 'pdf',
+      name: m.docName,
+      size: String(m.docSize || ''),
+      title: typeof m.docTitle === 'string' ? m.docTitle : undefined,
+      format: (m.docFormat as any) || undefined,
+    };
+  }
+  if (Array.isArray(m.sourceUrls) && m.sourceUrls.length > 0) {
+    const titles = Array.isArray(m.sourceTitles) ? m.sourceTitles : [];
+    restoredMsg.sources = m.sourceUrls.map((url: string, sIdx: number) => ({
+      url: String(url),
+      title: String(titles[sIdx] || url),
+    }));
+  }
+  const docsOnMessage = restoreGeneratedDocumentsFromCloud(m.generatedDocuments);
+  if (docsOnMessage.length > 0) {
+    restoredMsg.generatedDocument = docsOnMessage[0];
+    restoredMsg.generatedDocuments = docsOnMessage;
+  }
+
+  const built = buildMessageCloudFields(restoredMsg, orderIndex);
+  syncedMessageSignatures.set(`${chatIdStr}/${safeMsgId}`, JSON.stringify(built));
+
+  if (registryDocsByChatAndMsg || registryDocsByMsgOnly) {
+    const registryMatches = [
+      ...(registryDocsByChatAndMsg?.get(`${chatIdStr}/${safeMsgId}`) || []),
+      ...(registryDocsByMsgOnly?.get(safeMsgId) || []),
+    ];
+    if (registryMatches.length > 0) {
+      const mergedDocs = mergeGeneratedArtifacts(docsOnMessage, registryMatches);
+      if (mergedDocs.length > 0) {
+        restoredMsg.generatedDocument = mergedDocs[0];
+        restoredMsg.generatedDocuments = mergedDocs;
+      }
     }
   }
 
-  const sessions = await Promise.all(
-    chatsSnap.docs.map(async (chatDoc): Promise<CloudChatSession> => {
-      const cData = chatDoc.data() as {
-        chatId?: string;
-        title?: string;
-        timestamp?: number;
-        isNewsChannel?: boolean;
-        isForexChannel?: boolean;
-        isPinned?: boolean;
-        pinnedAt?: number;
-      };
-      const chatIdStr = chatDoc.id;
-      const numericId = Number(cData.chatId || chatIdStr);
-      const sessionId = Number.isFinite(numericId) && numericId > 0 ? numericId : Date.now();
-      const title = String(cData.title || 'New Chat');
-      const timestamp = Number(cData.timestamp || sessionId);
-      const isNewsChannel = Boolean(cData.isNewsChannel);
-      const isForexChannel = Boolean(cData.isForexChannel);
-      const isPinned = Boolean(cData.isPinned);
-      const pinnedAt = isPinned ? Math.max(0, Number(cData.pinnedAt || 0)) : 0;
+  return restoredMsg;
+}
 
-      syncedChatSignatures.set(
-        chatIdStr,
-        JSON.stringify({
-          title: title.slice(0, 200),
-          timestamp: Math.max(0, timestamp),
-          isNewsChannel,
-          isForexChannel,
-          isPinned,
-          pinnedAt,
-        })
+export async function fetchUserChatsFromCloud(
+  uid: string,
+  options?: { limitCount?: number }
+): Promise<CloudChatSession[]> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return [];
+  ensureCacheForUid(uid);
+
+  const safeLimit = Math.min(50, Math.max(10, Math.floor(options?.limitCount || MAX_CHATS_METADATA_LIMIT)));
+  let chatsSnap;
+  if (!chatTimestampIndexUnavailable) {
+    try {
+      const orderedQ = query(
+        collection(db, 'chats'),
+        where('userId', '==', uid),
+        orderBy('timestamp', 'desc'),
+        limit(safeLimit)
       );
+      chatsSnap = await getDocs(orderedQ);
+    } catch (error) {
+      if (isMissingIndexError(error)) {
+        chatTimestampIndexUnavailable = true;
+      } else {
+        handleFirestoreError(error, OperationType.LIST, 'chats');
+      }
+    }
+  }
 
-      const msgsPath = `chats/${chatIdStr}/messages`;
-      const msgsQ = query(collection(db, 'chats', chatIdStr, 'messages'), where('userId', '==', uid));
-      let msgsSnap;
-      try {
-        msgsSnap = await getDocs(msgsQ);
-      } catch (error) {
+  if (!chatsSnap) {
+    const fallbackQ = query(collection(db, 'chats'), where('userId', '==', uid), limit(safeLimit));
+    try {
+      chatsSnap = await getDocs(fallbackQ);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'chats');
+    }
+  }
+
+  const sessions: CloudChatSession[] = chatsSnap.docs.map((chatDoc): CloudChatSession => {
+    const cData = chatDoc.data() as {
+      chatId?: string;
+      title?: string;
+      timestamp?: number;
+      isNewsChannel?: boolean;
+      isForexChannel?: boolean;
+      isPinned?: boolean;
+      pinnedAt?: number;
+    };
+    const chatIdStr = chatDoc.id;
+    const numericId = Number(cData.chatId || chatIdStr);
+    const sessionId = Number.isFinite(numericId) && numericId > 0 ? numericId : Date.now();
+    const title = String(cData.title || 'New Chat');
+    const timestamp = Number(cData.timestamp || sessionId);
+    const isNewsChannel = Boolean(cData.isNewsChannel);
+    const isForexChannel = Boolean(cData.isForexChannel);
+    const isPinned = Boolean(cData.isPinned);
+    const pinnedAt = isPinned ? Math.max(0, Number(cData.pinnedAt || 0)) : 0;
+
+    syncedChatSignatures.set(
+      chatIdStr,
+      JSON.stringify({
+        title: title.slice(0, 200),
+        timestamp: Math.max(0, timestamp),
+        isNewsChannel,
+        isForexChannel,
+        isPinned,
+        pinnedAt,
+      })
+    );
+
+    const barrierMs = getChannelClearedBarrierMs(uid, chatIdStr);
+    const isClearedChannel = barrierMs > 0 && timestamp <= barrierMs;
+    if (isClearedChannel) {
+      loadedChatMetaMap.set(chatIdStr, {
+        loaded: true,
+        hasMore: false,
+        oldestOrderIndex: null,
+        highestOrderIndex: -1,
+        loadedAtMs: Date.now(),
+        chatTimestamp: timestamp,
+      });
+    }
+
+    // Metadata-only on boot/refresh: messages are lazy-loaded when the user opens a specific chat
+    return {
+      id: sessionId,
+      title,
+      messages: [],
+      timestamp,
+      messagesLoaded: isClearedChannel ? true : false,
+      hasMoreOlderMessages: false,
+      ...(isNewsChannel ? { isNewsChannel: true } : {}),
+      ...(isForexChannel ? { isForexChannel: true } : {}),
+      ...(isPinned ? { isPinned: true, pinnedAt } : {}),
+    };
+  });
+
+  return sessions.sort((a, b) => (b.timestamp || b.id) - (a.timestamp || a.id));
+}
+
+export interface FetchChatMessagesResult {
+  messages: CloudChatMessage[];
+  hasMore: boolean;
+  oldestOrderIndex: number | null;
+  highestOrderIndex: number;
+  fromCache: boolean;
+}
+
+export async function fetchChatMessagesFromCloud(
+  uid: string,
+  chatId: string | number,
+  options?: {
+    limitCount?: number;
+    beforeOrderIndex?: number | null;
+    forceRefresh?: boolean;
+    chatTimestamp?: number;
+    includeGeneratedDocsRegistry?: boolean;
+  }
+): Promise<FetchChatMessagesResult> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) {
+    return { messages: [], hasMore: false, oldestOrderIndex: null, highestOrderIndex: -1, fromCache: true };
+  }
+  ensureCacheForUid(uid);
+
+  const chatIdStr = toSafeFirestoreId(chatId);
+  const limitCount = Math.min(60, Math.max(10, Math.floor(options?.limitCount || DEFAULT_MESSAGES_PAGE_SIZE)));
+  const isPaginatingOlder =
+    typeof options?.beforeOrderIndex === 'number' && Number.isFinite(options.beforeOrderIndex);
+  const remoteTs = Math.max(0, Number(options?.chatTimestamp || 0));
+
+  // Respect permanent clear barrier for News/Forex channels so refreshes do ZERO extra reads
+  const barrierMs = getChannelClearedBarrierMs(uid, chatIdStr);
+  if (barrierMs > 0 && remoteTs > 0 && remoteTs <= barrierMs && !isPaginatingOlder) {
+    loadedChatMetaMap.set(chatIdStr, {
+      loaded: true,
+      hasMore: false,
+      oldestOrderIndex: null,
+      highestOrderIndex: -1,
+      loadedAtMs: Date.now(),
+      chatTimestamp: remoteTs,
+    });
+    return { messages: [], hasMore: false, oldestOrderIndex: null, highestOrderIndex: -1, fromCache: true };
+  }
+
+  const cachedMeta = loadedChatMetaMap.get(chatIdStr);
+  if (
+    !isPaginatingOlder &&
+    !options?.forceRefresh &&
+    cachedMeta?.loaded &&
+    (remoteTs === 0 || remoteTs <= cachedMeta.chatTimestamp)
+  ) {
+    return {
+      messages: [],
+      hasMore: cachedMeta.hasMore,
+      oldestOrderIndex: cachedMeta.oldestOrderIndex,
+      highestOrderIndex: cachedMeta.highestOrderIndex,
+      fromCache: true,
+    };
+  }
+
+  const msgsPath = `chats/${chatIdStr}/messages`;
+  let docsRaw: Array<{ id: string; data: () => Record<string, any> }> = [];
+  let hasMore = false;
+
+  if (!messageOrderIndexUnavailable) {
+    try {
+      const qConstraints: any[] = [
+        where('userId', '==', uid),
+        orderBy('orderIndex', 'desc'),
+      ];
+      if (isPaginatingOlder) {
+        qConstraints.push(startAfter(Math.floor(options!.beforeOrderIndex!)));
+      }
+      qConstraints.push(limit(limitCount + 1));
+      const msgsQ = query(collection(db, 'chats', chatIdStr, 'messages'), ...qConstraints);
+      const snap = await getDocs(msgsQ);
+      hasMore = snap.docs.length > limitCount;
+      docsRaw = (hasMore ? snap.docs.slice(0, limitCount) : snap.docs) as any;
+    } catch (error) {
+      if (isMissingIndexError(error)) {
+        messageOrderIndexUnavailable = true;
+      } else {
         handleFirestoreError(error, OperationType.LIST, msgsPath);
       }
+    }
+  }
 
-      const sortedMsgDocs = [...msgsSnap.docs].sort((a, b) => {
+  if (messageOrderIndexUnavailable) {
+    try {
+      // Bounded fallback when composite index (userId + orderIndex desc) isn't created yet
+      const fallbackQ = query(collection(db, 'chats', chatIdStr, 'messages'), where('userId', '==', uid), limit(150));
+      const snap = await getDocs(fallbackQ);
+      const sortedAll = [...snap.docs].sort((a, b) => {
         const orderA = Number((a.data() as any)?.orderIndex ?? 0);
         const orderB = Number((b.data() as any)?.orderIndex ?? 0);
         return orderA - orderB;
       });
+      const filtered = isPaginatingOlder
+        ? sortedAll.filter((d) => Number((d.data() as any)?.orderIndex ?? 0) < options!.beforeOrderIndex!)
+        : sortedAll;
+      hasMore = filtered.length > limitCount;
+      docsRaw = (hasMore ? filtered.slice(filtered.length - limitCount) : filtered) as any;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, msgsPath);
+    }
+  }
 
-      const messages: CloudChatMessage[] = sortedMsgDocs.map((mDoc, idx) => {
-        const m = mDoc.data() as Record<string, any>;
-        const msgId = String(m.messageId || mDoc.id);
-        const safeMsgId = toSafeFirestoreId(msgId);
-        const sender: 'user' | 'kevin' = m.sender === 'user' ? 'user' : 'kevin';
-        const status: 'sent' | 'delivered' | 'read' =
-          m.status === 'sent' || m.status === 'delivered' ? m.status : 'read';
+  let registryDocsByChatAndMsg: Map<string, GeneratedDocumentArtifact[]> | undefined;
+  let registryDocsByMsgOnly: Map<string, GeneratedDocumentArtifact[]> | undefined;
+  if (options?.includeGeneratedDocsRegistry) {
+    const userGeneratedDocs = await fetchUserGeneratedDocumentsFromCloud(uid).catch(
+      () => [] as GeneratedDocumentArtifact[]
+    );
+    registryDocsByChatAndMsg = new Map();
+    registryDocsByMsgOnly = new Map();
+    for (const genDoc of userGeneratedDocs) {
+      const safeMsgId = genDoc.messageId ? toSafeFirestoreId(genDoc.messageId) : '';
+      const safeChatId = genDoc.chatId ? toSafeFirestoreId(genDoc.chatId) : '';
+      if (safeChatId && safeMsgId) {
+        const key = `${safeChatId}/${safeMsgId}`;
+        registryDocsByChatAndMsg.set(key, [...(registryDocsByChatAndMsg.get(key) || []), genDoc]);
+      } else if (safeMsgId) {
+        registryDocsByMsgOnly.set(safeMsgId, [...(registryDocsByMsgOnly.get(safeMsgId) || []), genDoc]);
+      }
+    }
+  }
 
-        const restoredMsg: CloudChatMessage = {
-          id: msgId,
-          text: String(m.text || ''),
-          sender,
-          timestamp: String(m.timestamp || ''),
-          status,
-        };
+  // Sort chronologically ascending by orderIndex for UI display
+  const sortedAsc = [...docsRaw].sort((a, b) => {
+    const orderA = Number((a.data() as any)?.orderIndex ?? 0);
+    const orderB = Number((b.data() as any)?.orderIndex ?? 0);
+    return orderA - orderB;
+  });
 
-        if (typeof m.imageUrl === 'string' && m.imageUrl) {
-          restoredMsg.image = m.imageUrl;
-        }
-        if (typeof m.docName === 'string' && m.docName) {
-          restoredMsg.document = {
-            type: (m.docType as any) || 'pdf',
-            name: m.docName,
-            size: String(m.docSize || ''),
-            title: typeof m.docTitle === 'string' ? m.docTitle : undefined,
-            format: (m.docFormat as any) || undefined,
-          };
-        }
-        if (Array.isArray(m.sourceUrls) && m.sourceUrls.length > 0) {
-          const titles = Array.isArray(m.sourceTitles) ? m.sourceTitles : [];
-          restoredMsg.sources = m.sourceUrls.map((url: string, sIdx: number) => ({
-            url: String(url),
-            title: String(titles[sIdx] || url),
-          }));
-        }
-        const docsOnMessage = restoreGeneratedDocumentsFromCloud(m.generatedDocuments);
-        if (docsOnMessage.length > 0) {
-          restoredMsg.generatedDocument = docsOnMessage[0];
-          restoredMsg.generatedDocuments = docsOnMessage;
-        }
-
-        // Signature tracks exact state stored inside the message document so recovery backfill stays accurate
-        const built = buildMessageCloudFields(restoredMsg, Number(m.orderIndex ?? idx));
-        syncedMessageSignatures.set(
-          `${chatIdStr}/${safeMsgId}`,
-          JSON.stringify(built)
-        );
-
-        const registryMatches = [
-          ...(registryDocsByChatAndMsg.get(`${chatIdStr}/${safeMsgId}`) || []),
-          ...(registryDocsByMsgOnly.get(safeMsgId) || []),
-        ];
-        if (registryMatches.length > 0) {
-          const mergedDocs = mergeGeneratedArtifacts(docsOnMessage, registryMatches);
-          if (mergedDocs.length > 0) {
-            restoredMsg.generatedDocument = mergedDocs[0];
-            restoredMsg.generatedDocuments = mergedDocs;
-          }
-        }
-
-        return restoredMsg;
-      });
-
-      return {
-        id: sessionId,
-        title,
-        messages,
-        timestamp,
-        ...(isNewsChannel ? { isNewsChannel: true } : {}),
-        ...(isForexChannel ? { isForexChannel: true } : {}),
-        ...(isPinned ? { isPinned: true, pinnedAt } : {}),
-      };
-    })
+  const messages: CloudChatMessage[] = sortedAsc.map((mDoc, idx) =>
+    hydrateMessageDocWithRegistry(
+      chatIdStr,
+      mDoc.id,
+      mDoc.data() as Record<string, any>,
+      idx,
+      registryDocsByChatAndMsg,
+      registryDocsByMsgOnly
+    )
   );
 
-  return sessions.sort((a, b) => (b.timestamp || b.id) - (a.timestamp || a.id));
+  const oldestOrderIndex =
+    messages.length > 0
+      ? messages.reduce((min, m) => Math.min(min, Number(m.orderIndex ?? 0)), Number(messages[0].orderIndex ?? 0))
+      : cachedMeta?.oldestOrderIndex ?? null;
+  const highestOrderIndex = Math.max(
+    cachedMeta?.highestOrderIndex ?? -1,
+    messages.reduce((max, m) => Math.max(max, Number(m.orderIndex ?? 0)), -1)
+  );
+
+  loadedChatMetaMap.set(chatIdStr, {
+    loaded: true,
+    hasMore,
+    oldestOrderIndex,
+    highestOrderIndex,
+    loadedAtMs: Date.now(),
+    chatTimestamp: Math.max(remoteTs, cachedMeta?.chatTimestamp || 0),
+  });
+
+  return {
+    messages,
+    hasMore,
+    oldestOrderIndex,
+    highestOrderIndex,
+    fromCache: false,
+  };
 }
 
 export function mergeCloudAndLocalChatSessions(
@@ -1688,6 +1984,37 @@ export function mergeCloudAndLocalChatSessions(
     const localChat = localByChatId.get(chatIdStr);
     if (!localChat) {
       mergedSessions.push(cloudChat);
+      continue;
+    }
+
+    const barrierMs = getChannelClearedBarrierMs(uid, chatIdStr);
+    const isClearedByBarrier = barrierMs > 0 && (cloudChat.timestamp || 0) <= barrierMs;
+
+    // If cloud chat is metadata-only (messages not fetched on boot/refresh), keep cached local messages intact
+    // unless a permanent clear barrier explicitly wiped this channel.
+    if (cloudChat.messagesLoaded === false) {
+      const preservedLocalMessages = isClearedByBarrier
+        ? []
+        : Array.isArray(localChat.messages)
+          ? localChat.messages
+          : [];
+      const isChatPending = Boolean(pending.pendingChats[chatIdStr]);
+      const useLocalTitle =
+        isChatPending &&
+        localChat.title &&
+        localChat.title !== 'New Chat' &&
+        cloudChat.title === 'New Chat';
+
+      mergedSessions.push({
+        ...cloudChat,
+        title: useLocalTitle ? localChat.title : cloudChat.title,
+        timestamp: Math.max(cloudChat.timestamp || 0, isChatPending ? localChat.timestamp || 0 : 0),
+        messages: preservedLocalMessages,
+        messagesLoaded: isClearedByBarrier ? true : Boolean(localChat.messagesLoaded),
+        hasMoreOlderMessages: Boolean(localChat.hasMoreOlderMessages),
+        oldestOrderIndex: localChat.oldestOrderIndex,
+        highestOrderIndex: localChat.highestOrderIndex,
+      });
       continue;
     }
 
@@ -1734,7 +2061,7 @@ export function mergeCloudAndLocalChatSessions(
       const msgIdStr = toSafeFirestoreId(localMsg.id);
       if (seenMsgIds.has(msgIdStr)) continue;
       const isMsgPending = Boolean(pending.pendingMessages[`${chatIdStr}/${msgIdStr}`]);
-      if (isMsgPending || includeUnsynced) {
+      if (!isClearedByBarrier && (isMsgPending || includeUnsynced)) {
         mergedMessages.push(localMsg);
         seenMsgIds.add(msgIdStr);
         hasPendingLocalChanges = true;
@@ -1753,6 +2080,13 @@ export function mergeCloudAndLocalChatSessions(
       title: useLocalTitle ? localChat.title : cloudChat.title,
       timestamp: Math.max(cloudChat.timestamp || 0, isChatPending ? localChat.timestamp || 0 : 0),
       messages: mergedMessages,
+      messagesLoaded: true,
+      hasMoreOlderMessages: Boolean(cloudChat.hasMoreOlderMessages ?? localChat.hasMoreOlderMessages),
+      oldestOrderIndex: cloudChat.oldestOrderIndex ?? localChat.oldestOrderIndex,
+      highestOrderIndex: Math.max(
+        cloudChat.highestOrderIndex ?? -1,
+        localChat.highestOrderIndex ?? -1
+      ),
     });
   }
 
@@ -2026,11 +2360,28 @@ function buildOpsForChatSessions(
       });
     }
 
+    // Never overwrite/re-index messages for a metadata-only session whose messages haven't been loaded yet
+    if (session.messagesLoaded === false) {
+      continue;
+    }
+
+    let nextOrderCursor = Math.max(
+      session.highestOrderIndex ?? -1,
+      session.messages.reduce((max, m) => Math.max(max, typeof m.orderIndex === 'number' ? m.orderIndex : -1), -1),
+      loadedChatMetaMap.get(chatIdStr)?.highestOrderIndex ?? -1
+    );
+
     for (let idx = 0; idx < session.messages.length; idx++) {
       const msg = session.messages[idx];
       const msgIdStr = toSafeFirestoreId(msg.id);
       const cacheKey = `${chatIdStr}/${msgIdStr}`;
-      const built = buildMessageCloudFields(msg, idx);
+      const effectiveOrderIndex =
+        typeof msg.orderIndex === 'number' && Number.isFinite(msg.orderIndex) && msg.orderIndex >= 0
+          ? Math.floor(msg.orderIndex)
+          : session.hasMoreOlderMessages
+            ? ++nextOrderCursor
+            : idx;
+      const built = buildMessageCloudFields(msg, effectiveOrderIndex);
       const msgSig = JSON.stringify(built);
 
       if (syncedMessageSignatures.get(cacheKey) === msgSig) {
@@ -2657,6 +3008,112 @@ export async function deleteChatSessionFromCloud(
   });
 }
 
+export async function permanentlyClearChannelInCloud(
+  uid: string,
+  channelId: string | number,
+  options?: { title?: string; isNewsChannel?: boolean; isForexChannel?: boolean }
+): Promise<{ deletedCount: number; clearedAtMs: number }> {
+  const clearedAtMs = Date.now();
+  setChannelClearedBarrierMs(uid, channelId, clearedAtMs);
+
+  if (!uid || !VALID_ID_REGEX.test(uid)) return { deletedCount: 0, clearedAtMs };
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return { deletedCount: 0, clearedAtMs };
+
+  return enqueueChatMutation(uid, async () => {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return { deletedCount: 0, clearedAtMs };
+    ensureCacheForUid(uid);
+
+    const chatIdStr = toSafeFirestoreId(channelId);
+    const chatRef = doc(db, 'chats', chatIdStr);
+    const msgsCol = collection(db, 'chats', chatIdStr, 'messages');
+
+    // Step 1: Delete ALL message docs under chats/{channelId}/messages in chunked batches (<= 400)
+    // BEFORE updating the parent chats/{channelId} doc so firestore.rules ownership get() passes cleanly.
+    let deletedCount = 0;
+    const MAX_LOOP_ITERATIONS = 50; // Safety ceiling: up to 20,000 messages
+    for (let iter = 0; iter < MAX_LOOP_ITERATIONS; iter++) {
+      const batchQ = query(msgsCol, where('userId', '==', uid), limit(MAX_BATCH_OPS));
+      let snap;
+      try {
+        snap = await getDocs(batchQ);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, `chats/${chatIdStr}/messages`);
+      }
+      if (!snap || snap.empty) break;
+
+      const msgOps: PendingBatchOp[] = snap.docs.map((mDoc) => ({
+        type: 'delete',
+        ref: mDoc.ref,
+        onSuccess: () => syncedMessageSignatures.delete(`${chatIdStr}/${mDoc.id}`),
+      }));
+      await commitDeletesResilient(msgOps, OperationType.DELETE, `chats/${chatIdStr}/messages`);
+      deletedCount += snap.docs.length;
+      if (snap.docs.length < MAX_BATCH_OPS) break;
+    }
+
+    // Step 2: Update parent channel doc (keep channel record in Firestore with fresh cleared timestamp)
+    const safeTitle = String(options?.title || (options?.isNewsChannel ? 'Amakuru ya Izi AI' : 'Forex Market Updates')).slice(0, 200);
+    const isNewsChannel = Boolean(options?.isNewsChannel);
+    const isForexChannel = Boolean(options?.isForexChannel);
+    try {
+      const chatSnap = await getDoc(chatRef);
+      if (chatSnap.exists()) {
+        const updatePayload: Record<string, unknown> = {
+          title: safeTitle,
+          timestamp: clearedAtMs,
+          isNewsChannel,
+          ...(isForexChannel ? { isForexChannel: true } : {}),
+          isPinned: false,
+          pinnedAt: 0,
+          updatedAt: serverTimestamp(),
+        };
+        await updateDoc(chatRef, updatePayload);
+        syncedChatSignatures.set(
+          chatIdStr,
+          JSON.stringify({
+            title: safeTitle,
+            timestamp: clearedAtMs,
+            isNewsChannel,
+            isForexChannel,
+            isPinned: false,
+            pinnedAt: 0,
+          })
+        );
+      } else {
+        syncedChatSignatures.delete(chatIdStr);
+      }
+    } catch (err) {
+      console.warn(`Channel parent doc update warning after clear (${chatIdStr}):`, err);
+    }
+
+    // Step 3: Clear local caches, signatures, pending entries & record clear barrier
+    for (const key of Array.from(syncedMessageSignatures.keys())) {
+      if (key.startsWith(`${chatIdStr}/`)) {
+        syncedMessageSignatures.delete(key);
+      }
+    }
+    const pendingSnap = readPendingSyncStorage(uid);
+    const keysToClear = Object.keys(pendingSnap.pendingMessages).filter((k) =>
+      k.startsWith(`${chatIdStr}/`)
+    );
+    clearPendingCloudSyncEntries(uid, {
+      chatIds: [chatIdStr],
+      messageKeys: keysToClear,
+    });
+    setChannelClearedBarrierMs(uid, chatIdStr, clearedAtMs);
+    loadedChatMetaMap.set(chatIdStr, {
+      loaded: true,
+      hasMore: false,
+      oldestOrderIndex: null,
+      highestOrderIndex: -1,
+      loadedAtMs: Date.now(),
+      chatTimestamp: clearedAtMs,
+    });
+
+    return { deletedCount, clearedAtMs };
+  });
+}
+
 export async function clearAllUserChatsInCloud(
   uid: string,
   options?: { localSessions?: CloudChatSession[]; moveToTrash?: boolean; clearTrashToo?: boolean }
@@ -2872,7 +3329,14 @@ export function subscribeToUserChatsInCloud(
   if (!uid || !VALID_ID_REGEX.test(uid)) return () => {};
   ensureCacheForUid(uid);
 
-  const chatsQ = query(collection(db, 'chats'), where('userId', '==', uid));
+  const chatsQ = !chatTimestampIndexUnavailable
+    ? query(
+        collection(db, 'chats'),
+        where('userId', '==', uid),
+        orderBy('timestamp', 'desc'),
+        limit(MAX_CHATS_METADATA_LIMIT)
+      )
+    : query(collection(db, 'chats'), where('userId', '==', uid), limit(MAX_CHATS_METADATA_LIMIT));
   let isInitialSnapshot = true;
 
   return onSnapshot(
@@ -2883,28 +3347,30 @@ export function subscribeToUserChatsInCloud(
         return;
       }
       if (snap.metadata.hasPendingWrites) return;
-      if (snap.docChanges().length === 0) return;
+      const changes = snap.docChanges();
+      if (changes.length === 0) return;
 
-      const hasDiff =
-        snap.docs.length !== syncedChatSignatures.size ||
-        snap.docs.some((chatDoc) => {
-          const cData = chatDoc.data() as {
-            title?: string;
-            timestamp?: number;
-            isNewsChannel?: boolean;
-            isForexChannel?: boolean;
-            isPinned?: boolean;
-            pinnedAt?: number;
-          };
-          const title = String(cData.title || 'New Chat').slice(0, 200);
-          const timestamp = Math.max(0, Number(cData.timestamp || chatDoc.id) || 0);
-          const isNewsChannel = Boolean(cData.isNewsChannel);
-          const isForexChannel = Boolean(cData.isForexChannel);
-          const isPinned = Boolean(cData.isPinned);
-          const pinnedAt = isPinned ? Math.max(0, Number(cData.pinnedAt || 0)) : 0;
-          const sig = JSON.stringify({ title, timestamp, isNewsChannel, isForexChannel, isPinned, pinnedAt });
-          return syncedChatSignatures.get(chatDoc.id) !== sig;
-        });
+      const hasDiff = changes.some((change) => {
+        if (change.type === 'removed') {
+          return syncedChatSignatures.has(change.doc.id);
+        }
+        const cData = change.doc.data() as {
+          title?: string;
+          timestamp?: number;
+          isNewsChannel?: boolean;
+          isForexChannel?: boolean;
+          isPinned?: boolean;
+          pinnedAt?: number;
+        };
+        const title = String(cData.title || 'New Chat').slice(0, 200);
+        const timestamp = Math.max(0, Number(cData.timestamp || change.doc.id) || 0);
+        const isNewsChannel = Boolean(cData.isNewsChannel);
+        const isForexChannel = Boolean(cData.isForexChannel);
+        const isPinned = Boolean(cData.isPinned);
+        const pinnedAt = isPinned ? Math.max(0, Number(cData.pinnedAt || 0)) : 0;
+        const sig = JSON.stringify({ title, timestamp, isNewsChannel, isForexChannel, isPinned, pinnedAt });
+        return syncedChatSignatures.get(change.doc.id) !== sig;
+      });
 
       if (hasDiff) {
         onRemoteChange();
@@ -2912,6 +3378,10 @@ export function subscribeToUserChatsInCloud(
     },
     (error) => {
       if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+      if (isMissingIndexError(error)) {
+        chatTimestampIndexUnavailable = true;
+        return;
+      }
       try {
         handleFirestoreError(error, OperationType.LIST, 'chats');
       } catch (wrappedErr) {

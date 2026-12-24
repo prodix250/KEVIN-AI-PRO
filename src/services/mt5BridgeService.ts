@@ -305,6 +305,19 @@ export interface Mt5AutoAgentLogEntry {
   event: string;
   symbol?: string;
   detail: string;
+  data?: Record<string, unknown>;
+}
+
+export interface Mt5AgentNewsPost {
+  id: string;
+  dedupKey: string;
+  timestampMs: number;
+  time: string;
+  event: string;
+  symbol?: string;
+  detail: string;
+  data?: Record<string, unknown>;
+  body: string;
 }
 
 export interface Mt5AutoAgentStatus {
@@ -330,6 +343,50 @@ export async function startAutoAgent(
   });
 }
 
+export async function saveAgentConfig(
+  config: Mt5AutoAgentStartPayload
+): Promise<{ supported: boolean; status?: Mt5AutoAgentStatus }> {
+  const baseUrl = getStoredMt5BridgeUrl();
+  if (!baseUrl) {
+    return { supported: false };
+  }
+  const token = getStoredMt5BridgeToken();
+  const url = `${baseUrl}/agent/config`;
+  const headers = new Headers({ 'Content-Type': 'application/json' });
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(config),
+      signal: controller.signal,
+    });
+    if (res.status === 404 || res.status === 405) {
+      return { supported: false };
+    }
+    if (!res.ok) {
+      const errorBody = await res.text().catch(() => '');
+      throw new Error(`MT5 Bridge error (${res.status}): ${errorBody || res.statusText}`);
+    }
+    const data = await res.json().catch(() => undefined);
+    return { supported: true, status: data as Mt5AutoAgentStatus | undefined };
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error('MT5 Bridge config save timed out.');
+    }
+    if (err instanceof TypeError && err.message.includes('Failed to fetch')) {
+      return { supported: false };
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 export async function stopAutoAgent(): Promise<Mt5AutoAgentStatus> {
   return requestMt5Bridge<Mt5AutoAgentStatus>('/agent/stop', {
     method: 'POST',
@@ -339,7 +396,100 @@ export async function stopAutoAgent(): Promise<Mt5AutoAgentStatus> {
 
 export const MT5_AGENT_LOGS_STORAGE_KEY = 'izi_ai_mt5_agent_logs_v1';
 export const MT5_AGENT_LAST_READ_STORAGE_KEY = 'izi_ai_mt5_agent_last_read_key_v1';
+export const MT5_AGENT_SORT_PREF_KEY = 'izi_ai_mt5_agent_sort_order_v1';
+export const MT5_AGENT_SORT_EVENT = 'iziMt5AgentSortChanged';
 export const MT5_AGENT_MAX_LOGS = 200;
+
+export const MT5_AGENT_NEWS_POSTS_STORAGE_KEY = 'izi_ai_mt5_agent_news_posts_v1';
+export const MT5_AGENT_MAX_NEWS_POSTS = 100;
+export const MT5_AGENT_POST_IN_CHAT_PREF_KEY = 'izi_ai_mt5_agent_post_in_chat_v1';
+export const MT5_AGENT_SHOW_HOLD_PREF_KEY = 'izi_ai_mt5_agent_show_hold_v1';
+export const MT5_AGENT_PREFS_EVENT = 'iziMt5AgentPrefsChanged';
+
+export interface Mt5AgentPrefsDetail {
+  postInChat?: boolean;
+  showHold?: boolean;
+}
+
+function sanitizeMt5AgentLogData(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const src = raw as Record<string, unknown>;
+  const cleaned: Record<string, unknown> = {};
+  let hasAny = false;
+  for (const [k, v] of Object.entries(src)) {
+    if (v === null || v === undefined) continue;
+    const t = typeof v;
+    if (t === 'string' || t === 'boolean') {
+      cleaned[k] = v;
+      hasAny = true;
+    } else if (t === 'number' && Number.isFinite(v as number)) {
+      cleaned[k] = v;
+      hasAny = true;
+    }
+  }
+  return hasAny ? cleaned : undefined;
+}
+
+export function getMt5AgentSortOrder(): 'desc' | 'asc' {
+  try {
+    const saved = localStorage.getItem(MT5_AGENT_SORT_PREF_KEY);
+    if (saved === 'asc' || saved === 'desc') return saved;
+  } catch {}
+  return 'desc';
+}
+
+export function setMt5AgentSortOrder(order: 'desc' | 'asc'): void {
+  try {
+    localStorage.setItem(MT5_AGENT_SORT_PREF_KEY, order);
+  } catch {}
+  try {
+    window.dispatchEvent(new CustomEvent<'desc' | 'asc'>(MT5_AGENT_SORT_EVENT, { detail: order }));
+  } catch {}
+}
+
+export function getMt5AgentPostInChatPref(): boolean {
+  try {
+    const saved = localStorage.getItem(MT5_AGENT_POST_IN_CHAT_PREF_KEY);
+    if (saved === 'false' || saved === '0') return false;
+    if (saved === 'true' || saved === '1') return true;
+  } catch {}
+  return true;
+}
+
+export function setMt5AgentPostInChatPref(value: boolean): void {
+  try {
+    localStorage.setItem(MT5_AGENT_POST_IN_CHAT_PREF_KEY, value ? 'true' : 'false');
+  } catch {}
+  try {
+    window.dispatchEvent(
+      new CustomEvent<Mt5AgentPrefsDetail>(MT5_AGENT_PREFS_EVENT, {
+        detail: { postInChat: value },
+      })
+    );
+  } catch {}
+}
+
+export function getMt5AgentShowHoldPref(): boolean {
+  try {
+    const saved = localStorage.getItem(MT5_AGENT_SHOW_HOLD_PREF_KEY);
+    if (saved === 'false' || saved === '0') return false;
+    if (saved === 'true' || saved === '1') return true;
+  } catch {}
+  return true;
+}
+
+export function setMt5AgentShowHoldPref(value: boolean): void {
+  try {
+    localStorage.setItem(MT5_AGENT_SHOW_HOLD_PREF_KEY, value ? 'true' : 'false');
+  } catch {}
+  try {
+    window.dispatchEvent(
+      new CustomEvent<Mt5AgentPrefsDetail>(MT5_AGENT_PREFS_EVENT, {
+        detail: { showHold: value },
+      })
+    );
+  } catch {}
+}
 
 export function buildMt5AgentLogKey(entry: Mt5AutoAgentLogEntry): string {
   return `${entry.time ?? ''}|${entry.event ?? ''}|${entry.symbol ?? ''}|${entry.detail ?? ''}`;
@@ -351,9 +501,19 @@ export function loadLocalMt5AgentLogs(): Mt5AutoAgentLogEntry[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    const valid = parsed.filter(
-      (item) => item && typeof item === 'object' && typeof item.event === 'string'
-    );
+    const valid: Mt5AutoAgentLogEntry[] = parsed
+      .filter((item) => item && typeof item === 'object' && typeof item.event === 'string')
+      .map((item) => {
+        const sanitizedData = sanitizeMt5AgentLogData(item.data);
+        const entry: Mt5AutoAgentLogEntry = {
+          time: String(item.time ?? ''),
+          event: String(item.event ?? ''),
+          symbol: item.symbol ? String(item.symbol) : undefined,
+          detail: String(item.detail ?? ''),
+        };
+        if (sanitizedData) entry.data = sanitizedData;
+        return entry;
+      });
     // Sort strictly newest-first by parsed date/time
     valid.sort((a, b) => {
       const da = parseMt5BridgeTimestamp(a.time)?.getTime() ?? 0;
@@ -368,49 +528,209 @@ export function loadLocalMt5AgentLogs(): Mt5AutoAgentLogEntry[] {
 
 export function mergeLocalMt5AgentLogs(
   incoming: Mt5AutoAgentLogEntry[]
-): { logs: Mt5AutoAgentLogEntry[]; addedCount: number; latestKey: string } {
+): {
+  logs: Mt5AutoAgentLogEntry[];
+  addedLogs: Mt5AutoAgentLogEntry[];
+  addedCount: number;
+  latestKey: string;
+} {
   const existing = loadLocalMt5AgentLogs();
-  const seen = new Set<string>(existing.map(buildMt5AgentLogKey));
+  const byKey = new Map<string, number>();
+  existing.forEach((item, idx) => byKey.set(buildMt5AgentLogKey(item), idx));
   const merged = [...existing];
+  const addedLogs: Mt5AutoAgentLogEntry[] = [];
   let addedCount = 0;
+  let updatedExistingData = false;
 
   if (Array.isArray(incoming)) {
     for (const entry of incoming) {
       if (!entry || typeof entry !== 'object' || typeof entry.event !== 'string') continue;
       const key = buildMt5AgentLogKey(entry);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      merged.push({
+      const sanitizedData = sanitizeMt5AgentLogData(entry.data);
+      const existingIdx = byKey.get(key);
+      if (existingIdx !== undefined) {
+        if (sanitizedData && !merged[existingIdx].data) {
+          merged[existingIdx] = { ...merged[existingIdx], data: sanitizedData };
+          updatedExistingData = true;
+        }
+        continue;
+      }
+      const normalized: Mt5AutoAgentLogEntry = {
         time: String(entry.time ?? ''),
         event: String(entry.event ?? ''),
         symbol: entry.symbol ? String(entry.symbol) : undefined,
         detail: String(entry.detail ?? ''),
-      });
+      };
+      if (sanitizedData) normalized.data = sanitizedData;
+      byKey.set(key, merged.length);
+      merged.push(normalized);
+      addedLogs.push(normalized);
       addedCount += 1;
     }
   }
 
-  // Sort strictly newest-first before capping, then reverse back to chronological for storage
+  // Sort strictly chronological oldest-first before capping
   merged.sort((a, b) => {
     const da = parseMt5BridgeTimestamp(a.time)?.getTime() ?? 0;
     const db = parseMt5BridgeTimestamp(b.time)?.getTime() ?? 0;
-    return da - db; // chronological oldest first for array storage
+    return da - db;
   });
 
   const capped = merged.slice(-MT5_AGENT_MAX_LOGS);
-  if (addedCount > 0) {
+  if (addedCount > 0 || updatedExistingData) {
     try {
       localStorage.setItem(MT5_AGENT_LOGS_STORAGE_KEY, JSON.stringify(capped));
     } catch {}
   }
   const latestKey = capped.length > 0 ? buildMt5AgentLogKey(capped[capped.length - 1]) : '';
-  return { logs: capped, addedCount, latestKey };
+  return { logs: capped, addedLogs, addedCount, latestKey };
 }
 
 export function clearLocalMt5AgentLogs(): void {
   try {
     localStorage.removeItem(MT5_AGENT_LOGS_STORAGE_KEY);
     localStorage.removeItem(MT5_AGENT_LAST_READ_STORAGE_KEY);
+  } catch {}
+}
+
+function hashAgentKeyShort(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+/**
+ * Loads MT5 Agent Pro-Trader analysis posts strictly from localStorage.
+ * ZERO Firestore reads or writes.
+ */
+export function loadLocalMt5AgentNewsPosts(): Mt5AgentNewsPost[] {
+  try {
+    const raw = localStorage.getItem(MT5_AGENT_NEWS_POSTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const valid: Mt5AgentNewsPost[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object' || typeof item.event !== 'string') continue;
+      const dedupKey =
+        typeof item.dedupKey === 'string' && item.dedupKey
+          ? item.dedupKey
+          : buildMt5AgentLogKey({
+              time: String(item.time ?? ''),
+              event: String(item.event ?? ''),
+              symbol: item.symbol ? String(item.symbol) : undefined,
+              detail: String(item.detail ?? ''),
+            });
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      const timeStr = String(item.time ?? '');
+      const parsedMs =
+        typeof item.timestampMs === 'number' && Number.isFinite(item.timestampMs) && item.timestampMs > 0
+          ? item.timestampMs
+          : (parseMt5BridgeTimestamp(timeStr)?.getTime() ?? 0);
+      const sanitizedData = sanitizeMt5AgentLogData(item.data);
+      const post: Mt5AgentNewsPost = {
+        id:
+          typeof item.id === 'string' && item.id
+            ? item.id
+            : `mt5_agent_post_${parsedMs}_${hashAgentKeyShort(dedupKey)}`,
+        dedupKey,
+        timestampMs: parsedMs,
+        time: timeStr,
+        event: String(item.event ?? ''),
+        symbol: item.symbol ? String(item.symbol) : undefined,
+        detail: String(item.detail ?? ''),
+        body: typeof item.body === 'string' ? item.body : '',
+      };
+      if (sanitizedData) post.data = sanitizedData;
+      valid.push(post);
+    }
+    valid.sort((a, b) => a.timestampMs - b.timestampMs);
+    return valid.slice(-MT5_AGENT_MAX_NEWS_POSTS);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Deduplicates by `time|event|symbol|detail`, builds rich analysis posts locally,
+ * caps at latest 100 entries, and saves strictly to device localStorage ONLY.
+ */
+export function appendLocalMt5AgentNewsPosts(
+  incoming: Mt5AutoAgentLogEntry[],
+  buildBody: (entry: Mt5AutoAgentLogEntry) => string
+): { posts: Mt5AgentNewsPost[]; addedCount: number } {
+  const existing = loadLocalMt5AgentNewsPosts();
+  const byKey = new Map<string, number>();
+  existing.forEach((p, idx) => byKey.set(p.dedupKey, idx));
+  const merged = [...existing];
+  let addedCount = 0;
+  let updatedData = false;
+
+  if (Array.isArray(incoming)) {
+    for (const rawEntry of incoming) {
+      if (!rawEntry || typeof rawEntry !== 'object' || typeof rawEntry.event !== 'string') continue;
+      const sanitizedData = sanitizeMt5AgentLogData(rawEntry.data);
+      const entry: Mt5AutoAgentLogEntry = {
+        time: String(rawEntry.time ?? ''),
+        event: String(rawEntry.event ?? ''),
+        symbol: rawEntry.symbol ? String(rawEntry.symbol) : undefined,
+        detail: String(rawEntry.detail ?? ''),
+      };
+      if (sanitizedData) entry.data = sanitizedData;
+
+      const dedupKey = buildMt5AgentLogKey(entry);
+      const existingIdx = byKey.get(dedupKey);
+      if (existingIdx !== undefined) {
+        if (sanitizedData && !merged[existingIdx].data) {
+          merged[existingIdx] = {
+            ...merged[existingIdx],
+            data: sanitizedData,
+            body: buildBody(entry),
+          };
+          updatedData = true;
+        }
+        continue;
+      }
+
+      const timestampMs = parseMt5BridgeTimestamp(entry.time)?.getTime() ?? Date.now();
+      const post: Mt5AgentNewsPost = {
+        id: `mt5_agent_post_${timestampMs}_${hashAgentKeyShort(dedupKey)}`,
+        dedupKey,
+        timestampMs,
+        time: entry.time,
+        event: entry.event,
+        symbol: entry.symbol,
+        detail: entry.detail,
+        body: buildBody(entry),
+      };
+      if (sanitizedData) post.data = sanitizedData;
+
+      byKey.set(dedupKey, merged.length);
+      merged.push(post);
+      addedCount += 1;
+    }
+  }
+
+  merged.sort((a, b) => a.timestampMs - b.timestampMs);
+  const capped = merged.slice(-MT5_AGENT_MAX_NEWS_POSTS);
+
+  if (addedCount > 0 || updatedData) {
+    try {
+      localStorage.setItem(MT5_AGENT_NEWS_POSTS_STORAGE_KEY, JSON.stringify(capped));
+    } catch {}
+  }
+
+  return { posts: capped, addedCount };
+}
+
+export function clearLocalMt5AgentNewsPosts(): void {
+  try {
+    localStorage.removeItem(MT5_AGENT_NEWS_POSTS_STORAGE_KEY);
   } catch {}
 }
 

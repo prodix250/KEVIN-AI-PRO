@@ -1,4 +1,4 @@
-export type DailyNewsSlotKey = 'morning_tech' | 'noon_world' | 'afternoon_sports_analysis' | 'evening_tech' | 'evening_rwanda';
+export type DailyNewsSlotKey = 'morning_tech' | 'afternoon_sports_analysis';
 
 export interface DailyNewsSlotMeta {
   key: DailyNewsSlotKey;
@@ -21,7 +21,7 @@ export interface DailyNewsBriefing {
   sources: Array<{ title: string; url: string; domain?: string }>;
   generatedAtMs: number;
   scheduledAtMs: number;
-  category: 'tech_ai' | 'world_sports' | 'sports_analysis' | 'showbiz' | 'rwanda_news';
+  category: 'tech_ai' | 'sports_analysis';
 }
 
 export const DAILY_NEWS_SLOTS: DailyNewsSlotMeta[] = [
@@ -35,15 +35,6 @@ export const DAILY_NEWS_SLOTS: DailyNewsSlotMeta[] = [
     emoji: '☀️💻',
   },
   {
-    key: 'noon_world',
-    hourKigali: 12,
-    minuteKigali: 0,
-    scheduledLabel: '12:00',
-    titleRw: "Amakuru y'Isi & Imikino (Saa Sita)",
-    categoryLabel: 'Isi & Sport',
-    emoji: '🌍⚽',
-  },
-  {
     key: 'afternoon_sports_analysis',
     hourKigali: 15,
     minuteKigali: 0,
@@ -51,24 +42,6 @@ export const DAILY_NEWS_SLOTS: DailyNewsSlotMeta[] = [
     titleRw: "Ubusesenguzi bw'Amakipe & Imikino yo ku Isi (Saa Cyenda)",
     categoryLabel: 'Ubusesenguzi bwa Siporo',
     emoji: '⚽📊',
-  },
-  {
-    key: 'evening_tech',
-    hourKigali: 18,
-    minuteKigali: 0,
-    scheduledLabel: '18:00',
-    titleRw: "Amakuru ya Showbiz & Imyidagaduro (Saa Kumi n'Ebyiri)",
-    categoryLabel: 'Showbiz & Entertainment',
-    emoji: '🎬🎤',
-  },
-  {
-    key: 'evening_rwanda',
-    hourKigali: 20,
-    minuteKigali: 0,
-    scheduledLabel: '20:00',
-    titleRw: "Amakuru yo mu Rwanda Hirya no Hino (Saa Mbiri)",
-    categoryLabel: 'Rwanda Hose',
-    emoji: '🇷🇼📰',
   },
 ];
 
