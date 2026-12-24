@@ -1,10 +1,12 @@
 import { resolveApiEndpoint } from './geminiService';
 
+export type InlineImageSourceLabel = 'Wikimedia Commons' | 'Wikipedia' | 'Openverse';
+
 export interface ResolvedInlineImage {
   url: string;
   previewUrl: string;
   caption: string;
-  sourceLabel: 'Wikimedia Commons' | 'Wikipedia';
+  sourceLabel: InlineImageSourceLabel;
   sourcePageUrl: string;
   title: string;
   mime: string;
@@ -24,7 +26,7 @@ interface CachedEntry {
 
 const INLINE_IMG_TITLE_PREFIX = 'inline-img:';
 const INLINE_IMG_PLACEHOLDER_ORIGIN = 'https://inline-img.izi.invalid/resolve';
-const STORAGE_CACHE_KEY = 'izi_ai_inline_images_v4';
+const STORAGE_CACHE_KEY = 'izi_ai_inline_images_v5';
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MEMORY_CACHE_MAX = 100;
 const STORAGE_CACHE_MAX = 60;
@@ -61,6 +63,21 @@ export function isSafeWikimediaUrl(rawUrl: string): boolean {
   try {
     const host = new URL(rawUrl).hostname.toLowerCase();
     return host === 'upload.wikimedia.org' || host === 'thumb.wikimedia.org';
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeInlineImageUrl(rawUrl: string): boolean {
+  if (!rawUrl || !/^https:\/\//i.test(rawUrl)) return false;
+  if (DISALLOWED_URL_RE.test(rawUrl)) return false;
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    if (host === 'upload.wikimedia.org' || host === 'thumb.wikimedia.org' || host.endsWith('.wikimedia.org')) return true;
+    if (host === 'api.openverse.org' || host.endsWith('.staticflickr.com') || host === 'live.staticflickr.com') return true;
+    if (host.endsWith('.si.edu') || host.endsWith('.metmuseum.org') || host.endsWith('.europeana.eu') || host.endsWith('.rijksmuseum.nl') || host.endsWith('.clevelandart.org') || host.endsWith('.wordpress.com')) return true;
+    if (host === 'localhost' || host === '127.0.0.1' || host.startsWith('192.168.') || host.startsWith('10.') || host.endsWith('.invalid')) return false;
+    return false;
   } catch {
     return false;
   }
@@ -381,6 +398,9 @@ export function normalizeSearchQuery(rawQuery: string): {
   }
   if (/^(?:computer\s+)?network(?:ing)?(?:\s+(?:architecture|topology|diagram|system|components))?$/i.test(lower)) {
     return { commonsQuery: 'Computer network topology', shortQuery: 'Computer network', wikiSearchQueries: ['Computer network', 'Network topology'], preferHardwarePhoto: false };
+  }
+  if (/\bosi\s+model\b/i.test(lower)) {
+    return { commonsQuery: cleaned, shortQuery: 'OSI model', wikiSearchQueries: ['OSI model', 'Computer network', 'Network topology'], preferHardwarePhoto: false };
   }
   if (/^(?:relational\s+)?database(?:\s+(?:architecture|system|design|management|diagram|schema|model))?$/i.test(lower)) {
     return { commonsQuery: 'Relational database architecture', shortQuery: 'Database schema', wikiSearchQueries: ['Database', 'Database schema'], preferHardwarePhoto: false };
@@ -756,12 +776,12 @@ async function searchServerProxy(
     for (const item of raw) {
       const url = String(item?.url || '').replace(/^http:\/\//i, 'https://');
       const previewUrl = String(item?.previewUrl || url).replace(/^http:\/\//i, 'https://');
-      if (!isSafeWikimediaUrl(url)) continue;
+      if (!isSafeInlineImageUrl(url)) continue;
       mapped.push({
         url,
-        previewUrl: isSafeWikimediaUrl(previewUrl) ? previewUrl : url,
+        previewUrl: isSafeInlineImageUrl(previewUrl) ? previewUrl : url,
         caption: captionFallback || String(item?.caption || item?.title || ''),
-        sourceLabel: 'Wikipedia',
+        sourceLabel: (item?.sourceLabel as InlineImageSourceLabel) || 'Wikipedia',
         sourcePageUrl: String(item?.sourcePageUrl || ''),
         title: String(item?.title || searchQuery),
         mime: /\.png(?:$|\?)/i.test(url) ? 'image/png' : 'image/jpeg',
@@ -772,6 +792,58 @@ async function searchServerProxy(
     return [];
   } finally {
     if (timer) clearTimeout(timer);
+  }
+}
+
+async function searchOpenverseImages(
+  query: string,
+  topicContext?: string,
+  signal?: AbortSignal
+): Promise<ResolvedInlineImage[]> {
+  try {
+    const cleanQ = query.trim().slice(0, 80);
+    if (!cleanQ || cleanQ.length < 2) return [];
+    const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(cleanQ)}&page_size=10`;
+    const data = await fetchJsonWithTimeout(url, 3000, signal);
+    const results = Array.isArray(data?.results) ? data.results : [];
+    const picked: ResolvedInlineImage[] = [];
+
+    for (const r of results) {
+      const imgUrl = String(r?.thumbnail || r?.url || '').replace(/^http:\/\//i, 'https://');
+      const previewUrl = String(r?.url || imgUrl).replace(/^http:\/\//i, 'https://');
+      if (!imgUrl || !isSafeInlineImageUrl(imgUrl)) continue;
+
+      const title = String(r?.title || '').trim();
+      const langEval = evaluateCandidateLanguage({
+        rawQuery: query,
+        url: imgUrl,
+        articleTitle: title,
+        fileTitle: title,
+      });
+      if (langEval.rejected) continue;
+
+      const ctxEval = evaluateCandidateContextRelevance({
+        rawQuery: query,
+        topicContext,
+        fileTitle: title,
+        articleTitle: title,
+      });
+      if (ctxEval.rejected) continue;
+
+      picked.push({
+        url: imgUrl,
+        previewUrl,
+        caption: title || query,
+        sourceLabel: 'Openverse',
+        sourcePageUrl: String(r?.foreign_landing_url || r?.url || ''),
+        title: title || query,
+        mime: 'image/jpeg',
+      });
+      if (picked.length >= 4) break;
+    }
+    return picked;
+  } catch {
+    return [];
   }
 }
 
@@ -966,7 +1038,7 @@ export async function fetchInlineImageCandidates(
 
     const pushUnique = (items: ResolvedInlineImage[]) => {
       for (const item of items) {
-        if (!seen.has(item.url) && isSafeWikimediaUrl(item.url)) {
+        if (!seen.has(item.url) && isSafeInlineImageUrl(item.url)) {
           seen.add(item.url);
           combined.push(item);
         }
@@ -980,7 +1052,7 @@ export async function fetchInlineImageCandidates(
     }
 
     // 2. Direct browser-safe English Wikipedia OpenSearch + PageImages + Media-List (works identically on Web, Electron PC, and Android APK)
-    if (combined.length < 2) {
+    if (combined.length < 6) {
       const opensearchHits = await searchWikipediaOpensearchAndMedia(
         normalized.wikiSearchQueries,
         rawCaption || '',
@@ -992,7 +1064,7 @@ export async function fetchInlineImageCandidates(
 
     // 3. Fallback Wikimedia Commons API (iiurlwidth=640) strictly filtered for English / language-neutral & domain context
     let primaryCommonsThrottled = false;
-    if (combined.length < 2) {
+    if (combined.length < 6) {
       const primaryCommons = await searchWikimediaCommons(
         normalized.commonsQuery,
         rawCaption || '',
@@ -1005,8 +1077,8 @@ export async function fetchInlineImageCandidates(
       pushUnique(primaryCommons.items.map(({ score: _s, ...clean }) => clean));
     }
 
-    // 4. Shorten query to 2-3 core nouns or top specific noun on Commons if still fewer than 2 candidates and not throttled
-    if (combined.length < 2 && !primaryCommonsThrottled) {
+    // 4. Shorten query to 2-3 core nouns or top specific noun on Commons if still fewer than 6 candidates and not throttled
+    if (combined.length < 6 && !primaryCommonsThrottled) {
       const fallbackCommonsQueries = Array.from(
         new Set([normalized.shortQuery, ...normalized.wikiSearchQueries].map((q) => q.trim()))
       ).filter((q) => q.length >= 2 && q.toLowerCase() !== normalized.commonsQuery.toLowerCase());
@@ -1020,12 +1092,12 @@ export async function fetchInlineImageCandidates(
           normalized.commonsQuery
         );
         pushUnique(shortCommons.items.map(({ score: _s, ...clean }) => clean));
-        if (shortCommons.throttled || combined.length >= 3) break;
+        if (shortCommons.throttled || combined.length >= 6) break;
       }
     }
 
     // 5. Fallback Wikipedia generator=search PageImages
-    if (combined.length < 2) {
+    if (combined.length < 6) {
       const wikiHits = await searchWikipediaPageImages(
         normalized.wikiSearchQueries,
         rawCaption || '',
@@ -1036,8 +1108,14 @@ export async function fetchInlineImageCandidates(
       pushUnique(wikiHits);
     }
 
+    // 6. Extra source: Openverse API for real-world photos & technology/product images (gracefully skipped if it times out or rate-limits)
+    if (combined.length < 6) {
+      const ovHits = await searchOpenverseImages(normalized.commonsQuery, topicContext);
+      pushUnique(ovHits);
+    }
+
     if (combined.length > 0) {
-      setCachedCandidates(cacheKey, combined.slice(0, 8));
+      setCachedCandidates(cacheKey, combined.slice(0, 6));
       console.info('[InlineIMG] resolved:', {
         query: rawQuery,
         topicContext: topicContext || undefined,
@@ -1053,7 +1131,7 @@ export async function fetchInlineImageCandidates(
         topicContext: topicContext || undefined,
       });
     }
-    return combined.slice(0, 8);
+    return combined.slice(0, 6);
   })();
 
   inflightRequests.set(cacheKey, task);

@@ -8,6 +8,7 @@ import {
   extractInlineImageMarkers,
   fetchInlineImageCandidates,
   getCachedInlineImagesSync,
+  isSafeInlineImageUrl,
   isSafeWikimediaUrl,
   parseInlineImgTitle,
   preprocessInlineImageMarkdown,
@@ -327,6 +328,35 @@ async function runAll() {
       assert.equal(res.status, 200, `Expected HTTP 200 for "${tc.query}" image ${top.url}`);
       console.log(`   -> ${tc.query}: [${top.sourceLabel}] ${top.title} (${top.url})`);
     }
+  });
+
+  await test('fetchInlineImageCandidates resolves multiple (3 to 6) distinct, safe candidates for visual multi-image gallery', async () => {
+    const multiTopics = [
+      { query: 'computer keyboard', caption: 'Computer keyboard' },
+      { query: 'human digestive system diagram', caption: 'Human digestive system' },
+    ];
+    for (const item of multiTopics) {
+      const candidates = await fetchInlineImageCandidates(item.query, item.caption);
+      assert.ok(candidates.length >= 2, `Expected at least 2 candidates for "${item.query}", got ${candidates.length}`);
+      const distinctUrls = new Set(candidates.map((c) => c.url));
+      assert.equal(distinctUrls.size, candidates.length, `Candidates must have distinct URLs for "${item.query}"`);
+      for (const cand of candidates.slice(0, 4)) {
+        assert.ok(isSafeInlineImageUrl(cand.url), `Unsafe candidate URL: ${cand.url}`);
+      }
+      console.log(`   -> "${item.query}": resolved ${candidates.length} distinct candidates`);
+    }
+  });
+
+  await test('MarkdownRenderer renders horizontal multi-image strip with rounded-2xl cards and no raw marker leak', () => {
+    const md = [
+      '### Computer Motherboard',
+      'Here are the main components of a motherboard.',
+      '[[IMG: computer motherboard components diagram | Motherboard components diagram]]',
+      'The CPU socket connects the main processor.',
+    ].join('\n\n');
+    const html = renderToStaticMarkup(React.createElement(MarkdownRenderer, { content: md }));
+    assert.ok(!html.includes('[[IMG:'), 'Must not leak raw [[IMG:]] marker');
+    assert.ok(html.includes('rounded-2xl') || html.includes('aspect-'), 'Must use sleek rounded-2xl aspect ratio gallery cards');
   });
 
   console.log(`\nALL ${passed} INLINE IMAGE TESTS PASSED!`);

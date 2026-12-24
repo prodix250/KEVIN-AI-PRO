@@ -1,15 +1,33 @@
 import { memo, useEffect, useMemo, useRef, useState, Children, isValidElement, cloneElement } from 'react';
+import { createPortal } from 'react-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import rehypeHighlight from 'rehype-highlight';
-import { Copy, Check, Terminal, Sparkles, Download, ExternalLink, Loader2, Info, Maximize2 } from 'lucide-react';
+import {
+  Copy,
+  Check,
+  Terminal,
+  Sparkles,
+  Download,
+  ExternalLink,
+  Loader2,
+  Info,
+  Maximize2,
+  Images,
+  ZoomIn,
+  ZoomOut,
+  ChevronLeft,
+  ChevronRight,
+  X,
+} from 'lucide-react';
 import { parseVisualRefTitle } from '../services/visualAnswerService';
 import {
   extractInlineImageMarkers,
   fetchInlineImageCandidates,
   getCachedInlineImagesSync,
+  isSafeInlineImageUrl,
   isSafeWikimediaUrl,
   parseInlineImgTitle,
   preprocessInlineImageMarkdown,
@@ -414,21 +432,242 @@ const ReferenceVisualImage = ({
   );
 };
 
+interface LightboxGalleryModalProps {
+  images: ResolvedInlineImage[];
+  initialIndex: number;
+  caption: string;
+  onClose: () => void;
+}
+
+const LightboxGalleryModal = ({
+  images,
+  initialIndex,
+  caption,
+  onClose,
+}: LightboxGalleryModalProps) => {
+  const [currentIndex, setCurrentIndex] = useState(
+    Math.max(0, Math.min(initialIndex, images.length - 1))
+  );
+  const [isZoomed, setIsZoomed] = useState(false);
+  const touchStartXRef = useRef<number | null>(null);
+
+  const currentImage = images[currentIndex] || images[0];
+
+  useEffect(() => {
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      } else if (e.key === 'ArrowLeft') {
+        setCurrentIndex((prev) => (prev > 0 ? prev - 1 : images.length - 1));
+        setIsZoomed(false);
+      } else if (e.key === 'ArrowRight') {
+        setCurrentIndex((prev) => (prev < images.length - 1 ? prev + 1 : 0));
+        setIsZoomed(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = originalOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [images.length, onClose]);
+
+  if (!currentImage) return null;
+
+  const enlargedSrc =
+    isSafeInlineImageUrl(currentImage.previewUrl)
+      ? currentImage.previewUrl
+      : currentImage.url;
+
+  const currentCaption =
+    currentImage.caption || caption || currentImage.title || 'Visual illustration';
+
+  const isCurrentDiagram = (() => {
+    const hay = `${currentImage.title || ''} ${currentImage.caption || ''} ${currentImage.url || ''}`.toLowerCase();
+    return hay.includes('.svg') || /\b(?:diagram|chart|schema|illustration|anatomy|layers|model|topology|circuit|structure)\b/i.test(hay);
+  })();
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchStartXRef.current = e.touches[0].clientX;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartXRef.current === null) return;
+    const deltaX = e.changedTouches[0].clientX - touchStartXRef.current;
+    touchStartXRef.current = null;
+    if (Math.abs(deltaX) > 40) {
+      if (deltaX > 0) {
+        setCurrentIndex((prev) => (prev > 0 ? prev - 1 : images.length - 1));
+      } else {
+        setCurrentIndex((prev) => (prev < images.length - 1 ? prev + 1 : 0));
+      }
+      setIsZoomed(false);
+    }
+  };
+
+  const modalContent = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Image gallery lightbox"
+      className="fixed inset-0 z-[99999] bg-black/92 backdrop-blur-md flex flex-col justify-between p-3 sm:p-5 select-none animate-in fade-in duration-200"
+      onClick={onClose}
+    >
+      {/* Top action bar */}
+      <div
+        className="w-full flex items-center justify-between text-white z-20 pb-2 border-b border-white/10"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center gap-2.5">
+          <span className="px-2.5 py-1 rounded-full bg-white/10 text-xs sm:text-sm font-semibold tracking-wide">
+            {currentIndex + 1} / {images.length}
+          </span>
+          <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[11px] font-semibold">
+            {currentImage.sourceLabel || 'Wikipedia'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIsZoomed((prev) => !prev)}
+            className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition cursor-pointer"
+            title={isZoomed ? 'Zoom Out' : 'Zoom In'}
+            aria-label="Toggle zoom"
+          >
+            {isZoomed ? <ZoomOut size={18} /> : <ZoomIn size={18} />}
+          </button>
+          <a
+            href={enlargedSrc}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition cursor-pointer"
+            title="Open original image"
+            aria-label="Open original"
+          >
+            <ExternalLink size={18} />
+          </a>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition cursor-pointer"
+            title="Close (Esc)"
+            aria-label="Close lightbox"
+          >
+            <X size={20} />
+          </button>
+        </div>
+      </div>
+
+      {/* Center image stage */}
+      <div
+        className="relative flex-1 w-full flex items-center justify-center overflow-hidden my-2"
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        {images.length > 1 && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setCurrentIndex((prev) => (prev > 0 ? prev - 1 : images.length - 1));
+              setIsZoomed(false);
+            }}
+            className="absolute left-2 sm:left-4 z-20 p-2 sm:p-3 rounded-full bg-black/60 hover:bg-black/85 text-white border border-white/20 backdrop-blur-xs transition cursor-pointer shadow-lg"
+            title="Previous (ArrowLeft)"
+            aria-label="Previous image"
+          >
+            <ChevronLeft size={22} />
+          </button>
+        )}
+
+        <div
+          className={`max-w-[94vw] max-h-[72vh] sm:max-h-[76vh] flex items-center justify-center transition-transform duration-200 ${
+            isZoomed ? 'scale-150 cursor-zoom-out' : 'scale-100 cursor-zoom-in'
+          }`}
+          onClick={(e) => {
+            e.stopPropagation();
+            setIsZoomed((prev) => !prev);
+          }}
+        >
+          <img
+            src={enlargedSrc}
+            alt={currentCaption}
+            loading="eager"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className={`max-w-full max-h-[72vh] sm:max-h-[76vh] rounded-xl shadow-2xl object-contain ${
+              isCurrentDiagram ? 'bg-white p-3' : ''
+            }`}
+          />
+        </div>
+
+        {images.length > 1 && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setCurrentIndex((prev) => (prev < images.length - 1 ? prev + 1 : 0));
+              setIsZoomed(false);
+            }}
+            className="absolute right-2 sm:right-4 z-20 p-2 sm:p-3 rounded-full bg-black/60 hover:bg-black/85 text-white border border-white/20 backdrop-blur-xs transition cursor-pointer shadow-lg"
+            title="Next (ArrowRight)"
+            aria-label="Next image"
+          >
+            <ChevronRight size={22} />
+          </button>
+        )}
+      </div>
+
+      {/* Bottom caption & source bar */}
+      <div
+        className="w-full flex flex-col items-center justify-center text-center text-white/90 pt-2 border-t border-white/10 gap-1.5 z-20"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <p className="text-xs sm:text-sm font-medium max-w-3xl line-clamp-2 px-2 text-gray-200">
+          {currentCaption}
+        </p>
+        {currentImage.sourcePageUrl && (
+          <a
+            href={currentImage.sourcePageUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:text-emerald-300 hover:underline font-semibold"
+          >
+            <span>Reba kuri {currentImage.sourceLabel || 'Wikipedia'}</span>
+            <ExternalLink size={11} />
+          </a>
+        )}
+      </div>
+    </div>
+  );
+
+  return typeof document !== 'undefined'
+    ? createPortal(modalContent, document.body)
+    : null;
+};
+
 const InlineResolvedImage = memo(
   ({
     query,
     caption,
     topicContext,
-    claimUniqueImage,
+    claimUniqueImages,
   }: {
     query: string;
     caption: string;
     topicContext?: string;
-    claimUniqueImage: (markerKey: string, candidates: ResolvedInlineImage[]) => ResolvedInlineImage | null;
+    claimUniqueImages: (markerKey: string, candidates: ResolvedInlineImage[], maxCount?: number) => ResolvedInlineImage[];
   }) => {
     const markerKey = query.trim().toLowerCase();
-    const claimRef = useRef(claimUniqueImage);
-    claimRef.current = claimUniqueImage;
+    const claimRef = useRef(claimUniqueImages);
+    claimRef.current = claimUniqueImages;
     const captionRef = useRef(caption);
     captionRef.current = caption;
     const topicContextRef = useRef(topicContext);
@@ -439,33 +678,34 @@ const InlineResolvedImage = memo(
     const initialState = useMemo(() => {
       const syncCandidates = getCachedInlineImagesSync(query, caption, topicContextRef.current);
       if (syncCandidates && syncCandidates.length > 0) {
-        const picked = claimRef.current(markerKey, syncCandidates);
-        if (picked && isSafeWikimediaUrl(picked.url)) {
+        const picked = claimRef.current(markerKey, syncCandidates, 6);
+        const safePicked = picked.filter((p) => isSafeInlineImageUrl(p.url));
+        if (safePicked.length > 0) {
           return {
             candidates: syncCandidates,
-            resolved: picked,
+            resolvedList: safePicked,
             status: 'ready' as const,
           };
         }
       }
       return {
         candidates: [] as ResolvedInlineImage[],
-        resolved: null as ResolvedInlineImage | null,
+        resolvedList: [] as ResolvedInlineImage[],
         status: 'loading' as const,
       };
-      // Initialize strictly per mounted query key so streaming tokens never reset state
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [markerKey]);
 
     const [candidates, setCandidates] = useState<ResolvedInlineImage[]>(initialState.candidates);
-    const [resolved, setResolved] = useState<ResolvedInlineImage | null>(initialState.resolved);
+    const [resolvedList, setResolvedList] = useState<ResolvedInlineImage[]>(initialState.resolvedList);
     const [status, setStatus] = useState<'loading' | 'ready' | 'empty'>(initialState.status);
-    const [imgPainted, setImgPainted] = useState(false);
+    const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+    const [paintedMap, setPaintedMap] = useState<Record<string, boolean>>({});
     const failedUrlsRef = useRef<Set<string>>(new Set());
     const triedShortFallbackRef = useRef(false);
 
     useEffect(() => {
-      if (initialState.status === 'ready' && initialState.resolved) {
+      if (initialState.status === 'ready' && initialState.resolvedList.length > 0) {
         return;
       }
       let active = true;
@@ -477,19 +717,20 @@ const InlineResolvedImage = memo(
         .then((fetched) => {
           if (!active) return;
           if (!fetched || fetched.length === 0) {
-            console.warn('[InlineIMG] No Wikimedia/Wikipedia candidates found:', { query });
+            console.warn('[InlineIMG] No candidates found:', { query });
             setStatus('empty');
             return;
           }
           setCandidates(fetched);
-          const picked = claimRef.current(markerKey, fetched);
-          if (!picked || !isSafeWikimediaUrl(picked.url)) {
+          const picked = claimRef.current(markerKey, fetched, 6);
+          const safePicked = picked.filter((p) => isSafeInlineImageUrl(p.url));
+          if (safePicked.length === 0) {
             console.warn('[InlineIMG] All candidates already used or unsafe:', { query });
             setStatus('empty');
             return;
           }
-          console.info('[InlineIMG] rendering:', { query, url: picked.url, source: picked.sourceLabel });
-          setResolved(picked);
+          console.info('[InlineIMG] gallery resolved:', { query, count: safePicked.length, urls: safePicked.map(p => p.url) });
+          setResolvedList(safePicked);
           setStatus('ready');
         })
         .catch((err) => {
@@ -509,120 +750,176 @@ const InlineResolvedImage = memo(
     if (status === 'loading') {
       return (
         <div
-          className="my-3 w-full max-w-full sm:max-w-[440px] rounded-xl overflow-hidden border border-gray-200/80 dark:border-[#2f3b43] bg-gray-100/80 dark:bg-[#1a242b]/80"
+          className="my-3 w-full"
           aria-busy="true"
-          aria-label={`Loading visual reference for ${caption || query}`}
+          aria-label={`Loading visual references for ${caption || query}`}
         >
-          <div className="h-48 w-full animate-pulse bg-gradient-to-r from-gray-200/70 via-gray-100/90 to-gray-200/70 dark:from-[#1d2830] dark:via-[#24323c] dark:to-[#1d2830]" />
-          <div className="px-3 py-2 border-t border-gray-200/60 dark:border-[#243038] flex items-center justify-between gap-2">
-            <div className="h-3 w-2/3 rounded animate-pulse bg-gray-200/90 dark:bg-[#2a3842]" />
+          <div className="w-full grid grid-cols-3 gap-2 sm:gap-2.5 md:gap-3">
+            {[0, 1, 2].map((idx) => (
+              <div
+                key={idx}
+                className="relative aspect-[4/3] sm:aspect-auto sm:h-52 md:h-60 lg:h-64 w-full rounded-2xl overflow-hidden border border-gray-200/80 dark:border-[#2f3b43] bg-gray-100 dark:bg-[#182229]"
+              >
+                <div className="w-full h-full animate-pulse bg-gradient-to-r from-gray-200/80 via-gray-100 to-gray-200/80 dark:from-[#1d2830] dark:via-[#24323c] dark:to-[#1d2830]" />
+              </div>
+            ))}
+          </div>
+          <div className="mt-2 px-0.5 w-full flex items-center justify-between gap-2">
+            <div className="h-3 w-1/3 rounded animate-pulse bg-gray-200/90 dark:bg-[#2a3842]" />
             <div className="h-3 w-16 rounded animate-pulse bg-gray-200/80 dark:bg-[#2a3842]" />
           </div>
         </div>
       );
     }
 
-    if (!resolved || !isSafeWikimediaUrl(resolved.url)) return null;
+    if (resolvedList.length === 0) return null;
 
-    const captionText = String(caption || resolved.caption || resolved.title || query).trim();
-    const enlargedUrl = isSafeWikimediaUrl(resolved.previewUrl) ? resolved.previewUrl : resolved.url;
+    const handleSingleImgError = async (failedImg: ResolvedInlineImage) => {
+      failedUrlsRef.current.add(failedImg.url);
+      console.warn('[InlineIMG] Single tile load failed:', { query, failedUrl: failedImg.url });
 
-    const handleOpenPreview = () => {
-      window.dispatchEvent(new CustomEvent('preview-image', { detail: { src: enlargedUrl } }));
-    };
+      const currentUrls = new Set(resolvedList.map((r) => r.url));
+      const remainingCandidates = candidates.filter(
+        (c) => !currentUrls.has(c.url) && !failedUrlsRef.current.has(c.url) && isSafeInlineImageUrl(c.url)
+      );
 
-    const handleImgError = async () => {
-      const failedUrl = resolved.url;
-      failedUrlsRef.current.add(failedUrl);
-      console.warn('[InlineIMG] Browser <img> load failed:', {
-        query,
-        failedUrl,
-        source: resolved.sourceLabel,
-      });
-
-      // 1. Try next unused candidate from the current result set
-      const remaining = candidates.filter((c) => !failedUrlsRef.current.has(c.url));
-      const nextCand = remaining.length > 0 ? claimRef.current(markerKey, remaining) : null;
-      if (nextCand && isSafeWikimediaUrl(nextCand.url) && !failedUrlsRef.current.has(nextCand.url)) {
-        console.info('[InlineIMG] retrying next candidate:', { query, url: nextCand.url });
-        setImgPainted(false);
-        setResolved(nextCand);
+      if (remainingCandidates.length > 0) {
+        const replacement = remainingCandidates[0];
+        setResolvedList((prev) => prev.map((item) => (item.url === failedImg.url ? replacement : item)));
         return;
       }
 
-      // 2. Fallback to shortened core-noun query if not tried yet
-      if (!triedShortFallbackRef.current) {
+      if (!triedShortFallbackRef.current && resolvedList.length <= 1) {
         triedShortFallbackRef.current = true;
         const shortQ = shortenQueryToCoreNouns(query);
         if (shortQ && shortQ.toLowerCase() !== query.trim().toLowerCase()) {
           const shortHits = await fetchInlineImageCandidates(shortQ, captionRef.current, undefined, topicContextRef.current);
-          const freshShort = shortHits.filter((c) => !failedUrlsRef.current.has(c.url));
-          const pickedShort = freshShort.length > 0 ? claimRef.current(markerKey, freshShort) : null;
-          if (pickedShort && isSafeWikimediaUrl(pickedShort.url)) {
-            console.info('[InlineIMG] retrying shortened query candidate:', { shortQ, url: pickedShort.url });
+          const freshShort = shortHits.filter((c) => !failedUrlsRef.current.has(c.url) && isSafeInlineImageUrl(c.url));
+          if (freshShort.length > 0) {
             setCandidates((prev) => [...prev, ...freshShort]);
-            setImgPainted(false);
-            setResolved(pickedShort);
+            setResolvedList(freshShort.slice(0, 3));
             return;
           }
         }
       }
 
-      console.warn('[InlineIMG] Exhausted all image candidates, hiding slot:', { query });
-      setStatus('empty');
+      setResolvedList((prev) => {
+        const filtered = prev.filter((item) => item.url !== failedImg.url);
+        if (filtered.length === 0) {
+          setStatus('empty');
+        }
+        return filtered;
+      });
     };
 
+    const isDiagram = (item: ResolvedInlineImage): boolean => {
+      const url = (item.url || '').toLowerCase();
+      const title = (item.title || '').toLowerCase();
+      const cap = (item.caption || '').toLowerCase();
+      const q = query.toLowerCase();
+      if (url.includes('.svg') || title.endsWith('.svg')) return true;
+      return /\b(?:diagram|chart|schema|illustration|anatomy|layers|model|topology|circuit|structure|map)\b/i.test(`${title} ${cap} ${q}`);
+    };
+
+    const displayCount = Math.min(resolvedList.length, 3);
+    const visibleImages = resolvedList.slice(0, displayCount);
+    const remainingCount = resolvedList.length - 3;
+    const galleryCaption = caption || resolvedList[0]?.caption || resolvedList[0]?.title || query;
+
+    const gridClasses =
+      visibleImages.length === 1
+        ? 'w-full'
+        : visibleImages.length === 2
+        ? 'w-full grid grid-cols-2 gap-2 sm:gap-2.5 md:gap-3'
+        : 'w-full grid grid-cols-3 gap-2 sm:gap-2.5 md:gap-3';
+
     return (
-      <figure className="my-3 w-full max-w-full sm:max-w-[440px] rounded-xl overflow-hidden border border-gray-200/90 dark:border-[#2f3b43] bg-white dark:bg-[#1a242b] shadow-xs group">
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={handleOpenPreview}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              handleOpenPreview();
-            }
-          }}
-          aria-label={`Preview image: ${captionText}`}
-          className="relative w-full bg-white cursor-pointer overflow-hidden flex items-center justify-center min-h-[160px]"
-        >
-          {!imgPainted && (
-            <div className="absolute inset-0 z-10 h-full w-full animate-pulse bg-gradient-to-r from-gray-200/80 via-gray-100 to-gray-200/80 dark:from-[#1d2830] dark:via-[#24323c] dark:to-[#1d2830]" />
-          )}
-          <img
-            src={resolved.url}
-            alt={captionText || 'Reference illustration'}
-            loading="lazy"
-            decoding="async"
-            referrerPolicy="no-referrer"
-            onLoad={() => setImgPainted(true)}
-            onError={() => {
-              void handleImgError();
-            }}
-            className="w-full max-w-full max-h-64 sm:max-h-72 object-contain p-1.5 transition-transform duration-200 group-hover:scale-[1.015] block"
-          />
-          <span className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/55 text-white opacity-85 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity pointer-events-none shadow-sm">
-            <Maximize2 size={13} />
-          </span>
-        </div>
-        {(captionText || resolved.sourcePageUrl) && (
-          <figcaption className="px-3 py-2 text-[11.5px] leading-snug text-gray-700 dark:text-[#cfd8dc] bg-gray-50/90 dark:bg-[#151e24] border-t border-gray-200/70 dark:border-[#243038] flex items-start justify-between gap-2">
-            <span className="break-words flex-1">{captionText}</span>
-            {resolved.sourcePageUrl && (
-              <a
-                href={resolved.sourcePageUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                className="shrink-0 inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-[#075E54] dark:text-[#00FF88] hover:underline whitespace-nowrap pt-0.5"
-                title={`Source: ${resolved.title}`}
+      <figure className="my-3 w-full">
+        <div className={gridClasses}>
+          {visibleImages.map((img, idx) => {
+            const isLastOfThree = idx === 2 && remainingCount > 0;
+            const diagram = isDiagram(img);
+            const isPainted = Boolean(paintedMap[img.url]);
+
+            return (
+              <div
+                key={img.url}
+                role="button"
+                tabIndex={0}
+                onClick={() => setLightboxIndex(idx)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setLightboxIndex(idx);
+                  }
+                }}
+                aria-label={`View image: ${img.caption || img.title || galleryCaption}`}
+                className="relative aspect-[4/3] sm:aspect-auto sm:h-52 md:h-60 lg:h-64 w-full rounded-2xl overflow-hidden border border-gray-200/90 dark:border-[#2f3b43] bg-gray-50 dark:bg-[#182229] cursor-pointer group shadow-2xs hover:shadow-md transition-all select-none"
               >
-                <span>{resolved.sourceLabel}</span>
-                <ExternalLink size={10} />
-              </a>
-            )}
+                {!isPainted && (
+                  <div className="absolute inset-0 z-10 animate-pulse bg-gradient-to-r from-gray-200/80 via-gray-100 to-gray-200/80 dark:from-[#1d2830] dark:via-[#24323c] dark:to-[#1d2830]" />
+                )}
+                <img
+                  src={img.url}
+                  alt={img.caption || img.title || galleryCaption}
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  onLoad={() => setPaintedMap((prev) => ({ ...prev, [img.url]: true }))}
+                  onError={() => {
+                    void handleSingleImgError(img);
+                  }}
+                  className={`w-full h-full object-cover block transition-transform duration-300 group-hover:scale-[1.03] ${
+                    diagram ? 'bg-white' : ''
+                  }`}
+                />
+
+                <span className="absolute top-2.5 right-2.5 p-1.5 rounded-lg bg-black/60 text-white opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-sm">
+                  <Maximize2 size={13} />
+                </span>
+
+                {isLastOfThree && (
+                  <div className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/75 backdrop-blur-sm text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg border border-white/20 group-hover:bg-black/90 transition pointer-events-none">
+                    <Images size={13} className="text-emerald-400" />
+                    <span>+{remainingCount}</span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {(galleryCaption || resolvedList[0]?.sourcePageUrl) && (
+          <figcaption className="mt-2 px-0.5 w-full text-[11.5px] sm:text-xs leading-snug text-gray-600 dark:text-[#cfd8dc] flex items-center justify-between gap-2">
+            <span className="truncate flex-1 font-medium">{galleryCaption}</span>
+            <div className="shrink-0 flex items-center gap-2">
+              <span className="text-[10.5px] sm:text-[11px] text-gray-400 dark:text-gray-500 font-medium">
+                {resolvedList.length} {resolvedList.length === 1 ? 'image' : 'images'}
+              </span>
+              {resolvedList[0]?.sourcePageUrl && (
+                <a
+                  href={resolvedList[0].sourcePageUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="inline-flex items-center gap-0.5 text-[10.5px] sm:text-[11px] font-semibold text-[#075E54] dark:text-[#00FF88] hover:underline"
+                  title={`Source: ${resolvedList[0].title}`}
+                >
+                  <span>{resolvedList[0].sourceLabel}</span>
+                  <ExternalLink size={10} />
+                </a>
+              )}
+            </div>
           </figcaption>
+        )}
+
+        {lightboxIndex !== null && (
+          <LightboxGalleryModal
+            images={resolvedList}
+            initialIndex={lightboxIndex}
+            caption={galleryCaption}
+            onClose={() => setLightboxIndex(null)}
+          />
         )}
       </figure>
     );
@@ -684,7 +981,7 @@ const REMARK_PLUGINS = [remarkGfm, remarkMath];
 const REHYPE_PLUGINS = [rehypeKatex, rehypeHighlight];
 
 const MarkdownRenderer = ({ content, sources = [] }: MarkdownRendererProps) => {
-  const claimedMapRef = useRef<Map<string, string>>(new Map());
+  const claimedMapRef = useRef<Map<string, Set<string>>>(new Map());
   const contentAnchorRef = useRef<string>('');
   const sourcesRef = useRef<GroundingSource[]>(sources);
   sourcesRef.current = sources;
@@ -700,26 +997,47 @@ const MarkdownRenderer = ({ content, sources = [] }: MarkdownRendererProps) => {
   }
   contentAnchorRef.current = nextAnchor;
 
-  const claimUniqueImage = useMemo(
-    () => (markerKey: string, candidates: ResolvedInlineImage[]): ResolvedInlineImage | null => {
-      if (!candidates || candidates.length === 0) return null;
-      const existingUrl = claimedMapRef.current.get(markerKey);
-      if (existingUrl) {
-        const matched = candidates.find((c) => c.url === existingUrl);
-        if (matched) return matched;
-      }
-      const urlsUsedElsewhere = new Set<string>();
-      for (const [k, u] of claimedMapRef.current.entries()) {
-        if (k !== markerKey) urlsUsedElsewhere.add(u);
-      }
-      for (const cand of candidates) {
-        if (!urlsUsedElsewhere.has(cand.url)) {
-          claimedMapRef.current.set(markerKey, cand.url);
-          return cand;
+  const claimUniqueImages = useMemo(
+    () =>
+      (
+        markerKey: string,
+        candidates: ResolvedInlineImage[],
+        maxCount: number = 6
+      ): ResolvedInlineImage[] => {
+        if (!candidates || candidates.length === 0) return [];
+        const existing = claimedMapRef.current.get(markerKey);
+
+        const urlsUsedElsewhere = new Set<string>();
+        for (const [k, urlSet] of claimedMapRef.current.entries()) {
+          if (k !== markerKey) {
+            for (const u of urlSet) urlsUsedElsewhere.add(u);
+          }
         }
-      }
-      return null;
-    },
+
+        const picked: ResolvedInlineImage[] = [];
+        const newClaimedSet = new Set<string>();
+
+        if (existing) {
+          for (const cand of candidates) {
+            if (existing.has(cand.url) && !urlsUsedElsewhere.has(cand.url)) {
+              picked.push(cand);
+              newClaimedSet.add(cand.url);
+              if (picked.length >= maxCount) break;
+            }
+          }
+        }
+
+        for (const cand of candidates) {
+          if (picked.length >= maxCount) break;
+          if (!newClaimedSet.has(cand.url) && !urlsUsedElsewhere.has(cand.url)) {
+            picked.push(cand);
+            newClaimedSet.add(cand.url);
+          }
+        }
+
+        claimedMapRef.current.set(markerKey, newClaimedSet);
+        return picked;
+      },
     []
   );
 
@@ -979,7 +1297,7 @@ const MarkdownRenderer = ({ content, sources = [] }: MarkdownRendererProps) => {
               query={inlineMeta.query}
               caption={inlineMeta.caption || String(alt || '')}
               topicContext={topicContextRef.current}
-              claimUniqueImage={claimUniqueImage}
+              claimUniqueImages={claimUniqueImages}
             />
           );
         }
@@ -993,7 +1311,7 @@ const MarkdownRenderer = ({ content, sources = [] }: MarkdownRendererProps) => {
         return <hr className="my-3 border-gray-300 dark:border-[#2f3b43]" />;
       },
     };
-  }, [claimUniqueImage]);
+  }, [claimUniqueImages]);
 
   return (
     <div className="markdown-content leading-relaxed break-words">

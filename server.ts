@@ -3173,7 +3173,7 @@ async function startServer() {
   const SERVER_CTX_STOP_WORDS = new Set([
     'the', 'and', 'for', 'with', 'of', 'in', 'on', 'to', 'a', 'an', 'from', 'by', 'is', 'are',
     'main', 'parts', 'part', 'components', 'component', 'types', 'section', 'diagram', 'illustration',
-    'image', 'photo', 'picture', 'showing', 'layout', 'overview', 'model', 'system',
+    'image', 'photo', 'picture', 'showing', 'layout', 'overview', 'system',
   ]);
 
   const evaluateServerContextRelevance = (opts: {
@@ -3267,6 +3267,9 @@ async function startServer() {
     if (/\ber\s+diagram\b|\bentity[- ]relationship\b/i.test(lower)) {
       return { query: 'Entity–relationship model', preferHardwarePhoto: false };
     }
+    if (/\bosi\s+model\b/i.test(lower)) {
+      return { query: 'OSI model', preferHardwarePhoto: false };
+    }
     return { query: trimmed, preferHardwarePhoto: VISUAL_PART_PHOTO_RE.test(trimmed) };
   };
 
@@ -3305,7 +3308,7 @@ async function startServer() {
     const safeMax = returnAllCandidates
       ? Math.max(1, Math.min(8, maxImages || 6))
       : Math.max(1, Math.min(4, maxImages || 4));
-    const cacheKey = `v3|${returnAllCandidates ? 'all' : 'one'}|${safeMax}|${normalizedQueries.map((q) => `${q.query.toLowerCase()}:${q.topicContext.toLowerCase().slice(0, 40)}:${q.preferHardwarePhoto ? 1 : 0}`).join('|')}`;
+    const cacheKey = `v4|${returnAllCandidates ? 'all' : 'one'}|${safeMax}|${normalizedQueries.map((q) => `${q.query.toLowerCase()}:${q.topicContext.toLowerCase().slice(0, 40)}:${q.preferHardwarePhoto ? 1 : 0}`).join('|')}`;
     const cached = VISUAL_IMAGE_CACHE.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.images;
