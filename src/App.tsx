@@ -8,7 +8,7 @@ import { Send, Paperclip, MoreVertical, Search, Phone, Video, Smile, Settings, X
 import { motion, AnimatePresence } from 'motion/react';
 import { App as CapApp } from '@capacitor/app';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
-import { sendMessageToGemini, generateImagePrompt, generateAIImage, isImageGenerationRequest, cleanImagePrompt, cleanBase64, compressImageToAttachment, readNativeCompressedImage, playWhatsAppSound, AttachmentItem, DeviceAction, getUserCustomApiKey, setUserCustomApiKey, getGeminiKeysPool, setGeminiKeysPool, clearAllGeminiApiKeys, consumeLegacyLocalStorageApiKeys, purgeLegacyLocalStorageApiKeys, GeminiKeysPool, getGeminiApiKeysArray, isCapacitorApkRuntime, isElectronDesktopRuntime, isKevinPhotoRequest, getKevinPhotoUrl, runDeviceAction, executeDeviceAction, loadChatHistory, saveChatHistory, getAgentPermissions, saveAgentPermissions, getWhatsAppAutoReplyState, formatRemainingPauseDuration, getNativeAgentStatus, getAgentOutbox, appendAgentOutbox, clearAgentOutbox, transcribeAudioWithSTT, generateWhatsAppAutoReply, getSavedContacts, saveContact, deleteSavedContact, importContactsFromVcfText, importContactsFromDevice, sanitizePhoneNumber, formatWhatsAppPhoneNumber, isLikelyPhoneNumber, AgentPermissions, NativeAgentStatus, AgentOutboxItem, SavedContact, GroundingSource, playSongInLarkPlayer, executeLarkPlayerCommand, executeAudiomackCommand, getDeviceSongs, DeviceSong, resolveApiEndpoint, AdvancedAiSettings, ADVANCED_AI_SETTINGS_STORAGE_KEY, DEFAULT_ADVANCED_AI_SETTINGS, getAdvancedAiSettings, saveAdvancedAiSettings } from './services/geminiService';
+import { sendMessageToGemini, generateImagePrompt, generateAIImage, cleanImagePrompt, cleanBase64, compressImageToAttachment, readNativeCompressedImage, playWhatsAppSound, AttachmentItem, DeviceAction, getUserCustomApiKey, setUserCustomApiKey, getGeminiKeysPool, setGeminiKeysPool, clearAllGeminiApiKeys, consumeLegacyLocalStorageApiKeys, purgeLegacyLocalStorageApiKeys, GeminiKeysPool, getGeminiApiKeysArray, isCapacitorApkRuntime, isElectronDesktopRuntime, isKevinPhotoRequest, getKevinPhotoUrl, runDeviceAction, executeDeviceAction, loadChatHistory, saveChatHistory, getAgentPermissions, saveAgentPermissions, getWhatsAppAutoReplyState, formatRemainingPauseDuration, getNativeAgentStatus, getAgentOutbox, appendAgentOutbox, clearAgentOutbox, transcribeAudioWithSTT, generateWhatsAppAutoReply, getSavedContacts, saveContact, deleteSavedContact, importContactsFromVcfText, importContactsFromDevice, sanitizePhoneNumber, formatWhatsAppPhoneNumber, isLikelyPhoneNumber, AgentPermissions, NativeAgentStatus, AgentOutboxItem, SavedContact, GroundingSource, playSongInLarkPlayer, executeLarkPlayerCommand, executeAudiomackCommand, getDeviceSongs, DeviceSong, resolveApiEndpoint, AdvancedAiSettings, ADVANCED_AI_SETTINGS_STORAGE_KEY, DEFAULT_ADVANCED_AI_SETTINGS, getAdvancedAiSettings, saveAdvancedAiSettings } from './services/geminiService';
 import { extractTextFromFile } from './services/fileExtractionService';
 import MarkdownRenderer from './components/MarkdownRenderer';
 import ChatComposerInput, { type ChatComposerHandle } from './components/ChatComposerInput';
@@ -109,6 +109,26 @@ import Mt5TradeConfirmationCard from './components/Mt5TradeConfirmationCard';
 import { Mt5AutoAgentPanel } from './components/Mt5AutoAgentPanel';
 import { Mt5AgentChannelFeed } from './components/Mt5AgentChannelFeed';
 import GeneratedDocumentCard from './components/GeneratedDocumentCard';
+import McqQuizCard from './components/McqQuizCard';
+import type { McqQuizSession } from './types/mcq';
+import {
+  buildExplainAnswerPrompt,
+  buildFurtherExplanationsPrompt,
+  buildMcqFallbackText,
+  buildRetryWrongQuiz,
+  detectMcqLanguage,
+  evaluatePastedMcqQuestion,
+  generateMcqQuiz,
+  loadMcqQuizFromStorage,
+  saveMcqQuizToStorage,
+} from './services/mcqService';
+import { classifyAppMessageIntent } from './services/intentRouter';
+import {
+  extractVisualQueries,
+  fetchRelevantAnswerImages,
+  insertImagesIntoMarkdown,
+  shouldIncludeVisualAnswers,
+} from './services/visualAnswerService';
 import {
   getStoredMt5BridgeUrl,
   setStoredMt5BridgeUrl,
@@ -535,6 +555,7 @@ type Message = {
   searchQueries?: string[];
   generatedDocument?: GeneratedDocumentArtifact;
   generatedDocuments?: GeneratedDocumentArtifact[];
+  mcqQuiz?: McqQuizSession;
 };
 
 const WRAPPER_SOURCE_HOSTS = new Set([
@@ -6478,6 +6499,24 @@ export default function App() {
     return updatedTarget;
   };
 
+  const updateMcqQuizState = (messageId: string, nextQuiz: McqQuizSession, targetSessionId?: number) => {
+    saveMcqQuizToStorage(messageId, nextQuiz);
+    const targetId = targetSessionId ?? currentSessionIdRef.current ?? currentSessionId;
+    const applyUpdate = (list: Message[]) =>
+      list.map((m) => (m.id === messageId ? { ...m, mcqQuiz: nextQuiz } : m));
+    const nextSnapshot = latestSessionsRef.current.map((s) =>
+      s.id === targetId ? { ...s, messages: applyUpdate(s.messages) } : s
+    );
+    latestSessionsRef.current = nextSnapshot;
+    saveChatHistory(nextSnapshot);
+    if (currentSessionIdRef.current === targetId || targetSessionId === undefined) {
+      setMessages((prev) => applyUpdate(prev));
+    }
+    setSessions((prev) =>
+      prev.map((s) => (s.id === targetId ? { ...s, messages: applyUpdate(s.messages) } : s))
+    );
+  };
+
   const renameSession = (id: number, newTitle: string) => {
     const cleaned = newTitle.trim().slice(0, 120);
     if (!cleaned) return;
@@ -7535,6 +7574,81 @@ export default function App() {
     }
   };
 
+  const enrichAssistantReplyWithVisuals = async (params: {
+    userMessage: string;
+    assistantText: string;
+    targetSessionId: number;
+    targetMsgId: string;
+    abortSignal?: AbortSignal;
+    isDedicatedChannel?: boolean;
+    isMt5Context?: boolean;
+    hasAttachments?: boolean;
+    hasAudio?: boolean;
+  }): Promise<void> => {
+    const {
+      userMessage,
+      assistantText,
+      targetSessionId,
+      targetMsgId,
+      abortSignal,
+      isDedicatedChannel,
+      isMt5Context,
+      hasAttachments,
+      hasAudio,
+    } = params;
+    if (
+      !assistantText ||
+      hasAudio ||
+      abortSignal?.aborted ||
+      !shouldIncludeVisualAnswers({
+        userMessage,
+        assistantMarkdown: assistantText,
+        hasAttachments,
+        isDedicatedChannel,
+        isMt5Context,
+      })
+    ) {
+      return;
+    }
+
+    const visualQueries = extractVisualQueries(userMessage, assistantText);
+    if (visualQueries.length === 0) {
+      console.warn('[InlineIMG] deterministic fallback extracted 0 visual queries:', { userMessage });
+      return;
+    }
+
+    console.info('[InlineIMG] deterministic fallback fetching images:', visualQueries.map((q) => q.query));
+    const foundImages = await fetchRelevantAnswerImages(visualQueries, 4, 4800, abortSignal);
+    if (!foundImages || foundImages.length === 0 || abortSignal?.aborted) {
+      console.warn('[InlineIMG] deterministic fallback returned 0 images:', { queries: visualQueries.map((q) => q.query) });
+      return;
+    }
+
+    const enriched = insertImagesIntoMarkdown(assistantText, foundImages);
+    if (enriched === assistantText) return;
+    console.info('[InlineIMG] deterministic fallback inserted images:', foundImages.length);
+
+    const applyVisualUpdate = (list: Message[]) =>
+      list.map((m) =>
+        m.id === targetMsgId && !m.text.includes('visual-ref:') ? { ...m, text: enriched } : m
+      );
+
+    const nextSnapshot = latestSessionsRef.current.map((s) =>
+      s.id === targetSessionId ? { ...s, messages: applyVisualUpdate(s.messages) } : s
+    );
+    latestSessionsRef.current = nextSnapshot;
+    saveChatHistory(nextSnapshot);
+
+    if (currentSessionIdRef.current === targetSessionId) {
+      setMessages((prevMsgs) => applyVisualUpdate(prevMsgs));
+    }
+    setSessions((prevSessions) =>
+      prevSessions.map((s) =>
+        s.id === targetSessionId ? { ...s, messages: applyVisualUpdate(s.messages) } : s
+      )
+    );
+  };
+
   const handleSendMessage = async (
     overrideInput?: string,
     overrideAttachment?: AttachmentItem | Blob,
@@ -7543,15 +7657,20 @@ export default function App() {
     audioUrl?: string
   ) => {
     const activeSessionIdForSend = currentSessionIdRef.current ?? currentSessionId;
+    const sessionMessagesForSend =
+      latestSessionsRef.current.find((s) => s.id === activeSessionIdForSend)?.messages ?? messages;
     const channelContextForSend: 'forex' | 'news' | undefined =
       activeSessionIdForSend === FOREX_CHANNEL_SESSION_ID
         ? 'forex'
         : activeSessionIdForSend === NEWS_CHANNEL_SESSION_ID
           ? 'news'
           : undefined;
-    const textToSend = overrideInput !== undefined ? overrideInput : (composerRef.current?.getText() || '');
+    let textToSend = overrideInput !== undefined ? overrideInput : (composerRef.current?.getText() || '');
     if (textToSend.trim() === '' && attachedImages.length === 0 && !attachedImage && !overrideAttachment) return;
     
+    activeAbortControllerRef.current?.abort();
+    activeStreamerRef.current?.cancel();
+    activeStreamerRef.current = null;
     setIsGenerating(true);
     const abortController = new AbortController();
     activeAbortControllerRef.current = abortController;
@@ -7601,7 +7720,7 @@ export default function App() {
       status: 'delivered' as MessageStatus,
     };
     
-    updateSessionMessages([...messages, userMessage], activeSessionIdForSend);
+    updateSessionMessages([...sessionMessagesForSend, userMessage], activeSessionIdForSend);
     requestAnimationFrame(() => scrollChatIfNearBottom(true));
 
     // Auto-save user-attached images & documents to per-user Firestore Library
@@ -7933,31 +8052,279 @@ export default function App() {
       }
     }
 
-    // Handle Image Generation requests
-    if (isImageGenerationRequest(textToSend) && selectedAttachments.length === 0) {
+    // Centralized conflict-free intent routing:
+    // Priority: DOCUMENT_GENERATION (handled above) > QUIZ_GENERATION > IMAGE_GENERATION > DOCUMENT_ANALYSIS > NORMAL_CHAT
+    const isRegularChatSession =
+      activeSessionIdForSend !== NEWS_CHANNEL_SESSION_ID &&
+      activeSessionIdForSend !== FOREX_CHANNEL_SESSION_ID;
+    const latestQuizMsg = isRegularChatSession
+      ? [...messages]
+          .reverse()
+          .find((m) => m.sender === 'kevin' && (m.mcqQuiz || loadMcqQuizFromStorage(m.id)))
+      : undefined;
+    const activeQuiz = latestQuizMsg
+      ? latestQuizMsg.mcqQuiz || loadMcqQuizFromStorage(latestQuizMsg.id)
+      : null;
+    const previousAssistantMsg = isRegularChatSession
+      ? [...messages].reverse().find((m) => m.sender === 'kevin')?.text || ''
+      : '';
+
+    const routedIntent = classifyAppMessageIntent({
+      message: textToSend,
+      shouldGenerateDocumentFile: false,
+      hasActiveQuiz: Boolean(activeQuiz),
+      activeQuiz,
+      hasAttachments: attachmentsForSend.length > 0 || selectedAttachments.length > 0,
+      previousAssistantMessage: previousAssistantMsg,
+      preferredLanguage: activeQuiz?.language,
+    });
+
+    // Helper: creates the standard generated image message (shared by IMAGE_GENERATION and co-requested quiz+image tasks)
+    const buildGeneratedImageMessage = (rawImagePrompt: string) => {
+      const cleanPrompt = cleanImagePrompt(rawImagePrompt) || rawImagePrompt;
+      const imageUrl = generateAIImage(rawImagePrompt);
+      const aiMessageId = (Date.now() + 2).toString();
+      const lowerImg = rawImagePrompt.toLowerCase();
+      const isKinyarwandaImg =
+        lowerImg.includes('ifoto') ||
+        lowerImg.includes('shushanya') ||
+        lowerImg.includes('kora') ||
+        lowerImg.includes('igishushanyo');
+      const aiReplyText = isKinyarwandaImg
+        ? `🎨 **Ifoto yawe irabonetse:**\n*« ${cleanPrompt} »*\n\n![${cleanPrompt}](${imageUrl})`
+        : `🎨 **Here is your generated image:**\n*« ${cleanPrompt} »*\n\n![${cleanPrompt}](${imageUrl})`;
+      const aiMessage: Message = {
+        id: aiMessageId,
+        text: aiReplyText,
+        sender: 'kevin',
+        image: imageUrl,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        status: 'read' as MessageStatus,
+      };
+      return { aiMessage, aiMessageId, cleanPrompt, imageUrl };
+    };
+
+    // 1. Handle QUIZ_GENERATION FIRST (before image generation!)
+    if (isRegularChatSession && routedIntent.primaryIntent === 'QUIZ_GENERATION') {
+      const mcqIntent = routedIntent.mcqIntent;
+
+      // Follow-up: explain that answer (routes to normal AI chat with exact quiz context!)
+      if (mcqIntent.action === 'explain_last' && activeQuiz) {
+        textToSend = buildExplainAnswerPrompt(activeQuiz);
+      } else if (mcqIntent.action === 'retry_wrong' && activeQuiz) {
+        const retryQuiz = buildRetryWrongQuiz(activeQuiz);
+        const aiMessageId = (Date.now() + 1).toString();
+        if (retryQuiz) {
+          saveMcqQuizToStorage(aiMessageId, retryQuiz);
+          const aiMsg: Message = {
+            id: aiMessageId,
+            text: buildMcqFallbackText(retryQuiz),
+            sender: 'kevin',
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            status: 'read' as MessageStatus,
+            mcqQuiz: retryQuiz,
+          };
+          updateSessionMessages([...messages, userMessage, aiMsg], activeSessionIdForSend);
+          playWhatsAppSound('receive');
+          return;
+        }
+        const lang = mcqIntent.language || activeQuiz.language || 'en';
+        const perfectText =
+          lang === 'rw'
+            ? '🎉 Nta kibazo na kimwe wibeshye kuri quiz iheruka! Urashaka indi quiz ikomeye kurushaho cyangwa kuri topic nshya?'
+            : lang === 'fr'
+              ? '🎉 Vous n’avez fait aucune erreur sur le dernier quiz ! Souhaitez-vous un quiz plus difficile ou un nouveau sujet ?'
+              : '🎉 You didn’t miss any questions on the last quiz! Would you like a harder quiz or a new topic?';
+        const aiMsg: Message = {
+          id: aiMessageId,
+          text: perfectText,
+          sender: 'kevin',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          status: 'read' as MessageStatus,
+        };
+        updateSessionMessages([...messages, userMessage, aiMsg], activeSessionIdForSend);
+        playWhatsAppSound('receive');
+        return;
+      } else if (mcqIntent.action === 'one_by_one' && activeQuiz) {
+        const updatedQuiz: McqQuizSession = { ...activeQuiz, mode: 'one_by_one', updatedAt: Date.now() };
+        if (latestQuizMsg) {
+          updateMcqQuizState(latestQuizMsg.id, updatedQuiz, activeSessionIdForSend);
+        }
+        const lang = mcqIntent.language || activeQuiz.language || 'en';
+        const aiMsg: Message = {
+          id: (Date.now() + 1).toString(),
+          text:
+            lang === 'rw'
+              ? '✅ Quiz yashyizwe mu buryo bwa **kimwe kimwe**! Komeza usubize ikibazo gikurikira hejuru.'
+              : lang === 'fr'
+                ? '✅ Le quiz est maintenant en mode **une question à la fois** ! Continuez ci-dessus.'
+                : '✅ Switched to **one question at a time** mode! Continue with your quiz card above.',
+          sender: 'kevin',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          status: 'read' as MessageStatus,
+        };
+        updateSessionMessages([...messages, userMessage, aiMsg], activeSessionIdForSend);
+        return;
+      } else {
+        // Generate new / pasted A-D / harder / easier / more questions quiz
+        const quizLang = mcqIntent.language || detectMcqLanguage(textToSend, activeQuiz?.language || 'en');
+        const isPastedEval = mcqIntent.action === 'evaluate_pasted_question' && Boolean(mcqIntent.pastedQuestion);
+        try {
+          setIsTyping(true);
+          setIsGenerating(true);
+          setMessages(prev => prev.map(msg => msg.sender === 'user' ? { ...msg, status: 'read' as MessageStatus } : msg));
+          setAiThinkingSteps(
+            isPastedEval
+              ? quizLang === 'rw'
+                ? ['Gusoma ikibazo na amahitamo A–D...', 'Gushaka igisubizo cy’ukuri n’ibisobanuro...']
+                : quizLang === 'fr'
+                  ? ['Lecture de la question et des choix A–D...', 'Préparation de la correction interactive...']
+                  : ['Reading pasted question and options A–D...', 'Building interactive quiz card and explanation...']
+              : quizLang === 'rw'
+                ? ['Gusesengura insanganyamatsiko n’inyandiko...', 'Gutegura ibibazo bya MCQ n’ibisobanuro...']
+                : quizLang === 'fr'
+                  ? ['Analyse du sujet et du contexte...', 'Génération des QCM et explications...']
+                  : ['Analyzing topic and context...', 'Generating interactive MCQ quiz and explanations...']
+          );
+          setActiveThinkingStepIdx(0);
+
+          if (getGeminiApiKeysArray().length === 0 && apiKeysHydrationPromiseRef.current) {
+            await Promise.race([
+              apiKeysHydrationPromiseRef.current.catch(() => {}),
+              new Promise<void>((resolve) => setTimeout(resolve, 900)),
+            ]);
+          }
+
+          let generatedQuiz: McqQuizSession;
+          if (isPastedEval && mcqIntent.pastedQuestion) {
+            generatedQuiz = await evaluatePastedMcqQuestion({
+              pasted: mcqIntent.pastedQuestion,
+              language: quizLang,
+              difficulty: mcqIntent.difficulty || 'intermediate',
+              topic: mcqIntent.topic,
+            });
+          } else {
+            const currentSignedInUid = auth.currentUser?.uid || authUid;
+            const { effectiveAttachments } = mcqIntent.usesDocumentOrContext
+              ? await Promise.race([
+                  prepareContextAttachmentsForPrompt(textToSend, attachmentsForSend, currentSignedInUid),
+                  new Promise<{ effectiveAttachments: typeof attachmentsForSend; driveNeedsReconnect: boolean }>((resolve) =>
+                    setTimeout(() => resolve({ effectiveAttachments: attachmentsForSend, driveNeedsReconnect: false }), 10_000)
+                  ),
+                ])
+              : { effectiveAttachments: attachmentsForSend };
+
+            const recentConv = messages.slice(-8).map((m) => ({ sender: m.sender, text: m.text }));
+            const excludeQuestions =
+              mcqIntent.action === 'more_questions' && activeQuiz
+                ? activeQuiz.questions.map((q) => q.question)
+                : mcqIntent.action === 'harder' && activeQuiz
+                  ? activeQuiz.questions.map((q) => q.question)
+                  : undefined;
+
+            const rawAttList = Array.isArray(effectiveAttachments)
+              ? effectiveAttachments
+              : effectiveAttachments
+                ? [effectiveAttachments]
+                : [];
+            const mcqAttachments = rawAttList
+              .filter((att): att is Exclude<typeof att, Blob> => Boolean(att && !(att instanceof Blob)))
+              .map((att) => ({
+                name: att.name,
+                mimeType: att.mimeType,
+                base64: att.base64,
+                textContent: att.textContent,
+              }));
+
+            generatedQuiz = await generateMcqQuiz({
+              userMessage: textToSend,
+              topic: mcqIntent.topic || (mcqIntent.action !== 'new_quiz' ? activeQuiz?.topic : undefined),
+              questionCount: mcqIntent.questionCount,
+              difficulty: mcqIntent.difficulty || activeQuiz?.difficulty || 'intermediate',
+              language: quizLang,
+              mode: mcqIntent.mode || 'batch',
+              allowMultiple: mcqIntent.allowMultiple,
+              recentMessages: recentConv,
+              attachments: mcqAttachments,
+              excludeQuestions,
+              sourceSummary: mcqAttachments.length > 0 ? mcqAttachments[0]?.name : undefined,
+            });
+          }
+
+          const aiMessageId = (Date.now() + 1).toString();
+          saveMcqQuizToStorage(aiMessageId, generatedQuiz);
+
+          const aiQuizMessage: Message = {
+            id: aiMessageId,
+            text: buildMcqFallbackText(generatedQuiz),
+            sender: 'kevin',
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            status: 'read' as MessageStatus,
+            mcqQuiz: generatedQuiz,
+          };
+
+          const replyBatch: Message[] = [aiQuizMessage];
+
+          // If user explicitly co-requested BOTH a quiz AND a separate image in the same prompt,
+          // keep both tasks separate and append the generated image as its own message.
+          if (routedIntent.alsoGenerateImage && routedIntent.imagePrompt) {
+            try {
+              const { aiMessage: imgMsg, aiMessageId: imgId, cleanPrompt: imgTitle, imageUrl: imgUrl } =
+                buildGeneratedImageMessage(routedIntent.imagePrompt);
+              replyBatch.push(imgMsg);
+              const activeImgLibUid = auth.currentUser?.uid || authUid;
+              if (activeImgLibUid && imgUrl) {
+                void upsertLibraryItemInCloud(activeImgLibUid, {
+                  itemId: `lib_gen_${imgId}`,
+                  title: imgTitle.slice(0, 120),
+                  fileName: `${imgTitle.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 60) || 'ai_image'}.jpg`,
+                  kind: 'image',
+                  mimeType: 'image/jpeg',
+                  sizeLabel: 'AI Image',
+                  folderName: 'AI Generated',
+                  source: 'ai_generated',
+                  imageUrl: imgUrl,
+                }).catch(() => undefined);
+              }
+            } catch (coImgErr) {
+              console.warn('Optional co-requested image generation failed:', coImgErr);
+            }
+          }
+
+          updateSessionMessages([...messages, userMessage, ...replyBatch], activeSessionIdForSend);
+          playWhatsAppSound('receive');
+          return;
+        } catch (mcqErr) {
+          const errMsg = mcqErr instanceof Error ? mcqErr.message : 'Quiz generation error.';
+          const aiErrMessage: Message = {
+            id: (Date.now() + 1).toString(),
+            text:
+              quizLang === 'rw'
+                ? `⚠️ Ntibyakunze gutegura quiz ya MCQ: ${errMsg}`
+                : quizLang === 'fr'
+                  ? `⚠️ Impossible de générer le quiz QCM : ${errMsg}`
+                  : `⚠️ Could not generate the MCQ quiz: ${errMsg}`,
+            sender: 'kevin',
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            status: 'read' as MessageStatus,
+          };
+          updateSessionMessages([...messages, userMessage, aiErrMessage], activeSessionIdForSend);
+          return;
+        } finally {
+          setIsTyping(false);
+          setIsGenerating(false);
+          setAiThinkingSteps([]);
+        }
+      }
+    }
+
+    // 2. Handle IMAGE_GENERATION ONLY when user explicitly requested an image (never quizzes or doc exports)
+    if (routedIntent.primaryIntent === 'IMAGE_GENERATION' && selectedAttachments.length === 0) {
       try {
         setIsTyping(true);
         setMessages(prev => prev.map(msg => msg.sender === 'user' ? { ...msg, status: 'read' as MessageStatus } : msg));
-        
-        const cleanPrompt = cleanImagePrompt(textToSend) || textToSend;
-        const imageUrl = generateAIImage(textToSend);
-        const aiMessageId = (Date.now() + 1).toString();
-        
-        const lower = textToSend.toLowerCase();
-        const isKinyarwanda = lower.includes('ifoto') || lower.includes('shushanya') || lower.includes('kora') || lower.includes('igishushanyo');
-        
-        const aiReplyText = isKinyarwanda 
-          ? `🎨 **Ifoto yawe irabonetse:**\n*« ${cleanPrompt} »*\n\n![${cleanPrompt}](${imageUrl})`
-          : `🎨 **Here is your generated image:**\n*« ${cleanPrompt} »*\n\n![${cleanPrompt}](${imageUrl})`;
 
-        const aiMessage: Message = {
-          id: aiMessageId,
-          text: aiReplyText,
-          sender: 'kevin',
-          image: imageUrl,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          status: 'read' as MessageStatus
-        };
+        const { aiMessage, aiMessageId, cleanPrompt, imageUrl } = buildGeneratedImageMessage(textToSend);
 
         const newMessages = [...messages, userMessage, aiMessage];
         const updatedImgSession = updateSessionMessages(newMessages, activeSessionIdForSend);
@@ -8034,7 +8401,11 @@ export default function App() {
           new Promise<void>((resolve) => setTimeout(resolve, isElectronClient ? 3500 : 900)),
         ]);
       }
-      if (isElectronClient && getGeminiApiKeysArray().length === 0 && currentSignedInUid) {
+      if (
+        getGeminiApiKeysArray().length === 0 &&
+        currentSignedInUid &&
+        (isElectronClient || apiKeysHydratedUidRef.current !== currentSignedInUid)
+      ) {
         try {
           const directCloudKeys = await Promise.race([
             fetchUserApiKeysFromCloud(currentSignedInUid),
@@ -8042,14 +8413,14 @@ export default function App() {
               setTimeout(() => reject(new Error('userApiKeys direct fetch timed out')), 5000)
             ),
           ]);
+          apiKeysHydratedUidRef.current = currentSignedInUid;
           if (directCloudKeys && hasAnyApiKeys(directCloudKeys)) {
             lastAppliedApiKeysSigRef.current = JSON.stringify(directCloudKeys);
             setGeminiKeysPool(directCloudKeys);
             setKeysPool(directCloudKeys);
-            apiKeysHydratedUidRef.current = currentSignedInUid;
           }
         } catch (keyLoadErr) {
-          console.error('[Electron API Keys] Failed to fetch userApiKeys/{uid} before chat send:', keyLoadErr);
+          console.error('[API Keys] Failed to fetch userApiKeys/{uid} before chat send:', keyLoadErr);
         }
       }
 
@@ -8067,40 +8438,56 @@ export default function App() {
       let receivedModelAction = false;
       activeStreamerRef.current?.cancel();
       const applyStreamedVisibleText = (visibleText: string) => {
-        if (visibleText) {
+        if (abortController.signal.aborted) return;
+        if (visibleText && currentSessionIdRef.current === activeSessionIdForSend) {
           setIsTyping(false);
         }
         aiReplyText = visibleText;
-        setMessages((prevMessages) => {
-          const existingAiMessage = prevMessages.find(m => m.id === aiMessageId);
 
-          const newMessages = existingAiMessage
-            ? prevMessages.map(m => m.id === aiMessageId ? { ...m, text: visibleText } : m)
-            : [...prevMessages.map(m => m.id === userMessageId ? { ...m, status: 'read' as MessageStatus } : m), {
-                id: aiMessageId,
-                text: visibleText,
-                sender: 'kevin' as const,
-                timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                status: 'read' as MessageStatus
-              }];
+        const updateMsgList = (prevList: Message[]) => {
+          const existingAiMessage = prevList.find((m) => m.id === aiMessageId);
+          return existingAiMessage
+            ? prevList.map((m) => (m.id === aiMessageId ? { ...m, text: visibleText } : m))
+            : [
+                ...prevList.map((m) =>
+                  m.id === userMessageId ? { ...m, status: 'read' as MessageStatus } : m
+                ),
+                {
+                  id: aiMessageId,
+                  text: visibleText,
+                  sender: 'kevin' as const,
+                  timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                  status: 'read' as MessageStatus,
+                },
+              ];
+        };
 
-          setSessions(prev => prev.map(s => {
-            if (s.id === activeSessionIdForSend) {
-              let title = s.title;
-              if (s.title === "New Chat" && newMessages.length > 0) {
-                const firstUserMsg = newMessages.find(m => m.sender === 'user');
-                if (firstUserMsg) {
-                  title = firstUserMsg.text.substring(0, 30);
-                }
-              }
-              return { ...s, messages: newMessages, title };
-            }
-            return s;
-          }));
+        const computeTitle = (curTitle: string, list: Message[]) => {
+          if (curTitle === 'New Chat' && list.length > 0) {
+            const firstUserMsg = list.find((m) => m.sender === 'user');
+            if (firstUserMsg) return firstUserMsg.text.substring(0, 30);
+          }
+          return curTitle;
+        };
 
-          return newMessages;
+        latestSessionsRef.current = latestSessionsRef.current.map((s) => {
+          if (s.id !== activeSessionIdForSend) return s;
+          const nextMsgs = updateMsgList(s.messages);
+          return { ...s, messages: nextMsgs, title: computeTitle(s.title, nextMsgs) };
         });
-        requestAnimationFrame(() => scrollChatIfNearBottom());
+
+        setSessions((prev) =>
+          prev.map((s) => {
+            if (s.id !== activeSessionIdForSend) return s;
+            const nextMsgs = updateMsgList(s.messages);
+            return { ...s, messages: nextMsgs, title: computeTitle(s.title, nextMsgs) };
+          })
+        );
+
+        if (currentSessionIdRef.current === activeSessionIdForSend) {
+          setMessages((prevMessages) => updateMsgList(prevMessages));
+          requestAnimationFrame(() => scrollChatIfNearBottom());
+        }
       };
 
       const streamer = createSmoothTokenStreamer({
@@ -8202,7 +8589,7 @@ export default function App() {
         : textToSend;
 
       try {
-        const geminiResult = await sendMessageToGemini(messages, modelPrompt, (chunk) => {
+        const geminiResult = await sendMessageToGemini(sessionMessagesForSend, modelPrompt, (chunk) => {
           streamer.pushChunk(chunk);
         }, effectiveAttachments || undefined, selectedModel, (action) => {
           receivedModelAction = true;
@@ -8259,6 +8646,20 @@ export default function App() {
           activeStreamerRef.current = null;
         }
       }
+
+      // Instant Relevant Images in Answers (real Wikimedia/Wikipedia visuals, never generated):
+      // Bounded parallel lookup completes before cloud sync marks/fires so Firestore cannot overwrite visuals with text-only.
+      await enrichAssistantReplyWithVisuals({
+        userMessage: textToSend,
+        assistantText: aiReplyText,
+        targetSessionId: activeSessionIdForSend,
+        targetMsgId: aiMessageId,
+        abortSignal: abortController.signal,
+        isDedicatedChannel: Boolean(channelContextForSend) || !isRegularChatSession,
+        isMt5Context: Boolean(mt5LiveCtxForModel),
+        hasAttachments: attachmentsForSend.length > 0 || selectedAttachments.length > 0,
+        hasAudio: Boolean(audioBase64),
+      }).catch(() => undefined);
 
       if (driveNeedsReconnect && !receivedModelAction) {
         const reconnectAction: DeviceAction = {
@@ -8596,6 +8997,16 @@ export default function App() {
         }
       }
 
+      await enrichAssistantReplyWithVisuals({
+        userMessage: promptForRetry,
+        assistantText: aiReplyText,
+        targetSessionId: activeSessionIdForRetry,
+        targetMsgId: newAiMessageId,
+        isDedicatedChannel: Boolean(channelContextForRetry),
+        isMt5Context: Boolean(mt5LiveCtxForRetry),
+        hasAttachments: retryAttachments.length > 0,
+      }).catch(() => undefined);
+
       if (driveNeedsReconnect && !receivedModelAction) {
         const reconnectAction: DeviceAction = {
           name: 'reconnect_drive',
@@ -8636,8 +9047,13 @@ export default function App() {
   };
 
   const startNewChat = () => {
+    activeAbortControllerRef.current?.abort();
+    activeAbortControllerRef.current = null;
     activeStreamerRef.current?.cancel();
     activeStreamerRef.current = null;
+    setIsTyping(false);
+    setIsGenerating(false);
+    setAiThinkingSteps([]);
     stopReplySpeech();
     setVoiceMenuMsgId(null);
     const timestamp = Date.now();
@@ -8647,7 +9063,11 @@ export default function App() {
       messages: [],
       timestamp: timestamp,
     };
-    setSessions([newSession, ...sessions]);
+    const nextSessions = [newSession, ...latestSessionsRef.current];
+    latestSessionsRef.current = nextSessions;
+    currentSessionIdRef.current = newSession.id;
+    saveChatHistory(nextSessions);
+    setSessions((prev) => [newSession, ...prev.filter((s) => s.id !== newSession.id)]);
     setCurrentSessionId(newSession.id);
     setMessages([]);
     setDrawerOpen(false);
@@ -11465,6 +11885,58 @@ export default function App() {
                                   />
                                 ))}
                               </div>
+                            );
+                          })()}
+                          {(() => {
+                            const activeMcqQuiz =
+                              message.sender === 'kevin'
+                                ? message.mcqQuiz || loadMcqQuizFromStorage(message.id)
+                                : null;
+                            if (!activeMcqQuiz) return null;
+                            return (
+                              <McqQuizCard
+                                quiz={activeMcqQuiz}
+                                onUpdateQuiz={(nextQuiz) => updateMcqQuizState(message.id, nextQuiz)}
+                                onRetryWrong={(q) => {
+                                  const prompt =
+                                    q.language === 'rw'
+                                      ? 'Subiramo ibibazo nibeshye'
+                                      : q.language === 'fr'
+                                        ? 'Répète les questions que j’ai ratées'
+                                        : 'Repeat the questions I got wrong';
+                                  void handleSendMessage(prompt);
+                                }}
+                                onStartNewQuiz={(q) => {
+                                  const prompt =
+                                    q.language === 'rw'
+                                      ? `Mpa quiz nshya ya MCQ kuri ${q.topic}`
+                                      : q.language === 'fr'
+                                        ? `Fais-moi un nouveau QCM sur ${q.topic}`
+                                        : `Give me a new MCQ quiz about ${q.topic}`;
+                                  void handleSendMessage(prompt);
+                                }}
+                                onRequestFurtherExplanations={(q) => {
+                                  void handleSendMessage(buildFurtherExplanationsPrompt(q));
+                                }}
+                                onRequestHarder={(q) => {
+                                  const prompt =
+                                    q.language === 'rw'
+                                      ? 'Bikomeze'
+                                      : q.language === 'fr'
+                                        ? 'Plus difficile'
+                                        : 'Make it harder';
+                                  void handleSendMessage(prompt);
+                                }}
+                                onRequestMore={(q) => {
+                                  const prompt =
+                                    q.language === 'rw'
+                                      ? 'Mpa ibindi bibazo 5'
+                                      : q.language === 'fr'
+                                        ? 'Donne-moi 5 questions de plus'
+                                        : 'Give me 5 more questions';
+                                  void handleSendMessage(prompt);
+                                }}
+                              />
                             );
                           })()}
                           {((message.sources && message.sources.length > 0) || (message.searchQueries && message.searchQueries.length > 0)) && (

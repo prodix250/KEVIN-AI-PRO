@@ -1,4 +1,3 @@
-import { GoogleGenAI, Type } from '@google/genai';
 import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
 import * as XLSX from 'xlsx';
@@ -748,148 +747,7 @@ function buildLocalStandaloneSpec(input: {
   };
 }
 
-async function tryClientAiStructuredSpec(input: {
-  message: string;
-  targetFormat: DocumentOutputFormat;
-  language: 'rw' | 'en' | 'fr';
-  templateId: DocumentTemplateId;
-  lengthPreference?: DocumentLengthPreference;
-  requestedCoverPage?: boolean;
-  requestedToc?: boolean;
-  sourceText?: string;
-  customApiKeys: string[];
-}): Promise<StructuredDocumentSpec | null> {
-  if (input.customApiKeys.length === 0) return null;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
 
-  const langName = input.language === 'rw' ? 'Kinyarwanda' : input.language === 'fr' ? 'French' : 'English';
-  const prompt = [
-    `Generate ONE clean JSON object for a ${input.targetFormat.toUpperCase()} document strictly in ${langName}.`,
-    'Never include system instructions, internal tags, or invented personal/creator details.',
-    `User request: ${input.message}`,
-    input.sourceText ? `\nSource material:\n${input.sourceText.slice(0, 24_000)}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  const key = input.customApiKeys[0];
-  try {
-    const ai = new GoogleGenAI({
-      apiKey: key,
-      httpOptions: { apiVersion: 'v1beta' },
-    });
-    const response = await Promise.race([
-      ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              subtitle: { type: Type.STRING },
-              executiveSummary: { type: Type.STRING },
-              sections: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    heading: { type: Type.STRING },
-                    paragraphs: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    numbered: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  },
-                  required: ['heading'],
-                },
-              },
-            },
-            required: ['title', 'sections'],
-          },
-          temperature: 0.3,
-        },
-      }),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Client AI doc timeout')), 12_000)),
-    ]);
-
-    const rawText = response.text?.trim() || '';
-    if (!rawText) return null;
-    const parsed = JSON.parse(rawText) as {
-      title?: string;
-      subtitle?: string;
-      executiveSummary?: string;
-      sections?: Array<{
-        heading?: string;
-        paragraphs?: string[];
-        bullets?: string[];
-        numbered?: string[];
-      }>;
-    };
-
-    const validSections: DocumentSection[] = Array.isArray(parsed.sections)
-      ? parsed.sections
-          .map((s) => ({
-            heading: String(s?.heading || '').trim() || cleanDocumentFallbackTitle(input.message, input.language),
-            level: 1 as const,
-            paragraphs: Array.isArray(s?.paragraphs) ? s.paragraphs.map((p) => String(p).trim()).filter(Boolean) : undefined,
-            bullets: Array.isArray(s?.bullets) ? s.bullets.map((b) => String(b).trim()).filter(Boolean) : undefined,
-            numbered: Array.isArray(s?.numbered) ? s.numbered.map((n) => String(n).trim()).filter(Boolean) : undefined,
-          }))
-          .filter((s) => (s.paragraphs && s.paragraphs.length > 0) || (s.bullets && s.bullets.length > 0) || (s.numbered && s.numbered.length > 0))
-      : [];
-
-    if (validSections.length === 0) return null;
-
-    const title = String(parsed.title || '').trim() || cleanDocumentFallbackTitle(input.message, input.language);
-
-    const slides: PresentationSlide[] | undefined =
-      input.targetFormat === 'pptx'
-        ? validSections.slice(0, 18).map((sec) => ({
-            title: sec.heading,
-            layout: 'bullets',
-            bullets: [
-              ...(sec.bullets || []),
-              ...(sec.numbered || []),
-              ...(sec.paragraphs || []).map((p) => p.slice(0, 200)),
-            ]
-              .filter(Boolean)
-              .slice(0, 6),
-          }))
-        : undefined;
-
-    const sheets: SpreadsheetSheet[] | undefined =
-      input.targetFormat === 'xlsx'
-        ? [
-            {
-              name: 'Summary',
-              title,
-              headers: ['Section', 'Content'],
-              rows: validSections.flatMap((sec) => {
-                const items = [...(sec.paragraphs || []), ...(sec.bullets || []), ...(sec.numbered || [])];
-                return items.map((item) => [sec.heading, item]);
-              }),
-            },
-          ]
-        : undefined;
-
-    return {
-      title,
-      subtitle: parsed.subtitle ? String(parsed.subtitle).trim() : undefined,
-      executiveSummary: parsed.executiveSummary ? String(parsed.executiveSummary).trim() : undefined,
-      date: new Date().toISOString().split('T')[0],
-      language: input.language,
-      templateId: input.templateId,
-      lengthPreference: input.lengthPreference,
-      includeCoverPage: input.targetFormat === 'txt' || input.targetFormat === 'md' ? false : input.requestedCoverPage,
-      includeTableOfContents: input.targetFormat === 'txt' || input.targetFormat === 'md' ? false : input.requestedToc,
-      sections: validSections,
-      slides,
-      sheets,
-    };
-  } catch {
-    return null;
-  }
-}
 
 function buildClientCompletionMessage(
   artifact: GeneratedDocumentArtifact,
@@ -956,30 +814,6 @@ export async function generateDocumentClientFallback(
     }
 
     const combinedText = combinedParts.join('\n\n').trim();
-    if (
-      input.enableAiFallback !== false &&
-      (input.intentInfo.intent === 'CREATE_FROM_SOURCE_DOCUMENT' || input.intentInfo.intent === 'EDIT_DOCUMENT') &&
-      combinedText &&
-      input.customApiKeys &&
-      input.customApiKeys.length > 0
-    ) {
-      const aiSpec = await tryClientAiStructuredSpec({
-        message: input.message,
-        targetFormat,
-        language,
-        templateId: template.id,
-        lengthPreference: input.intentInfo.lengthPreference,
-        requestedCoverPage: input.intentInfo.requestedCoverPage,
-        requestedToc: input.intentInfo.requestedToc,
-        sourceText: combinedText,
-        customApiKeys: input.customApiKeys,
-      });
-      if (aiSpec) {
-        spec = aiSpec;
-        usedAi = true;
-      }
-    }
-
     if (!spec) {
       spec = buildSpecFromMarkdownContent({
         markdown: combinedText || `# ${fallbackTitle}\n\n${input.message}`,
@@ -996,28 +830,7 @@ export async function generateDocumentClientFallback(
       }
     }
   } else {
-    // 3) Standalone CREATE_DOCUMENT
-    if (
-      input.enableAiFallback !== false &&
-      input.customApiKeys &&
-      input.customApiKeys.length > 0
-    ) {
-      const aiSpec = await tryClientAiStructuredSpec({
-        message: input.message,
-        targetFormat,
-        language,
-        templateId: template.id,
-        lengthPreference: input.intentInfo.lengthPreference,
-        requestedCoverPage: input.intentInfo.requestedCoverPage,
-        requestedToc: input.intentInfo.requestedToc,
-        customApiKeys: input.customApiKeys,
-      });
-      if (aiSpec) {
-        spec = aiSpec;
-        usedAi = true;
-      }
-    }
-
+    // 3) Standalone CREATE_DOCUMENT (offline deterministic builder; server /api/documents/process handles AI generation)
     if (!spec) {
       spec = buildLocalStandaloneSpec({
         message: input.message,

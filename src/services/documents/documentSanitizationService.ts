@@ -66,7 +66,9 @@ function userExplicitlyAskedForCreatorOrSystem(userRequest: string): {
 }
 
 function stripLeakageText(text: string, allowCreator: boolean, allowSystem: boolean): string {
-  const cleaned = String(text || '').trim();
+  const cleaned = String(text || '')
+    .replace(/\[\[IMG:[^\]]*\]\]/gi, '')
+    .trim();
   if (!cleaned) return '';
   if (!allowSystem && INTERNAL_PROMPT_LEAK_PATTERNS.some((re) => re.test(cleaned))) {
     return '';

@@ -1,7 +1,6 @@
 const kevin2Url = '/src/assets/kevin_2.jpg';
 const popSoundUrl = '/src/assets/pop_sound.wav';
 const newsWhistleUrl = '/src/assets/kevin_news_whistle.mp3';
-import { GoogleGenAI } from '@google/genai';
 import { auth } from './firebaseClient';
 import {
   buildShortTermConversationWindow,
@@ -3268,292 +3267,9 @@ export async function sendMessageToGemini(
         customInstructions,
       ].filter(Boolean).join('\n\n');
 
-  const executeDirectElectronChatRequest = async (requestContents: any[]) => {
-    if (options?.abortSignal?.aborted) {
-      return { streamedText: '', streamedActions: [] as DeviceAction[], streamedSources: [] as GroundingSource[] };
-    }
-    const keysToTry = getGeminiApiKeysArray();
-    if (keysToTry.length === 0) {
-      throw new Error(
-        'ELECTRON_NO_API_KEY: Nta Gemini API key irashyirwaho muri konti yawe. Jya muri Settings > IZI API Key ushyiremo API key yawe.'
-      );
-    }
-
-    const isMt5MarketMode = hasMt5BridgeContext && mt5AnalysisMode === 'market';
-    const isMt5AccountMode = hasMt5BridgeContext && mt5AnalysisMode === 'account';
-
-    const baseModelsToTry = hasMt5BridgeContext
-      ? ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen']
-      : selectedModel === 'Prodix pro'
-        ? ['gemini-4-hydrogen', 'gemini-helium', 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite']
-        : ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen'];
-    const notFoundModels = new Set<string>();
-    const invalidKeys = new Set<string>();
-
-    const buildSystemInstruction = (skipSearchDueToQuota: boolean) => {
-      if (isMt5MarketMode) {
-        return [
-          `You are a concise, objective MetaTrader 5 trading analyst for Izi AI. Reply strictly in the user's language (fluent Kinyarwanda, English, French, or Swahili). Base every price/level strictly on the live MT5 bridge technical data provided — never invent quotes or promise profits. Combine technical analysis from MT5 candles with fundamental/macro drivers (Fed/ECB/CPI/NFP/geopolitics from live Google Search when active and cached FX_NEWS headlines). Format concisely with: Technical Bias, Fundamental Drivers, Key Levels, Entry, SL, TP, R:R, Invalidation, Risk Note. No mentor lecturing or unrelated filler.`,
-          skipSearchDueToQuota
-            ? `NOTE: Live web search was skipped due to API rate limit/quota. Rely on the live MT5 technicals and cached FX_NEWS headlines above, and briefly mention in Fundamental Drivers that live web search was skipped due to quota.`
-            : '',
-        ].filter(Boolean).join('\n\n');
-      }
-      if (isMt5AccountMode) {
-        return `You are a concise, objective MetaTrader 5 account assistant for Izi AI. Reply strictly in the user's language (fluent Kinyarwanda, English, French, or Swahili) using ONLY the live MT5 account/positions/orders/history data provided. No web search, no mentor lecturing, no unrelated filler.`;
-      }
-      return [
-        `You are Izi AI, a helpful, fast, accurate AI assistant created by Uwumukiza Kevin. Address the user naturally (name: ${userName}). Reply strictly in the same language the user writes in (fluent natural Kinyarwanda, English, French, or Swahili).`,
-        effectiveCustomInstructions,
-        userMemoriesContext ? `User Memories:\n${userMemoriesContext}` : '',
-      ].filter(Boolean).join('\n\n');
-    };
-
-    const wantsNormalSearch = !hasMt5BridgeContext && Boolean(
-      options?.forceWebSearch ||
-      isDedicatedChannel ||
-      (advancedSettings.webSearchEnabled && /\b(?:today|latest|news|price|score|amakuru|uyu munsi|igiciro|forex|xauusd|eurusd|weather)\b/i.test(trimmedLatest))
-    );
-
-    // For MT5 market analysis: Phase 1 tries Google Search grounding for live macro drivers;
-    // Phase 2 falls back cleanly WITHOUT Google Search to lighter Flash models on 429/quota.
-    const attemptPhases: Array<{
-      useSearch: boolean;
-      models: string[];
-      skipSearchNote: boolean;
-      phaseBudgetMs: number;
-    }> = isMt5MarketMode
-      ? [
-          {
-            useSearch: true,
-            models: ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash'],
-            skipSearchNote: false,
-            phaseBudgetMs: 18_000,
-          },
-          {
-            useSearch: false,
-            models: ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-helium'],
-            skipSearchNote: true,
-            phaseBudgetMs: 28_000,
-          },
-        ]
-      : [
-          {
-            useSearch: isMt5AccountMode ? false : wantsNormalSearch,
-            models: baseModelsToTry,
-            skipSearchNote: false,
-            phaseBudgetMs: 45_000,
-          },
-        ];
-
-    const overallDeadlineMs = 45_000;
-    const perAttemptFirstChunkMs = 11_000;
-    const chunkInactivityMs = 15_000;
-    const startedAt = Date.now();
-    let lastError: unknown = null;
-
-    const extractChunkSources = (responseChunk: any): GroundingSource[] => {
-      const groundingChunks = responseChunk?.candidates?.[0]?.groundingMetadata?.groundingChunks;
-      if (!Array.isArray(groundingChunks)) return [];
-      const found: GroundingSource[] = [];
-      for (const gc of groundingChunks) {
-        const uri = gc?.web?.uri;
-        if (typeof uri === 'string' && /^https?:\/\//i.test(uri)) {
-          found.push({
-            title: String(gc?.web?.title || uri),
-            url: uri,
-          });
-        }
-      }
-      return found;
-    };
-
-    for (const phase of attemptPhases) {
-      const phaseStartedAt = Date.now();
-      const systemInstruction = buildSystemInstruction(phase.skipSearchNote);
-      let quotaHitsInSearchPhase = 0;
-
-      for (const modelName of phase.models) {
-        if (notFoundModels.has(modelName)) {
-          continue;
-        }
-        if (Date.now() - startedAt >= overallDeadlineMs) break;
-        if (Date.now() - phaseStartedAt >= phase.phaseBudgetMs) break;
-
-        for (let keyIdx = 0; keyIdx < keysToTry.length; keyIdx++) {
-          const apiKey = keysToTry[keyIdx];
-          if (invalidKeys.has(apiKey)) {
-            continue;
-          }
-          if (options?.abortSignal?.aborted) {
-            return { streamedText: '', streamedActions: [] as DeviceAction[], streamedSources: [] as GroundingSource[] };
-          }
-          const remainingOverallMs = overallDeadlineMs - (Date.now() - startedAt);
-          const remainingPhaseMs = phase.phaseBudgetMs - (Date.now() - phaseStartedAt);
-          if (remainingOverallMs <= 1500 || remainingPhaseMs <= 1500) {
-            break;
-          }
-
-          const attemptController = new AbortController();
-          const onUserAbort = () => {
-            try { attemptController.abort(new Error('User aborted generation')); } catch {}
-          };
-          if (options?.abortSignal) {
-            options.abortSignal.addEventListener('abort', onUserAbort, { once: true });
-          }
-
-          let streamedText = '';
-          const streamedSources: GroundingSource[] = [];
-          try {
-            const ai = new GoogleGenAI({
-              apiKey,
-              httpOptions: { apiVersion: 'v1beta' },
-            });
-            const attemptConfig: Record<string, any> = {
-              systemInstruction,
-              ...(phase.useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-              abortSignal: attemptController.signal,
-            };
-
-            const streamOpenTimeoutMs = Math.min(perAttemptFirstChunkMs, remainingOverallMs, remainingPhaseMs);
-            let openTimer: ReturnType<typeof setTimeout> | undefined;
-            const streamIterable = await Promise.race([
-              ai.models.generateContentStream({
-                model: modelName,
-                contents: requestContents,
-                config: attemptConfig,
-              }),
-              new Promise<never>((_, reject) => {
-                openTimer = setTimeout(() => {
-                  try { attemptController.abort(new Error('Direct Gemini connect timeout')); } catch {}
-                  reject(new Error(`Direct Gemini timed out on ${modelName} (key #${keyIdx + 1})`));
-                }, streamOpenTimeoutMs);
-              }),
-            ]).finally(() => {
-              if (openTimer) clearTimeout(openTimer);
-            });
-
-            const iterator = (streamIterable as AsyncIterable<any>)[Symbol.asyncIterator]();
-            let gotAnyChunk = false;
-            while (true) {
-              if (options?.abortSignal?.aborted) {
-                try { await iterator.return?.(); } catch {}
-                return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
-              }
-              const stepLimitMs = gotAnyChunk
-                ? chunkInactivityMs
-                : Math.min(perAttemptFirstChunkMs, Math.max(2000, overallDeadlineMs - (Date.now() - startedAt)));
-              let stepTimer: ReturnType<typeof setTimeout> | undefined;
-              const nextRes = await Promise.race([
-                iterator.next(),
-                new Promise<never>((_, reject) => {
-                  stepTimer = setTimeout(() => {
-                    try { attemptController.abort(new Error('Direct Gemini chunk timeout')); } catch {}
-                    reject(new Error(`Direct Gemini stream timed out on ${modelName} (key #${keyIdx + 1})`));
-                  }, stepLimitMs);
-                }),
-              ]).finally(() => {
-                if (stepTimer) clearTimeout(stepTimer);
-              });
-
-              if (nextRes.done) break;
-              const chunkObj = nextRes.value;
-              const chunkText = typeof chunkObj?.text === 'string' ? chunkObj.text : '';
-              if (chunkText) {
-                gotAnyChunk = true;
-                streamedText += chunkText;
-                onChunk?.(chunkText);
-              }
-              const chunkSources = extractChunkSources(chunkObj);
-              if (chunkSources.length > 0) {
-                let added = false;
-                for (const s of chunkSources) {
-                  if (!streamedSources.some((existing) => existing.url === s.url)) {
-                    streamedSources.push(s);
-                    added = true;
-                  }
-                }
-                if (added) onSources?.([...streamedSources], []);
-              }
-            }
-
-            if (streamedText.trim()) {
-              if (streamedSources.length === 0 && phase.useSearch) {
-                const textSources = extractMarkdownUrls(streamedText);
-                if (textSources.length > 0) {
-                  streamedSources.push(...textSources);
-                  onSources?.([...streamedSources], []);
-                }
-              }
-              return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
-            }
-            throw new Error(`Empty response from ${modelName} (key #${keyIdx + 1})`);
-          } catch (attemptErr: any) {
-            if (options?.abortSignal?.aborted) {
-              return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
-            }
-            lastError = attemptErr;
-            const msg = attemptErr instanceof Error ? attemptErr.message : String(attemptErr);
-            const status = attemptErr?.status ?? attemptErr?.code;
-            const isNotFound = status === 404 || /NOT_FOUND|is not found for API version/i.test(msg);
-            const isRateLimit = status === 429 || /429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg);
-            const isInvalidKey = /API_KEY_INVALID|API key not valid|UNAUTHENTICATED|PERMISSION_DENIED/i.test(msg);
-
-            if (isRateLimit) {
-              console.warn(
-                `[Electron Direct Gemini][429 RESOURCE_EXHAUSTED] search=${phase.useSearch} model=${modelName} key=#${keyIdx + 1}/${keysToTry.length} status=${status ?? 'unknown'} details:`,
-                msg,
-                attemptErr?.errorDetails ?? ''
-              );
-              if (phase.useSearch && isMt5MarketMode) {
-                quotaHitsInSearchPhase += 1;
-              }
-            } else {
-              console.warn(
-                `[Electron Direct Gemini] search=${phase.useSearch} model=${modelName} key=#${keyIdx + 1}/${keysToTry.length} status=${status ?? 'unknown'} failed:`,
-                msg
-              );
-            }
-
-            if (streamedText.trim()) {
-              // Partial response already streamed to user — return it instead of failing/restarting
-              return { streamedText, streamedActions: [] as DeviceAction[], streamedSources };
-            }
-            if (isInvalidKey) {
-              invalidKeys.add(apiKey);
-              continue;
-            }
-            if (isNotFound) {
-              notFoundModels.add(modelName);
-              break; // skip remaining keys for a missing model; move straight to next model
-            }
-            // For 429 / transient errors: immediately rotate to next key
-          } finally {
-            if (options?.abortSignal) {
-              options.abortSignal.removeEventListener('abort', onUserAbort);
-            }
-          }
-        }
-        // In MT5 market search phase, if every key hit 429 on this model, jump immediately to no-search fallback phase!
-        if (phase.useSearch && isMt5MarketMode && quotaHitsInSearchPhase > 0) {
-          console.info('[Electron Direct Gemini] MT5 googleSearch hit 429/quota — falling back cleanly to lighter Flash without googleSearch.');
-          break;
-        }
-        if (Date.now() - startedAt >= overallDeadlineMs) break;
-      }
-      if (Date.now() - startedAt >= overallDeadlineMs) break;
-    }
-
-    const finalMsg = lastError instanceof Error ? lastError.message : String(lastError || 'Direct Gemini failed');
-    throw new Error(finalMsg || 'Izi AI ntiyashoboye kubona igisubizo kuri Gemini API. Genzura API keys cyangwa internet.');
-  };
-
   const executeChatRequest = async (requestContents: any[], includeAudioFlag: boolean) => {
     if (options?.abortSignal?.aborted) {
       return { streamedText: '', streamedActions: [], streamedSources: [] };
-    }
-    if (isElectronDesktopRuntime()) {
-      return executeDirectElectronChatRequest(requestContents);
     }
 
     const controller = new AbortController();
@@ -3775,7 +3491,7 @@ export async function sendMessageToGemini(
     }
     const errText = err instanceof Error ? err.message : String(err || '');
     const isExplicitTimeout = /request timeout|deadline exceeded|timed out/i.test(errText);
-    const isHighDemand = !isElectronDesktopRuntime() && !isExplicitTimeout && isTransientHighDemandError(err);
+    const isHighDemand = !isExplicitTimeout && isTransientHighDemandError(err);
     if (isHighDemand && hasAudioAttachment && !isGenericAudioPlaceholder && prompt) {
       const textOnlyContents = [
         ...contents.slice(0, -1),
@@ -3969,11 +3685,77 @@ export function connectGeminiLiveSession(callbacks: GeminiLiveSessionCallbacks) 
   };
 }
 
+function hasEmbeddedMcqOptions(text: string): boolean {
+  const hasA = /(?:^|[\n\r]|[.?!;]\s+)\s*\(?A\)?[.):\-]\s+\S+/im.test(text);
+  const hasB = /(?:^|[\n\r]|\s+)\(?B\)?[.):\-]\s+\S+/im.test(text);
+  const hasC = /(?:^|[\n\r]|\s+)\(?C\)?[.):\-]\s+\S+/im.test(text);
+  const hasD = /(?:^|[\n\r]|\s+)\(?D\)?[.):\-]\s+\S+/im.test(text);
+  return hasA && hasB && hasC && hasD;
+}
+
+const EXPLICIT_IMAGE_COMMAND_PATTERNS: RegExp[] = [
+  // English explicit commands: "generate an image of ...", "create a picture of ...", "draw a cat", "make me an illustration of ..."
+  /\b(?:generate|create|draw|sketch|paint|render|illustrate|design|make(?:\s+me)?|produce|show(?:\s+me)?\s+(?:a|an)\s+(?:generated|ai))\s+(?:an?\s+|the\s+|some\s+)?(?:ai\s+|high[- ]res(?:olution)?\s+|realistic\s+|modern\s+|detailed\s+|beautiful\s+|simple\s+|colorful\s+|3d\s+|minimalist\s+){0,3}(?:image|images|photo|photos|picture|pictures|illustration|illustrations|drawing|artwork|wallpaper|poster|logo|diagram|topology\s+diagram)\b/i,
+  // Direct verb draw/sketch/paint/illustrate followed by a noun (not "draw a conclusion" / "draw a chart in Python")
+  /^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:draw|sketch|paint|illustrate)\s+(?:me\s+)?(?!a\s+conclusion|attention|a\s+comparison|a\s+line\s+between|up\s+a\s+plan|a\s+chart\s+in\s+|a\s+graph\s+in\s+|a\s+plot\s+in\s+)\S+/i,
+  // Kinyarwanda explicit commands
+  /\b(?:shushanya|nshushanyiriza|kora\s+ifoto|mpa\s+ifoto|mpereza\s+ifoto|kora\s+igishushanyo|nkorera\s+ifoto|nkorera\s+igishushanyo|shaka\s+ifoto\s+ya)\b/i,
+  // French explicit commands
+  /\b(?:g[ée]n[èe]re|cr[ée]e|dessine|illustre|fais(?:-moi)?|produis)\s+(?:un|une|des)\s+(?:image|photo|illustration|dessin|sch[ée]ma|affiche|logo)\b/i,
+];
+
+const EXPLICIT_DOC_EXPORT_PATTERN =
+  /\b(?:create|generate|make|export|build|prepare|write|save)\s+(?:me\s+|us\s+)?(?:a\s+|an\s+)?(?:pdf|docx|word\s+(?:file|document)|pptx|powerpoint|presentation|excel|xlsx|spreadsheet)\b|\b(?:as|into|to)\s+(?:a\s+)?(?:pdf|docx|word\s+doc|pptx|excel|xlsx)\b/i;
+
+const EXPLICIT_QUIZ_KEYWORD_PATTERN =
+  /\b(?:mcqs?|multiple[- ]choice(?:\s+questions?)?|qcm|quizzes?|quiz\s+me|test\s+my\s+(?:knowledge|understanding)|examination|practice\s+questions?|answer\s+key|ibibazo\s+bya\s+mcq|ikizamini)\b/i;
+
+export function extractExplicitImageClause(text: string): string | null {
+  if (!text) return null;
+  // Look for explicit co-requested image clause such as "and generate an image of ..."
+  const match = text.match(
+    /(?:\b(?:and|also|plus|hamwe\s+na|kandi|et|aussi)\s+)?((?:generate|create|draw|sketch|paint|render|illustrate|make\s+me|shushanya|kora\s+ifoto|mpa\s+ifoto|g[ée]n[èe]re|cr[ée]e|dessine)\s+(?:an?\s+|une?\s+|the\s+)?(?:[a-z0-9-]+\s+){0,2}(?:image|photo|picture|illustration|drawing|diagram|ifoto|igishushanyo)[^\n;]*)/i
+  );
+  if (match?.[1]) {
+    return match[1].trim();
+  }
+  return null;
+}
+
 export function isImageGenerationRequest(text: string): boolean {
   if (!text) return false;
-  const lower = text.toLowerCase();
-  const imageKeywords = ['ifoto', 'shushanya', 'photo', 'image', 'picture', 'draw'];
-  return imageKeywords.some(keyword => lower.includes(keyword));
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+
+  // Never hijack explicit document exports (e.g., "Create a PDF containing 10 MCQs...")
+  if (EXPLICIT_DOC_EXPORT_PATTERN.test(trimmed)) {
+    return false;
+  }
+
+  // Never hijack pasted A/B/C/D multiple-choice questions (e.g. "C. To design images")
+  if (hasEmbeddedMcqOptions(trimmed)) {
+    return false;
+  }
+
+  // Never hijack quiz/exam/test prompts just because a word like "image" appears inside the text,
+  // unless an explicit image-generation clause is present alongside it.
+  if (EXPLICIT_QUIZ_KEYWORD_PATTERN.test(trimmed)) {
+    return false;
+  }
+
+  // Never trigger on educational/explanatory questions asking ABOUT images ("What is an image tag?", "Explain image compression")
+  if (
+    /^\s*(?:what|why|how|when|where|which|who|explain|define|describe|compare|difference\s+between|sobanura|ni\s+iki|qu['’]?est[- ]ce|comment|pourquoi)\b/i.test(
+      trimmed
+    ) &&
+    !/\b(?:and|also|plus)\s+(?:generate|create|draw|paint|illustrate)\s+(?:an?\s+)?(?:image|photo|picture|illustration|drawing)\b/i.test(
+      trimmed
+    )
+  ) {
+    return false;
+  }
+
+  return EXPLICIT_IMAGE_COMMAND_PATTERNS.some((pat) => pat.test(trimmed));
 }
 
 export function generateAIImage(prompt: string): string {

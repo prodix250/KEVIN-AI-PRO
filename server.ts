@@ -790,12 +790,16 @@ function inferServerFallbackDeviceAction(rawInput: string): { name: string; args
   return null;
 }
 
-function getServerApiKeys(customKeys?: string | string[]): string[] {
-  const customList = Array.isArray(customKeys)
-    ? customKeys
-    : typeof customKeys === 'string' && customKeys.trim()
-      ? [customKeys]
-      : [];
+function getServerApiKeys(customKeys?: string | string[], fallbackSingleKey?: string): string[] {
+  const customList: string[] = [];
+  if (Array.isArray(customKeys)) {
+    customList.push(...customKeys);
+  } else if (typeof customKeys === 'string' && customKeys.trim()) {
+    customList.push(customKeys);
+  }
+  if (typeof fallbackSingleKey === 'string' && fallbackSingleKey.trim()) {
+    customList.push(fallbackSingleKey);
+  }
   const keys = [
     ...customList,
     process.env.GEMINI_API_KEY,
@@ -3030,6 +3034,523 @@ async function startServer() {
     res.json(result);
   });
 
+  // --- Instant Relevant Images for Educational Answers (Wikimedia/Wikipedia, no image generation) ---
+  interface VisualAnswerImageItem {
+    id: string;
+    url: string;
+    previewUrl: string;
+    caption: string;
+    title: string;
+    sourcePageUrl: string;
+    query: string;
+    sectionHint?: string;
+  }
+
+  const VISUAL_IMAGE_CACHE = new Map<string, { expiresAt: number; images: VisualAnswerImageItem[] }>();
+  const VISUAL_IMAGE_CACHE_TTL_MS = 30 * 60 * 1000;
+  const VISUAL_IMAGE_CACHE_MAX = 200;
+  const VISUAL_BAD_URL_RE = /(?:\.tiff?|\.pdf|\.webm|\.ogv|\.ogg|\.midi?|\.wav|\.mp3|\.gif)(?:$|\?)/i;
+  const VISUAL_BAD_TITLE_RE =
+    /\b(?:logo|icon|symbol|commons-logo|wiki|ambox|padlock|lock-|edit-|question_book|disambig|stub|flag_of|coat_of_arms|signature|headquarters|booth|portrait|bust_of|statue|memorial|stamp|coin|medal|poster|screenshot_of_wikipedia|wikidata|wiktionary|arrow|check_mark|x_mark|green_pog|red_pog|blue_pog|speaker|sound|loudspeaker|gnome-|crystal_clear|nuvola|tango)\b/i;
+  const VISUAL_GOOD_RE =
+    /\b(?:diagram|topology|architecture|anatomy|structure|system|schema|model|flowchart|chart|circuit|cross[- ]section|illustration|components|layer|process|cycle|layout|hardware|motherboard|cpu|processor|router|switch|server|database|relational|digestive|stomach|intestine|peristalsis|peristaltic|esophagus|organ|cell|dna|solar|planet|volcano|engine|network)\b/i;
+
+  const SERVER_NON_ENGLISH_QUERY_RE =
+    /\b(?:kurdish|arabic|french|german|spanish|portuguese|italian|russian|chinese|japanese|korean|turkish|polish|dutch|persian|farsi|hindi|ukrainian|czech|swedish|hungarian|romanian|vietnamese|hebrew|greek|indonesian|kurd[iî]|arabi[sc]|deutsch|français|español)\b/i;
+  const SERVER_UNAMBIGUOUS_LANG_CODES =
+    'ku|ckb|kmr|ar|ru|de|fr|es|tr|pl|nl|fa|zh|ja|ko|uk|cs|sv|hu|ro|vi|he|el|bg|ka|hy|az|uz|kk|sq|sr|hr|sk|sl|lt|lv|et|fi|da|nn|nb|cy|eu|gl|bn|mr|ta|te|ur|th|ml|kn|gu|pa|si|ne|km|lo|my|mn|be|mk|bs|sh|ast|bar|zh-hans|zh-hant|pt-br|de-ch|fr-ca';
+  const SERVER_ALL_LANG_CODES =
+    `${SERVER_UNAMBIGUOUS_LANG_CODES}|pt|it|id|hi|ca|is|no|la|af|sw|ga|eo|or|in|be`;
+  const SERVER_MID_STEM_LANG_RE = new RegExp(`(?:^|[_\\-\\s(\\[])(?:${SERVER_UNAMBIGUOUS_LANG_CODES})(?:$|[_\\-\\s)\\]])`, 'i');
+  const SERVER_TRAILING_LANG_RE = new RegExp(`(?:_|\\-|\\s|\\(|\\[)(${SERVER_ALL_LANG_CODES})\\)?\\]?$`);
+  const SERVER_PAREN_LANG_RE = new RegExp(`[\\(\\[]\\s*(${SERVER_ALL_LANG_CODES})\\s*[\\)\\]]`, 'i');
+  const SERVER_FOREIGN_CAT_RE =
+    /(?:^|[|_,\s])(?:ku|kurdish|arabic|russian|german|french|spanish|portuguese|italian|turkish|polish|dutch|persian|farsi|chinese|japanese|korean|hindi|ukrainian|czech|swedish|hungarian|romanian|vietnamese|hebrew|greek|indonesian|catalan|bulgarian|serbian|croatian|slovak|slovenian|finnish|danish|norwegian|basque|malayalam|bengali|tamil|telugu|urdu|thai|georgian|armenian)-language\b|\b(?:diagrams?|images?|illustrations?|charts?|drawings?|graphics?)\s+in\s+(?:kurdish|arabic|russian|german|french|spanish|portuguese|italian|turkish|polish|dutch|persian|farsi|chinese|japanese|korean|hindi|ukrainian|czech|swedish|hungarian|romanian|vietnamese|hebrew|greek|indonesian|catalan|bulgarian|serbian|croatian|slovak|slovenian|finnish|danish|norwegian)\b/i;
+  const SERVER_NON_LATIN_RE =
+    /[\u0400-\u04FF\u0600-\u06FF\u0750-\u077F\u0590-\u05FF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0900-\u097F\u0E00-\u0E7F\u10A0-\u10FF\u0530-\u058F\u0980-\u0D7F]|[\u0370-\u03FF]{3,}/;
+  const SERVER_FOREIGN_DIACRITIC_RE =
+    /[îûêşğıçłżźčšžćńśřěůőűăâđơưñÎÛÊŞĞİÇŁŻŹČŠŽĆŃŚŘĚŮŐŰĂÂĐƠƯÑ]/;
+
+  const evaluateServerCandidateLanguage = (opts: {
+    rawQuery: string;
+    fileTitle: string;
+    url: string;
+    articleTitle: string;
+    captionText: string;
+    categories?: string;
+  }): { rejected: boolean; scoreDelta: number } => {
+    const query = String(opts.rawQuery || '');
+    if (SERVER_NON_ENGLISH_QUERY_RE.test(query) || SERVER_NON_LATIN_RE.test(query)) {
+      return { rejected: false, scoreDelta: 0 };
+    }
+    const ref = String(opts.fileTitle || opts.url || '').split('?')[0].split('#')[0];
+    const lastSegment = ref.split('/').pop() || ref;
+    const stem = lastSegment
+      .replace(/^File:/i, '')
+      .replace(/^\d+px-/i, '')
+      .replace(/(?:\.svg)?\.(?:png|jpe?g|webp|gif|svg)$/i, '')
+      .replace(/\.[a-z0-9]{2,5}$/i, '')
+      .trim();
+    const stemLower = stem.toLowerCase();
+    const categories = String(opts.categories || '');
+    const hasEnglishTag =
+      /(?:^|[\s._(-])en(?:$|[\s._)-])|\benglish\b/i.test(stem) ||
+      /\b(?:English-language|English language \(en\) as default|diagrams?\s+in\s+English)\b/i.test(categories);
+
+    if (SERVER_PAREN_LANG_RE.test(stem) && !/(?:\(|\[\s*)en(?:\)|\])/i.test(stem)) {
+      return { rejected: true, scoreDelta: -30 };
+    }
+    if (SERVER_MID_STEM_LANG_RE.test(stemLower)) {
+      return { rejected: true, scoreDelta: -30 };
+    }
+    const trailing = stemLower.match(SERVER_TRAILING_LANG_RE);
+    if (trailing) {
+      const rawTrailing = stem.slice(stem.length - trailing[1].length);
+      const prevWord = stemLower.slice(0, stemLower.length - trailing[0].length);
+      const isTech =
+        /^(?:IT|ID|NO|IS|OR|LA|BE|IN)$/.test(rawTrailing) ||
+        /(?:plug|built|log|add|pci|usb|cpu|ram|non)$/.test(prevWord);
+      if (!isTech) {
+        return { rejected: true, scoreDelta: -30 };
+      }
+    }
+    if (!hasEnglishTag && SERVER_FOREIGN_CAT_RE.test(`${ref} ${categories}`)) {
+      return { rejected: true, scoreDelta: -25 };
+    }
+    const primaryText = `${stem} ${opts.articleTitle} ${opts.captionText}`;
+    if (SERVER_NON_LATIN_RE.test(primaryText) || SERVER_FOREIGN_DIACRITIC_RE.test(primaryText)) {
+      return { rejected: true, scoreDelta: -30 };
+    }
+    if (hasEnglishTag) return { rejected: false, scoreDelta: 10 };
+    return { rejected: false, scoreDelta: /[^\x00-\x7F]/.test(`${stem} ${opts.captionText}`) ? -8 : 4 };
+  };
+
+  const isSafeWikimediaThumbUrl = (rawUrl: string): boolean => {
+    if (!rawUrl || !/^https:\/\//i.test(rawUrl)) return false;
+    if (VISUAL_BAD_URL_RE.test(rawUrl)) return false;
+    try {
+      const host = new URL(rawUrl).hostname.toLowerCase();
+      return host === 'upload.wikimedia.org' || host === 'thumb.wikimedia.org';
+    } catch {
+      return false;
+    }
+  };
+
+  const cleanWikiImageCaption = (raw: string, fallbackTitle: string): string => {
+    const stripped = String(raw || '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\[\d+\]/g, '')
+      .replace(/&amp;/g, '&')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (stripped.length >= 6) {
+      return stripped.length > 135 ? `${stripped.slice(0, 132).trim()}...` : stripped;
+    }
+    return String(fallbackTitle || '')
+      .replace(/^File:/i, '')
+      .replace(/\.[a-z0-9]+$/i, '')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 90);
+  };
+
+  const VISUAL_ANIMAL_INTENT_RE =
+    /\b(?:ruminant|rumen|abomasum|omasum|reticulum|cow|cows|cattle|bovine|bull|calf|sheep|ovine|goat|caprine|horse|equine|pig|swine|porcine|dog|canine|cat|feline|bird|avian|insect|earthworm|worm|fish|poultry|chicken|veterinary|livestock|herbivore|zoology)\b/i;
+
+  const VISUAL_HUMAN_MEDICAL_CONTEXT_RE =
+    /\b(?:human|person|people|patient|clinical|medical|digestive\s+system|esophagus|stomach|intestine|colon|rectum|liver|pancreas|heart|lung|kidney|brain|neuron|skeleton|muscle|anatomy|physiology|peristalsis)\b/i;
+
+  const VISUAL_ANIMAL_MISMATCH_RE =
+    /\b(?:ruminant|rumen|abomasum|omasum|reticulum|cattle|cow|cows|bovine|bos\s+taurus|ovine|sheep|goat|caprine|horse|equine|pig|swine|porcine|canine|feline|veterinary|livestock|earthworm|annelid|invertebrate|insect|avian|poultry)\b/i;
+
+  const VISUAL_JUNK_DOMAIN_RE =
+    /\b(?:logo|logotype|icon|favicon|flag of|flags of|coat of arms|emblem|seal of|stamp|postage stamp|coin|numismatic|banknote|cartoon|caricature|meme|comic|comics|poster|book cover|album cover|dvd cover|newspaper|front page|screenshot|autograph|signature|portrait of|mugshot|gravestone)\b/i;
+
+  const SERVER_CTX_STOP_WORDS = new Set([
+    'the', 'and', 'for', 'with', 'of', 'in', 'on', 'to', 'a', 'an', 'from', 'by', 'is', 'are',
+    'main', 'parts', 'part', 'components', 'component', 'types', 'section', 'diagram', 'illustration',
+    'image', 'photo', 'picture', 'showing', 'layout', 'overview', 'model', 'system',
+  ]);
+
+  const evaluateServerContextRelevance = (opts: {
+    rawQuery: string;
+    topicContext?: string;
+    fileTitle: string;
+    articleTitle: string;
+    captionText: string;
+  }): { rejected: boolean; scoreDelta: number; queryMatches: number } => {
+    const queryAndContext = `${opts.rawQuery || ''} ${opts.topicContext || ''}`.trim();
+    const hay = `${opts.articleTitle} ${opts.fileTitle} ${opts.captionText}`
+      .replace(/[_-]+/g, ' ')
+      .toLowerCase();
+
+    const asksForAnimal = VISUAL_ANIMAL_INTENT_RE.test(queryAndContext);
+    const isHumanMedicalContext = !asksForAnimal && VISUAL_HUMAN_MEDICAL_CONTEXT_RE.test(queryAndContext);
+
+    if (isHumanMedicalContext && VISUAL_ANIMAL_MISMATCH_RE.test(hay)) {
+      return { rejected: true, scoreDelta: -40, queryMatches: 0 };
+    }
+    if (!/\b(?:logo|icon|flag|coat|emblem|cartoon|comic|meme|poster|cover|stamp|coin|signature)\b/i.test(queryAndContext)) {
+      if (VISUAL_JUNK_DOMAIN_RE.test(hay)) {
+        return { rejected: true, scoreDelta: -30, queryMatches: 0 };
+      }
+    }
+
+    const qTokens = String(opts.rawQuery || '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 2 && !SERVER_CTX_STOP_WORDS.has(t));
+    const ctxTokens = String(opts.topicContext || '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 3 && !SERVER_CTX_STOP_WORDS.has(t) && !qTokens.includes(t));
+
+    let queryMatches = 0;
+    let scoreDelta = 0;
+
+    for (const tok of qTokens) {
+      const esc = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(`(?:^|[^a-z0-9])${esc}`, 'i');
+      if (re.test(hay)) {
+        queryMatches += 1;
+        scoreDelta += 5;
+      } else if (tok.length >= 5 && hay.includes(tok.slice(0, tok.length - 2))) {
+        queryMatches += 1;
+        scoreDelta += 3;
+      }
+    }
+
+    if (qTokens.length > 0 && queryMatches === 0) {
+      return { rejected: true, scoreDelta: -20, queryMatches: 0 };
+    }
+
+    let ctxMatches = 0;
+    for (const ct of ctxTokens.slice(0, 6)) {
+      if (hay.includes(ct)) {
+        ctxMatches += 1;
+        scoreDelta += 3;
+      }
+    }
+    if (ctxMatches > 2) scoreDelta -= (ctxMatches - 2) * 1; // cap context influence
+
+    if (isHumanMedicalContext && /\bhuman\b/i.test(hay)) scoreDelta += 5;
+    if (asksForAnimal) {
+      const animalTokens = qTokens.filter((t) => VISUAL_ANIMAL_INTENT_RE.test(t));
+      if (animalTokens.some((t) => hay.includes(t))) scoreDelta += 8;
+      if (/\bhuman digestive\b/i.test(hay) && !/\bhuman\b/i.test(queryAndContext)) scoreDelta -= 6;
+    }
+
+    return { rejected: false, scoreDelta, queryMatches };
+  };
+
+  const VISUAL_PART_PHOTO_RE = /\b(?:slot|slots|socket|connector|connectors|port|ports|header|dimm|pcie|pci\s*express|sata|m\.2)\b/i;
+
+  const normalizeWikiSearchQuery = (raw: string): { query: string; preferHardwarePhoto: boolean } => {
+    const trimmed = String(raw || '').trim();
+    const lower = trimmed.toLowerCase();
+    if (/^(?:ram|memory)\s+slots?$/i.test(lower) || /^dimm(?:\s+slots?)?$/i.test(lower)) {
+      return { query: 'DIMM', preferHardwarePhoto: true };
+    }
+    if (/^pci(?:e|\s*express)?\s*(?:expansion\s*)?slots?$/i.test(lower) || /^expansion\s+slots?$/i.test(lower)) {
+      return { query: 'PCI Express', preferHardwarePhoto: true };
+    }
+    if (/^(?:storage|sata)\s*(?:connectors?|ports?|interfaces?)?$/i.test(lower) || /^m\.2(?:\s+(?:slots?|connectors?))?$/i.test(lower)) {
+      return { query: /^m\.2/i.test(lower) ? 'M.2' : 'SATA', preferHardwarePhoto: true };
+    }
+    if (/^cpu(?:\s+socket)?$/i.test(lower)) {
+      return { query: 'CPU socket', preferHardwarePhoto: true };
+    }
+    if (/\ber\s+diagram\b|\bentity[- ]relationship\b/i.test(lower)) {
+      return { query: 'Entity–relationship model', preferHardwarePhoto: false };
+    }
+    return { query: trimmed, preferHardwarePhoto: VISUAL_PART_PHOTO_RE.test(trimmed) };
+  };
+
+  const shortenServerWikiQuery = (raw: string): string => {
+    const stop = new Set(['the', 'and', 'for', 'with', 'of', 'in', 'to', 'a', 'an', 'on', 'from', 'by', 'main', 'parts', 'part', 'components', 'types', 'section', 'diagram', 'illustration', 'image', 'photo', 'overview', 'f1', 'f12']);
+    const tokens = String(raw || '').replace(/\([^)]*\)/g, ' ').toLowerCase().split(/[^a-z0-9.]+/).filter((t) => t.length >= 2 && !stop.has(t));
+    if (tokens.includes('computer') && tokens.includes('keyboard')) return 'computer keyboard';
+    if (tokens.includes('keyboard')) {
+      const spec = tokens.filter((t) => t !== 'keyboard' && t !== 'key' && t !== 'keys');
+      return spec.length > 0 ? `${spec[0]} keyboard` : 'computer keyboard';
+    }
+    return tokens.slice(0, 3).join(' ');
+  };
+
+  const fetchVisualImagesForQueries = async (
+    queries: Array<{ query: string; sectionHint?: string; topicContext?: string; preferHardwarePhoto?: boolean }>,
+    maxImages: number,
+    returnAllCandidates: boolean = false
+  ): Promise<VisualAnswerImageItem[]> => {
+    const normalizedQueries = queries
+      .map((q) => {
+        const rawQuery = String(q?.query || '').trim().slice(0, 80);
+        const norm = normalizeWikiSearchQuery(rawQuery);
+        return {
+          rawQuery,
+          query: norm.query,
+          sectionHint: q?.sectionHint ? String(q.sectionHint).trim().slice(0, 80) : undefined,
+          topicContext: q?.topicContext ? String(q.topicContext).trim().slice(0, 140) : (q?.sectionHint ? String(q.sectionHint).trim().slice(0, 80) : ''),
+          preferHardwarePhoto: Boolean(q?.preferHardwarePhoto || norm.preferHardwarePhoto),
+        };
+      })
+      .filter((q) => q.query.length >= 2)
+      .slice(0, 6);
+
+    if (normalizedQueries.length === 0) return [];
+    const safeMax = returnAllCandidates
+      ? Math.max(1, Math.min(8, maxImages || 6))
+      : Math.max(1, Math.min(4, maxImages || 4));
+    const cacheKey = `v3|${returnAllCandidates ? 'all' : 'one'}|${safeMax}|${normalizedQueries.map((q) => `${q.query.toLowerCase()}:${q.topicContext.toLowerCase().slice(0, 40)}:${q.preferHardwarePhoto ? 1 : 0}`).join('|')}`;
+    const cached = VISUAL_IMAGE_CACHE.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.images;
+    }
+
+    const uaHeaders = { 'User-Agent': 'IziAI-App/1.0 (https://izi.ai; educational visual answers)' };
+    const fetchWithTimeout = async (url: string, ms: number): Promise<globalThis.Response> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), ms);
+      try {
+        return await fetch(url, { headers: uaHeaders, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    type RankedCandidate = { score: number; fileKey: string; item: VisualAnswerImageItem };
+
+    const fetchCandidatesForQuery = async (
+      qItem: (typeof normalizedQueries)[number],
+      queryIdx: number
+    ): Promise<RankedCandidate[]> => {
+      const candidates: RankedCandidate[] = [];
+      try {
+        const runOpensearch = async (qStr: string): Promise<string[]> => {
+          const searchUrl = `https://en.wikipedia.org/w/api.php?action=opensearch&format=json&limit=4&namespace=0&search=${encodeURIComponent(qStr)}`;
+          const searchResp = await fetchWithTimeout(searchUrl, 3200);
+          if (!searchResp.ok) return [];
+          const searchJson = (await searchResp.json()) as any[];
+          return Array.isArray(searchJson?.[1]) ? searchJson[1].slice(0, 4) : [];
+        };
+
+        const titleSet = new Set<string>();
+        for (const t of await runOpensearch(qItem.query)) titleSet.add(t);
+        if (titleSet.size === 0) {
+          const shortened = shortenServerWikiQuery(qItem.query);
+          if (shortened && shortened.toLowerCase() !== qItem.query.toLowerCase()) {
+            for (const t of await runOpensearch(shortened)) titleSet.add(t);
+          }
+        }
+        // Try first 2 meaningful nouns ("human stomach", "computer motherboard", "osi model") before single nouns
+        const sigTokens = qItem.query
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((t) => t.length >= 2 && !SERVER_CTX_STOP_WORDS.has(t));
+        if (titleSet.size === 0 && sigTokens.length >= 2) {
+          const twoWordPrefix = sigTokens.slice(0, 2).join(' ');
+          for (const t of await runOpensearch(twoWordPrefix)) titleSet.add(t);
+        }
+        // Fallback to single specific nouns so multi-word queries still match En-Wiki articles
+        if (titleSet.size === 0) {
+          const genericSingleBlacklist = new Set(['human', 'animal', 'anatomy', 'layers', 'network', 'networking', 'database', 'computer', 'architecture', 'biology']);
+          const singleNouns = sigTokens
+            .filter((t) => t.length >= 4 && !genericSingleBlacklist.has(t))
+            .sort((a, b) => b.length - a.length);
+          for (const noun of singleNouns.slice(0, 2)) {
+            for (const t of await runOpensearch(noun)) titleSet.add(t);
+            if (titleSet.size >= 3) break;
+          }
+        }
+
+        const titles = Array.from(titleSet).slice(0, 4);
+
+        const qTokens = sigTokens;
+
+        for (const pageTitle of titles) {
+          if (/disambiguation/i.test(pageTitle)) continue;
+
+          // Reject unrelated prefix matches (e.g. "RAM Slots" -> "Ramsbottom")
+          if (qTokens.length > 0) {
+            const titleWords = pageTitle.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+            const hasExactWordMatch = qTokens.some((tok) =>
+              titleWords.some((w) => w === tok || (tok.length >= 4 && w.startsWith(tok)) || (tok === 'ram' && w === 'memory'))
+            );
+            if (!hasExactWordMatch) continue;
+          }
+
+          const mediaUrl = `https://en.wikipedia.org/api/rest_v1/page/media-list/${encodeURIComponent(pageTitle.replace(/ /g, '_'))}`;
+          const mediaResp = await fetchWithTimeout(mediaUrl, 3500);
+          if (!mediaResp.ok) continue;
+          const mediaJson = (await mediaResp.json()) as { items?: any[] };
+          const items = Array.isArray(mediaJson?.items) ? mediaJson.items : [];
+
+          for (const entry of items) {
+            if (entry?.type !== 'image' || !Array.isArray(entry?.srcset) || entry.srcset.length === 0) continue;
+            const fileTitle = String(entry.title || '');
+            const fileKey = fileTitle.toLowerCase();
+            if (!fileTitle || VISUAL_BAD_TITLE_RE.test(fileTitle) || /\.gif$/i.test(fileTitle)) continue;
+
+            const srcsetSorted = [...entry.srcset]
+              .map((s: any) => ({
+                src: String(s?.src || '').startsWith('//') ? `https:${s.src}` : String(s?.src || ''),
+                scale: parseFloat(String(s?.scale || '1').replace(/[^0-9.]/g, '')) || 1,
+              }))
+              .filter((s) => isSafeWikimediaThumbUrl(s.src))
+              .sort((a, b) => a.scale - b.scale);
+
+            if (srcsetSorted.length === 0) continue;
+            const thumbUrl = srcsetSorted[Math.min(1, srcsetSorted.length - 1)].src;
+            const previewUrl = srcsetSorted[srcsetSorted.length - 1].src;
+
+            const rawCaption = cleanWikiImageCaption(entry?.caption?.text || '', '');
+            const caption = cleanWikiImageCaption(entry?.caption?.text, fileTitle);
+            const langEval = evaluateServerCandidateLanguage({
+              rawQuery: qItem.rawQuery || qItem.query,
+              fileTitle,
+              url: thumbUrl,
+              articleTitle: pageTitle,
+              captionText: rawCaption,
+            });
+            if (langEval.rejected) continue;
+
+            const ctxEval = evaluateServerContextRelevance({
+              rawQuery: qItem.rawQuery || qItem.query,
+              topicContext: qItem.topicContext,
+              fileTitle,
+              articleTitle: pageTitle,
+              captionText: rawCaption || caption,
+            });
+            if (ctxEval.rejected) continue;
+
+            const hay = `${pageTitle} ${fileTitle} ${caption}`.toLowerCase();
+            let score = langEval.scoreDelta + ctxEval.scoreDelta;
+
+            if (qItem.preferHardwarePhoto) {
+              if (/\b(?:slots?|socket|connectors?|ports?)\b/.test(hay)) score += 9;
+              if (/\bmotherboard\b/.test(hay)) score += 7;
+              if (/\.(?:jpe?g|png)$/i.test(fileTitle)) score += 4;
+              if (/\b(?:software\s+architecture|topology|terminology|vs_|powering_of)\b/.test(hay)) score -= 8;
+              if (/\b(?:cable|hard\s+disk\s+drive|solid-state\s+drive|adapter|switch|usb)\b/.test(hay) && !/\b(?:motherboard|slots?|socket|connectors?)\b/.test(hay)) score -= 5;
+            } else {
+              if (VISUAL_GOOD_RE.test(hay)) score += 6;
+              if (/\.svg/i.test(fileTitle)) score += 4;
+            }
+
+            if (entry?.caption?.text) score += 2;
+            if (entry?.section_id === 0) score += 2;
+            if (/\b(?:19\d\d|18\d\d|vintage|museum|antique)\b/.test(hay)) score -= 4;
+
+            if (score >= 8) {
+              candidates.push({
+                score,
+                fileKey,
+                item: {
+                  id: `wiki_${queryIdx}_${Date.now()}_${candidates.length}`,
+                  url: thumbUrl,
+                  previewUrl,
+                  caption,
+                  title: pageTitle,
+                  sourcePageUrl: `https://en.wikipedia.org/wiki/${encodeURIComponent(pageTitle.replace(/ /g, '_'))}`,
+                  query: qItem.rawQuery || qItem.query,
+                  sectionHint: qItem.sectionHint,
+                },
+              });
+            }
+          }
+          if (candidates.length > 0 && !returnAllCandidates) break;
+        }
+      } catch {
+        // Ignore single-query timeout/network errors so other queries still succeed
+      }
+      return candidates.sort((a, b) => b.score - a.score);
+    };
+
+    const settled = await Promise.allSettled(
+      normalizedQueries.map((qItem, idx) => fetchCandidatesForQuery(qItem, idx))
+    );
+
+    const usedUrls = new Set<string>();
+    const usedFiles = new Set<string>();
+    const picked: VisualAnswerImageItem[] = [];
+
+    for (const outcome of settled) {
+      if (picked.length >= safeMax) break;
+      if (outcome.status !== 'fulfilled') continue;
+      for (const cand of outcome.value) {
+        if (picked.length >= safeMax) break;
+        if (usedUrls.has(cand.item.url) || usedFiles.has(cand.fileKey)) continue;
+        usedUrls.add(cand.item.url);
+        usedFiles.add(cand.fileKey);
+        picked.push(cand.item);
+        if (!returnAllCandidates) break;
+      }
+    }
+
+    if (picked.length > 0) {
+      if (VISUAL_IMAGE_CACHE.size >= VISUAL_IMAGE_CACHE_MAX) {
+        const oldestKey = VISUAL_IMAGE_CACHE.keys().next().value;
+        if (oldestKey) VISUAL_IMAGE_CACHE.delete(oldestKey);
+      }
+      VISUAL_IMAGE_CACHE.set(cacheKey, {
+        expiresAt: Date.now() + VISUAL_IMAGE_CACHE_TTL_MS,
+        images: picked,
+      });
+    }
+    return picked;
+  };
+
+  app.get('/api/images/search', async (req: Request, res: Response) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      const topicContext = typeof req.query.topicContext === 'string' ? req.query.topicContext.trim() : '';
+      if (!q) {
+        res.status(400).json({ error: 'Missing query parameter q', images: [] });
+        return;
+      }
+      const maxImages = Number(req.query.maxImages) || 3;
+      const images = await fetchVisualImagesForQueries([{ query: q, topicContext }], maxImages);
+      res.json({ images });
+    } catch {
+      res.json({ images: [] });
+    }
+  });
+
+  app.post('/api/images/search', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as {
+        q?: string;
+        query?: string;
+        topicContext?: string;
+        queries?: Array<string | { query: string; sectionHint?: string; topicContext?: string }>;
+        maxImages?: number;
+        allCandidates?: boolean;
+      };
+      const sharedContext = typeof body.topicContext === 'string' ? body.topicContext.trim() : '';
+      const rawList = Array.isArray(body.queries)
+        ? body.queries.map((item) =>
+            typeof item === 'string'
+              ? { query: item, topicContext: sharedContext }
+              : { ...item, topicContext: item.topicContext || sharedContext }
+          )
+        : body.query || body.q
+          ? [{ query: String(body.query || body.q), topicContext: sharedContext }]
+          : [];
+      const images = await fetchVisualImagesForQueries(
+        rawList,
+        Number(body.maxImages) || (body.allCandidates ? 6 : 3),
+        Boolean(body.allCandidates)
+      );
+      res.json({ images });
+    } catch {
+      res.json({ images: [] });
+    }
+  });
+
   app.post('/api/news-briefings/sync', async (req: Request, res: Response) => {
     try {
       const { deliveredIds, customApiKey, customApiKeys, newsCustomInstructions } = (req.body || {}) as {
@@ -4781,7 +5302,7 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         return;
       }
 
-      const availableKeys = getServerApiKeys(customApiKeys || customApiKey);
+      const availableKeys = getServerApiKeys(customApiKeys, customApiKey);
       if (availableKeys.length === 0) {
         res.status(500).json({
           error: 'Nta kevin API key yabonetse. Nyamuneka yishyireho muri Settings > Secrets panel.',
@@ -5454,6 +5975,33 @@ ${newsRoute.categories.includes('forex')
         ? `[TRADINGVIEW CHART VISION ANALYZER]: The user uploaded a trading chart screenshot for technical analysis and MT5 signal generation. Carefully inspect visible candles, market structure, support/resistance, trendlines, indicators, and price/timeframe axes. Never invent unreadable prices — if axes are unclear, set action to "WAIT" and unreadable numbers to null. Include a brief risk disclaimer and end with one valid fenced json block containing "mt5_signal": true.`
         : '';
 
+      const wantsExplicitRealImages = /\b(?:amashusho\s+nyayo|amafoto\s+nyayo|mu\s+mashusho|igishushanyo|real\s+images?|actual\s+images?|with\s+(?:real\s+)?(?:images?|diagrams?|photos?|pictures?)|include\s+(?:real\s+)?(?:images?|diagrams?)|diagrams?)\b/i.test(latestUserText);
+
+      const inlineVisualAnswersDirective = (
+        isStrictRegularChat &&
+        !newsRoute &&
+        !isMt5MarketTurn &&
+        !isMt5AccountTurn &&
+        !isSimpleGreetingOrAck &&
+        !isForcedChannelSearch &&
+        !isTradingChartAnalysisTurn
+      )
+        ? `[INLINE VISUAL EXPLANATION MARKERS — REAL WIKIMEDIA IMAGES]:
+When the user asks an educational, technical, scientific, anatomical, architectural, hardware, networking, or geographical question — OR explicitly asks for real images/diagrams (e.g. "amashusho nyayo", "real images", "diagrams") — insert 2 to 4 inline semantic markers naturally BETWEEN relevant explanation sections on their own line:
+[[IMG: 3-5 specific English domain-qualified search words | short helpful caption in the user's reply language]]
+CRITICAL RULES FOR [[IMG:...]] MARKERS:
+- This marker system is NOT AI image generation; it embeds real Wikimedia Commons / Wikipedia diagrams and photos inline.
+- Whenever images/diagrams help (or the user asks for them), you MUST actually output the exact [[IMG: English query | Caption]] markers inline in your answer. NEVER only say "tugiye kureba amashusho nyayo" or "here are the diagrams" in text without outputting [[IMG:...]] markers!
+- NEVER invent, guess, or write any http/https image URL or Markdown ![alt](url) for visual explanations.
+- EVERY query MUST be 3-5 specific English words that explicitly qualify the domain/subject from the user's question so it NEVER pulls an unrelated animal, logo, flag, or comic (e.g., use "human stomach anatomy diagram" NOT "stomach", "human small intestine anatomy" NOT "small intestine", "computer motherboard components diagram" NOT "board", "relational database ER diagram" NOT "schema", "OSI model 7 layers diagram" NOT "layers"). NEVER emit bare single nouns.
+- Place each [[IMG:...]] marker right under the matching explanation section (NEVER stack all markers together at the bottom, and NEVER use duplicate queries in the same reply).
+- NEVER insert [[IMG:...]] markers for normal chit-chat, greetings, coding-only/debugging questions, Forex/MT5 trading queries, news updates, MCQ/quiz requests, or document generation.`
+        : '';
+
+      const inlineVisualTailReminder = inlineVisualAnswersDirective && wantsExplicitRealImages
+        ? `[MANDATORY REMINDER]: Because the user explicitly asked for real visual diagrams/images, you MUST include 2-3 [[IMG: 3-5 domain-qualified English words | caption in user's language]] markers right under matching sections (never output bare single-noun queries or promise images without [[IMG:...]] markers).`
+        : '';
+
       const systemInstruction = newsRoute
         ? newsSystemInstruction
         : isMt5MarketTurn
@@ -5474,6 +6022,7 @@ ${newsRoute.categories.includes('forex')
                 ? `You are Izi AI, created by Uwumukiza Kevin in Rwanda. Reply warmly, naturally, and concisely (1-2 short sentences max) in the EXACT language of the user's latest message. NEVER mention Forex, trading, or news updates.`
                 : KEVIN_CORE_SYSTEM_INSTRUCTION,
               regularChatBoundaryBlock,
+              inlineVisualAnswersDirective,
               tradingChartVisionDirective,
               needsDeviceTools ? KEVIN_AGENT_TOOLS_INSTRUCTION : '',
               usernameContext,
@@ -5492,6 +6041,7 @@ ${newsRoute.categories.includes('forex')
               videoLinkContext,
               isSimpleGreetingOrAck ? '' : realTimeContext,
               turnLanguageDirective,
+              inlineVisualTailReminder,
             ].filter(Boolean).join('\n\n');
 
       const needsDeepVideoModel = Boolean(
@@ -7130,6 +7680,96 @@ Do not summarize away details or invent text. Output clean plain text / Markdown
       res.json({ embeddings });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Embedding generation failed.' });
+    }
+  });
+
+  app.post('/api/mcq/generate', async (req: Request, res: Response) => {
+    try {
+      const { systemInstruction, userText, binaryAttachments, customApiKeys } = req.body as {
+        systemInstruction?: string;
+        userText?: string;
+        binaryAttachments?: Array<{ mimeType: string; data: string }>;
+        customApiKeys?: string[];
+      };
+
+      if (!userText || typeof userText !== 'string' || !userText.trim()) {
+        res.status(400).json({ error: 'Missing quiz prompt.' });
+        return;
+      }
+
+      const apiKeys = getServerApiKeys(customApiKeys);
+      if (apiKeys.length === 0) {
+        res.status(503).json({ error: 'No Gemini API keys configured on server.' });
+        return;
+      }
+
+      const parts: any[] = [];
+      if (Array.isArray(binaryAttachments)) {
+        for (const att of binaryAttachments.slice(0, 4)) {
+          if (att?.mimeType && att?.data) {
+            parts.push({ inlineData: { mimeType: String(att.mimeType), data: String(att.data) } });
+          }
+        }
+      }
+      parts.push({ text: userText.slice(0, 40_000) });
+
+      const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+      let lastErr: any = null;
+
+      for (const modelName of modelsToTry) {
+        for (const key of apiKeys) {
+          try {
+            const ai = new GoogleGenAI({
+              apiKey: key,
+              httpOptions: {
+                apiVersion: 'v1beta',
+                headers: { 'User-Agent': 'aistudio-build' },
+              },
+            });
+            const genRes = await ai.models.generateContent({
+              model: modelName,
+              contents: [{ role: 'user', parts }],
+              config: {
+                ...(systemInstruction ? { systemInstruction: String(systemInstruction) } : {}),
+                responseMimeType: 'application/json',
+                temperature: 0.4,
+              },
+            });
+            const rawText = typeof genRes?.text === 'string' ? genRes.text.trim() : '';
+            if (!rawText) throw new Error('Empty MCQ model response.');
+            let parsedQuiz: any = null;
+            try {
+              parsedQuiz = JSON.parse(rawText);
+            } catch {
+              const fenced = rawText.match(/```(?:json)?\s*([\s\S]*?)```/i);
+              if (fenced?.[1]) {
+                parsedQuiz = JSON.parse(fenced[1].trim());
+              } else {
+                const start = rawText.indexOf('{');
+                const end = rawText.lastIndexOf('}');
+                if (start >= 0 && end > start) {
+                  parsedQuiz = JSON.parse(rawText.slice(start, end + 1));
+                }
+              }
+            }
+            if (!parsedQuiz || !Array.isArray(parsedQuiz.questions) || parsedQuiz.questions.length === 0) {
+              throw new Error('Model returned malformed MCQ JSON.');
+            }
+            res.json({ quiz: parsedQuiz });
+            return;
+          } catch (err: any) {
+            lastErr = err;
+            const errStr = String(err?.message || err || '');
+            if (/404|NOT_FOUND|not found/i.test(errStr)) {
+              break;
+            }
+          }
+        }
+      }
+
+      res.status(502).json({ error: lastErr?.message || 'Could not generate MCQ quiz.' });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'MCQ generation failed.' });
     }
   });
 

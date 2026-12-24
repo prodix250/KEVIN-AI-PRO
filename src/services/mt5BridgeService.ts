@@ -428,7 +428,7 @@ export function setMt5AgentLastReadKey(key: string): void {
   } catch {}
 }
 
-function parseMt5BridgeTimestamp(raw: string | number | null | undefined): Date | null {
+export function parseMt5BridgeTimestamp(raw: string | number | null | undefined): Date | null {
   if (raw === null || raw === undefined || raw === '') return null;
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     const ms = raw > 1e12 ? raw : raw * 1000;

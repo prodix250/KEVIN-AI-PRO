@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
   AlertTriangle,
   Bot,
+  ArrowUpDown,
   Eye,
   EyeOff,
   RefreshCw,
@@ -11,6 +12,7 @@ import {
 import {
   buildMt5AgentLogKey,
   formatMt5AgentTimestamp,
+  parseMt5BridgeTimestamp,
   type Mt5AutoAgentLogEntry,
   type Mt5AutoAgentStatus,
 } from '../services/mt5BridgeService';
@@ -26,6 +28,8 @@ interface Mt5AgentChannelFeedProps {
   onClearLogs: () => void;
   onOpenControls: () => void;
 }
+
+const MT5_AGENT_SORT_PREF_KEY = 'izi_ai_mt5_agent_sort_order_v1';
 
 function getEventBadgeStyle(event: string): string {
   const upper = (event || '').toUpperCase();
@@ -61,13 +65,32 @@ export const Mt5AgentChannelFeed: React.FC<Mt5AgentChannelFeedProps> = ({
   onOpenControls,
 }) => {
   const [showHoldScans, setShowHoldScans] = useState<boolean>(true);
+  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>(() => {
+    try {
+      const saved = localStorage.getItem(MT5_AGENT_SORT_PREF_KEY);
+      if (saved === 'asc' || saved === 'desc') return saved;
+    } catch {}
+    return 'desc'; // Default: Newest first
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(MT5_AGENT_SORT_PREF_KEY, sortOrder);
+    } catch {}
+  }, [sortOrder]);
 
   const visibleLogs = useMemo(() => {
     const filtered = showHoldScans
       ? logs
       : logs.filter((entry) => !(entry.event || '').toUpperCase().includes('HOLD'));
-    return [...filtered].reverse();
-  }, [logs, showHoldScans]);
+
+    const sorted = [...filtered].sort((a, b) => {
+      const ta = parseMt5BridgeTimestamp(a.time)?.getTime() ?? 0;
+      const tb = parseMt5BridgeTimestamp(b.time)?.getTime() ?? 0;
+      return sortOrder === 'desc' ? tb - ta : ta - tb;
+    });
+    return sorted;
+  }, [logs, showHoldScans, sortOrder]);
 
   const isRunning = Boolean(status?.running);
   const isKillSwitch = Boolean(status?.killSwitchTriggered);
@@ -143,6 +166,16 @@ export const Mt5AgentChannelFeed: React.FC<Mt5AgentChannelFeedProps> = ({
           >
             {showHoldScans ? <Eye size={13} /> : <EyeOff size={13} />}
             <span>Show HOLD scans: {showHoldScans ? 'ON' : 'OFF'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-semibold bg-gray-100 dark:bg-[#182229] hover:bg-gray-200 dark:hover:bg-[#2a3942] border border-gray-300 dark:border-[#374248] text-gray-700 dark:text-[#e9edef] transition-colors cursor-pointer"
+            title="Sort Order"
+          >
+            <ArrowUpDown size={12} />
+            <span>{sortOrder === 'desc' ? 'Newest first (Inshya)' : 'Oldest first (Izishaje)'}</span>
           </button>
 
           <button
