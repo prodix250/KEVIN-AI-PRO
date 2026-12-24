@@ -351,9 +351,16 @@ export function loadLocalMt5AgentLogs(): Mt5AutoAgentLogEntry[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((item) => item && typeof item === 'object' && typeof item.event === 'string')
-      .slice(-MT5_AGENT_MAX_LOGS);
+    const valid = parsed.filter(
+      (item) => item && typeof item === 'object' && typeof item.event === 'string'
+    );
+    // Sort strictly newest-first by parsed date/time
+    valid.sort((a, b) => {
+      const da = parseMt5BridgeTimestamp(a.time)?.getTime() ?? 0;
+      const db = parseMt5BridgeTimestamp(b.time)?.getTime() ?? 0;
+      return db - da; // newest first
+    });
+    return valid.slice(0, MT5_AGENT_MAX_LOGS).reverse(); // store chronological oldest-to-newest internally for clean append
   } catch {
     return [];
   }
@@ -382,6 +389,13 @@ export function mergeLocalMt5AgentLogs(
       addedCount += 1;
     }
   }
+
+  // Sort strictly newest-first before capping, then reverse back to chronological for storage
+  merged.sort((a, b) => {
+    const da = parseMt5BridgeTimestamp(a.time)?.getTime() ?? 0;
+    const db = parseMt5BridgeTimestamp(b.time)?.getTime() ?? 0;
+    return da - db; // chronological oldest first for array storage
+  });
 
   const capped = merged.slice(-MT5_AGENT_MAX_LOGS);
   if (addedCount > 0) {

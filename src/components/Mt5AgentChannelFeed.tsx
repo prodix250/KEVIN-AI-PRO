@@ -14,6 +14,7 @@ import {
   type Mt5AutoAgentLogEntry,
   type Mt5AutoAgentStatus,
 } from '../services/mt5BridgeService';
+import { explainMt5AgentLog } from '../utils/mt5AgentExplainer';
 
 interface Mt5AgentChannelFeedProps {
   bridgeConfigured: boolean;
@@ -211,33 +212,41 @@ export const Mt5AgentChannelFeed: React.FC<Mt5AgentChannelFeedProps> = ({
         </div>
       ) : (
         <div className="space-y-2.5">
-          {visibleLogs.map((entry, idx) => (
-            <div
-              key={`${buildMt5AgentLogKey(entry)}-${idx}`}
-              className="rounded-2xl bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#2f3b43] shadow-xs p-3.5 space-y-1.5"
-            >
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span
-                    className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase tracking-wide ${getEventBadgeStyle(entry.event)}`}
-                  >
-                    {entry.event}
-                  </span>
-                  {entry.symbol && (
-                    <span className="font-mono font-bold text-xs text-gray-900 dark:text-white bg-gray-100 dark:bg-[#111b21] px-2 py-0.5 rounded-md border border-gray-200 dark:border-[#2f3b43]">
-                      {entry.symbol}
+          {visibleLogs.map((entry, idx) => {
+            const explained = explainMt5AgentLog(entry, 'rw');
+            return (
+              <div
+                key={`${buildMt5AgentLogKey(entry)}-${idx}`}
+                className="rounded-2xl bg-white dark:bg-[#202c33] border border-gray-200 dark:border-[#2f3b43] shadow-xs p-3.5 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span
+                      className={`px-2.5 py-0.5 rounded-lg border text-[10px] font-extrabold uppercase tracking-wide ${getEventBadgeStyle(entry.event)}`}
+                    >
+                      {entry.event}
                     </span>
-                  )}
+                    {entry.symbol && (
+                      <span className="font-mono font-bold text-xs text-gray-900 dark:text-white bg-gray-100 dark:bg-[#111b21] px-2 py-0.5 rounded-md border border-gray-200 dark:border-[#2f3b43]">
+                        {entry.symbol}
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-mono text-[11px] font-medium text-gray-500 dark:text-[#8696a0] whitespace-nowrap">
+                    {formatMt5AgentTimestamp(entry.time)}
+                  </span>
                 </div>
-                <span className="font-mono text-[11px] font-medium text-gray-500 dark:text-[#8696a0] whitespace-nowrap">
-                  {formatMt5AgentTimestamp(entry.time)}
-                </span>
+                <div className="space-y-1 pt-0.5">
+                  <div className="text-xs font-bold text-gray-900 dark:text-white">
+                    {explained.title}
+                  </div>
+                  <p className="text-xs sm:text-[13px] text-gray-700 dark:text-[#d1d7db] leading-relaxed break-words">
+                    {explained.explanation}
+                  </p>
+                </div>
               </div>
-              <p className="text-xs sm:text-[13px] text-gray-700 dark:text-[#d1d7db] leading-relaxed break-words">
-                {entry.detail}
-              </p>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
