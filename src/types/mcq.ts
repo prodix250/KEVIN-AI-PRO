@@ -31,6 +31,11 @@ export interface McqAnswerRecord {
   submittedAt: number;
 }
 
+export interface NextLessonPreview {
+  title: string;
+  description: string;
+}
+
 export interface McqQuizSession {
   id: string;
   title: string;
@@ -39,6 +44,8 @@ export interface McqQuizSession {
   difficulty: McqDifficulty;
   mode: McqMode;
   allowMultiple?: boolean;
+  isAutoUnderstanding?: boolean;
+  nextLessonPreview?: NextLessonPreview;
   sourceSummary?: string;
   questions: McqQuestion[];
   currentIndex: number;
@@ -102,3 +109,49 @@ export interface McqScoreSummary {
   percentage: number;
   weakTopics: Array<{ topic: string; missed: number }>;
 }
+
+export interface QuickReplyOption {
+  id: string;
+  label: string;
+  value?: string;
+}
+
+export type AutoCheckPlanMode = 'quiz' | 'quick_replies' | 'none';
+
+export interface AutoCheckPlanResult {
+  mode: AutoCheckPlanMode;
+  language: McqLanguage;
+  questionCount: number; // 0..4
+  topicHint?: string;
+  trailingQuestion?: string;
+  isBinaryYesNo?: boolean;
+}
+
+export interface IntakeFormOption {
+  id: string;
+  label: string;
+}
+
+export interface IntakeFormQuestion {
+  id: string;
+  question: string;
+  options: IntakeFormOption[];
+  defaultOptionId?: string;
+}
+
+export interface IntakeFormSession {
+  id: string;
+  title: string;
+  submitLabel: string;
+  language: McqLanguage;
+  topic?: string;
+  intentType?: 'learn' | 'plan';
+  questions: IntakeFormQuestion[];
+  selectedOptionIds: Record<string, string>;
+  submitted: boolean;
+  submittedSummary?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+

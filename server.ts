@@ -158,14 +158,80 @@ const KEVIN_SYSTEM_INSTRUCTION = `${KEVIN_CORE_SYSTEM_INSTRUCTION}\n\n${KEVIN_AG
 
 type ServerTurnDetectedLanguage = 'rw' | 'en' | 'fr' | 'sw' | 'auto';
 
+function stripHiddenPromptContext(rawText: string): string {
+  return String(rawText || '')
+    .replace(/\n*\s*\[HIDDEN\s+TUTOR\s+CONTINUATION\s+CONTEXT[\s\S]*$/i, '')
+    .replace(/\n*\s*\[HIDDEN\s+LIVE\s+METATRADER\s+5\s+BRIDGE\s+CONTEXT[\s\S]*$/i, '')
+    .replace(/\n*\s*\[INTAKE\s+FORM\s+SUBMITTED[\s\S]*$/i, '')
+    .replace(/\n*\s*\[HIDDEN[^\]]*\][\s\S]*$/i, '')
+    .trim();
+}
+
+function extractNonThoughtText(resOrChunk: any): string {
+  const parts = resOrChunk?.candidates?.[0]?.content?.parts;
+  if (Array.isArray(parts) && parts.length > 0) {
+    const safeParts: string[] = [];
+    for (const p of parts) {
+      if (!p || p.thought === true) continue;
+      if (typeof p.text === 'string' && p.text.length > 0) {
+        safeParts.push(p.text);
+      }
+    }
+    return safeParts.join('');
+  }
+  return typeof resOrChunk?.text === 'string' ? resOrChunk.text : '';
+}
+
+function stripLeakedInternalReasoning(rawText: string): string {
+  let text = String(rawText || '');
+  if (!text) return '';
+
+  // Remove leaked bracketed system/prompt headers & attached single-line override sentences
+  const headerBlockPatterns = [
+    /^\s*\[STRICT PER-TURN LANGUAGE LOCK:[^\]]*\][^\n]*(?:\nThe user'?s LATEST message[^\n]*)?\n*/i,
+    /^\s*\[STRICT PER-TURN LANGUAGE MATCHING[^\]]*\][^\n]*(?:\n[^\n]*MANDATORY[^\n]*)?\n*/i,
+    /\[HIDDEN\s+(?:TUTOR\s+CONTINUATION|LIVE\s+METATRADER\s+5\s+BRIDGE)\s+CONTEXT[^\]]*\][^\n]*\n*/gi,
+    /\[STANDARD\s+RWANDAN\s+KINYARWANDA\s+QUALITY[^\]]*\](?:[\s\S]*?(?=\n\n|$))?/gi,
+    /\[(?:INTERACTIVE\s+UNIFIED\s+FLOW|NO\s+COMPETING\s+DOUBLE\s+QUESTIONS|BILINGUAL\s+KEY-TERM\s+PARENTHETICALS|INLINE\s+VISUAL\s+EXPLANATION\s+MARKERS|MANDATORY\s+REMINDER|LEARNING\s*\/\s*STUDY\s+MODE\s+ACTIVE|DIRECT\s+TASK\s*\/\s*QUESTION\s+MODE|OPTIONAL\s+USER\s+BACKGROUND|FORCED\s+GOOGLE\s+SEARCH\s+GROUNDING|MANDATORY\s+LIVE\s+GOOGLE\s+SEARCH)[^\]]*\][^\n]*\n*/gi,
+    /\[STRICT\s+PER-TURN\s+LANGUAGE\s+(?:LOCK|MATCHING)[^\]]*\]\s*/gi,
+  ];
+  for (const pat of headerBlockPatterns) {
+    text = text.replace(pat, '');
+  }
+
+  // Strip leading internal model drafting/reasoning preamble if present (e.g. "Let's examine the system instructions... Let's draft the response:")
+  const leadReasoningMatch = text.match(
+    /^\s*(?:thinking\s+process\s*:|internal\s+(?:reasoning|thoughts?|monologue)\s*:|let'?s\s+(?:examine|review|check|analyze|break\s+down|verify)\s+(?:the\s+)?(?:system\s+instructions?|instructions?|prompt|user'?s?\s+(?:message|request|query)|context|language\s+lock))[\s\S]{0,4000}?(?:let'?s\s+(?:draft|write|compose)\s+(?:the\s+)?(?:final\s+)?(?:response|reply|answer|lesson)\s*:|final\s+(?:response|reply|answer)\s*:|here\s+is\s+(?:the|my)\s+(?:final\s+)?(?:response|reply|answer)\s*:)\s*/i
+  );
+  if (leadReasoningMatch) {
+    text = text.slice(leadReasoningMatch[0].length);
+  } else {
+    // Also catch a standalone opening "Let's draft the response:" line
+    text = text.replace(/^\s*(?:let'?s\s+(?:draft|write|compose)\s+(?:the\s+)?(?:response|reply|answer)\s*:|thinking\s+process\s*:)\s*\n+/i, '');
+  }
+
+  return text.replace(/^\s*\n+/, '');
+}
+
 function detectServerTurnLanguage(rawText: string): ServerTurnDetectedLanguage {
-  const cleaned = String(rawText || '')
+  const cleaned = stripHiddenPromptContext(rawText)
     .replace(/\[PRELIMINARY STT DRAFT[^\]]*\]:/gi, '')
     .replace(/https?:\/\/\S+/gi, ' ')
     .trim();
   if (!cleaned) return 'auto';
 
   const lower = cleaned.toLowerCase();
+
+  // Explicit tutor control buttons & short commands always map deterministically
+  if (/^(?:komeza|bikomeze|dukomeze|tangira|ntangira)\s*[!?.]*$/i.test(lower)) {
+    return 'rw';
+  }
+  if (/^(?:continue|next\s+lesson|keep\s+going)\s*[!?.]*$/i.test(lower)) {
+    return 'en';
+  }
+  if (/^(?:continuer|le[cç]on\s+suivante|poursuivre)\s*[!?.]*$/i.test(lower)) {
+    return 'fr';
+  }
 
   if (/(?:\b(?:in|into|to|speak|reply\s+in|answer\s+in|write\s+in|explain\s+in|switch\s+to)\s+english\b|\b(?:mu|muri|vuga|subiza\s+mu)\s*(?:i)?cyongereza\b|\bmuri\s+english\b)/i.test(lower)) {
     return 'en';
@@ -197,6 +263,7 @@ function detectServerTurnLanguage(rawText: string): ServerTurnDetectedLanguage {
     'nzakora', 'uzakora', 'azakora', 'tuzakora', 'wowe', 'jyewe', 'njye', 'twebwe', 'mwebwe', 'nawe', 'nanjye',
     'yanyu', 'yabo', 'ryawe', 'ryanjye', 'cyawe', 'cyanjye', 'byabo', 'nkaho', 'kuko', 'kugirango', 'kujya',
     'biri', 'ziri', 'kiri', 'hano', 'hariya', 'ejo', 'ubu', 'none', 'cyera', 'vuba', 'gato', 'rwanda',
+    'komeza', 'bikomeze', 'dukomeze', 'tangira', 'ntangira', 'isomo', 'amasomo',
   ]);
   const rwConnectors = new Set(['ni', 'na', 'ya', 'wa', 'za', 'ba', 'rya', 'cya', 'bya', 'kwa', 'mwa', 'twa']);
   const enExactWords = new Set([
@@ -265,6 +332,12 @@ function detectServerTurnLanguage(rawText: string): ServerTurnDetectedLanguage {
   return 'auto';
 }
 
+const SERVER_KINYARWANDA_QUALITY_DIRECTIVE = `[STANDARD RWANDAN KINYARWANDA QUALITY — MANDATORY]:
+- Write ONLY clean, standard, natural, grammatically accurate Rwandan Kinyarwanda with proper noun-class concord (indangazina / isanisha), e.g., "amafaranga yawe" (NOT "amafarama wawe"), "mudasobwa" (NOT "mudasipola"), "ubumenyi", "inyungu", "igihombo", "gutangira", "ndatangira ku busa", "mfite ubumenyi buke".
+- NEVER invent, mash up, or misspell Kinyarwanda words (never write garbled words or nonsense phrases like "subiza akadende", "amagare y'ibiciro", or "ndateye ku busa burundu").
+- NEVER translate technical or financial terms into awkward literal phrases — keep standard technical terms cleanly in English (with brief plain-Kinyarwanda explanations when helpful), e.g., candlesticks, Stop Loss, Take Profit, Support & Resistance, Risk Management, Lot Size, Demo Account, API, HTML, SQL.
+- Keep conversational replies and short choice labels natural, idiomatic, everyday Kinyarwanda (e.g., "Ndatangira ku busa", "Mfite ubumenyi buke", "Yego, niteguye", "Oya, banza unsobanurire").`;
+
 function buildServerPerTurnLanguageDirective(lang: ServerTurnDetectedLanguage, hasAudioAttachment = false): string {
   if (lang === 'en') {
     return `[STRICT PER-TURN LANGUAGE LOCK: ENGLISH — MANDATORY OVERRIDE]
@@ -272,7 +345,9 @@ The user's LATEST message is in ENGLISH. Even if earlier turns in this conversat
   }
   if (lang === 'rw') {
     return `[STRICT PER-TURN LANGUAGE LOCK: KINYARWANDA — MANDATORY OVERRIDE]
-Ubutumwa bwa NYUMA bw'ukoresha buri mu KINYARWANDA. Niyo ibiganiro byabanje byaba byari mu Cyongereza cyangwa urundi rurimi, UGOMBA guhita uhindura ugasubiza 100% mu KINYARWANDA cy'umwimerere gusa.`;
+Ubutumwa bwa NYUMA bw'ukoresha buri mu KINYARWANDA. Niyo ibiganiro byabanje byaba byari mu Cyongereza cyangwa urundi rurimi, UGOMBA guhita uhindura ugasubiza 100% mu KINYARWANDA cy'umwimerere gusa.
+
+${SERVER_KINYARWANDA_QUALITY_DIRECTIVE}`;
   }
   if (lang === 'fr') {
     return `[STRICT PER-TURN LANGUAGE LOCK: FRENCH — MANDATORY OVERRIDE]
@@ -285,6 +360,7 @@ The user's LATEST message is in SWAHILI. Regardless of earlier conversation hist
   return `[STRICT PER-TURN LANGUAGE MATCHING — MANDATORY]
 Detect the EXACT language of the user's LATEST ${hasAudioAttachment ? 'voice audio or text message' : 'message'} ONLY and NEVER carry over a different language from previous turns:
 ${hasAudioAttachment ? '- CRITICAL FOR VOICE AUDIO: Always listen directly to the attached raw audio recording FIRST. If any preliminary speech-to-text transcript misheard Kinyarwanda words as English, Spanish, or unrelated words, completely IGNORE the wrong transcript and respond in the ACTUAL language spoken in the raw audio.\n- ' : '- '}If the LATEST message is in Kinyarwanda (or Kinyarwanda mixed with tech words), reply 100% in authentic Rwandan Kinyarwanda.
+${SERVER_KINYARWANDA_QUALITY_DIRECTIVE}
 - If the LATEST message is in English, switch immediately and reply 100% in natural English.
 - If the LATEST message is in French or Swahili, reply 100% in that exact language.`;
 }
@@ -3042,6 +3118,7 @@ async function startServer() {
     caption: string;
     title: string;
     sourcePageUrl: string;
+    sourceLabel?: string;
     query: string;
     sectionHint?: string;
   }
@@ -3170,6 +3247,15 @@ async function startServer() {
   const VISUAL_JUNK_DOMAIN_RE =
     /\b(?:logo|logotype|icon|favicon|flag of|flags of|coat of arms|emblem|seal of|stamp|postage stamp|coin|numismatic|banknote|cartoon|caricature|meme|comic|comics|poster|book cover|album cover|dvd cover|newspaper|front page|screenshot|autograph|signature|portrait of|mugshot|gravestone)\b/i;
 
+  const TRADING_OFF_DOMAIN_RE =
+    /\b(?:tank|tanks|artillery|cannon|cannons|military|army|navy|air\s*force|war|warfare|battle|weapon|weapons|missile|missiles|soldier|soldiers|infantry|troops|combat|statue|statues|sculpture|sculptures|monument|monuments|memorial|cathedral|church|mosque|temple|chapel|building|buildings|architecture|facade|palace|castle|fortress|ship|ships|battleship|aircraft|airplane|jet|helicopter|submarine|bridge|bridges)\b/i;
+
+  const TRADING_DOMAIN_POSITIVE_RE =
+    /\b(?:candlestick|candle|candles|chart|charts|forex|fx|trading|trade|trader|metatrader|mt5|mt4|support|resistance|double\s*top|double\s*bottom|head\s*and\s*shoulders|triangle|wedge|rsi|macd|fibonacci|bollinger|moving\s*average|trendline|breakout|price\s*action|broker|leverage|margin|spread|pip|pips|lot\s*size|order\s*book|depth\s*of\s*market|stock|stocks|exchange|technical\s*analysis|currency|currencies|ohlc|market|financial|bullish|bearish|volume|divergence|retracement|timeframe|indicator|stop\s*loss|take\s*profit|doji|hammer|engulfing|pin\s*bar)\b/i;
+
+  const TRADING_STRICT_CHART_SIGNAL_RE =
+    /\b(?:candlestick|candle|candles|chart|charts|forex|fx|trading|metatrader|mt5|mt4|double\s*top|double\s*bottom|head\s*and\s*shoulders|rsi|macd|fibonacci|bollinger|moving\s*average|trendline|breakout|price\s*action|broker|leverage|margin|spread|pips?|lot\s*size|order\s*book|depth\s*of\s*market|stock\s*market|technical\s*analysis|ohlc|financial|bullish|bearish|divergence|retracement|timeframe|indicator|stop\s*loss|take\s*profit|doji|engulfing|pin\s*bar)\b/i;
+
   const SERVER_CTX_STOP_WORDS = new Set([
     'the', 'and', 'for', 'with', 'of', 'in', 'on', 'to', 'a', 'an', 'from', 'by', 'is', 'are',
     'main', 'parts', 'part', 'components', 'component', 'types', 'section', 'diagram', 'illustration',
@@ -3182,6 +3268,8 @@ async function startServer() {
     fileTitle: string;
     articleTitle: string;
     captionText: string;
+    isTradingQuery?: boolean;
+    isTrustedTradingHost?: boolean;
   }): { rejected: boolean; scoreDelta: number; queryMatches: number } => {
     const queryAndContext = `${opts.rawQuery || ''} ${opts.topicContext || ''}`.trim();
     const hay = `${opts.articleTitle} ${opts.fileTitle} ${opts.captionText}`
@@ -3197,6 +3285,19 @@ async function startServer() {
     if (!/\b(?:logo|icon|flag|coat|emblem|cartoon|comic|meme|poster|cover|stamp|coin|signature)\b/i.test(queryAndContext)) {
       if (VISUAL_JUNK_DOMAIN_RE.test(hay)) {
         return { rejected: true, scoreDelta: -30, queryMatches: 0 };
+      }
+    }
+
+    if (opts.isTradingQuery && !opts.isTrustedTradingHost) {
+      if (!TRADING_OFF_DOMAIN_RE.test(queryAndContext) && TRADING_OFF_DOMAIN_RE.test(hay)) {
+        return { rejected: true, scoreDelta: -60, queryMatches: 0 };
+      }
+      // Require genuine trading/chart signal (not just bare ambiguous words like "support" or "resistance")
+      if (!TRADING_STRICT_CHART_SIGNAL_RE.test(hay)) {
+        return { rejected: true, scoreDelta: -40, queryMatches: 0 };
+      }
+      if (!TRADING_DOMAIN_POSITIVE_RE.test(hay)) {
+        return { rejected: true, scoreDelta: -40, queryMatches: 0 };
       }
     }
 
@@ -3308,168 +3409,787 @@ async function startServer() {
     const safeMax = returnAllCandidates
       ? Math.max(1, Math.min(8, maxImages || 6))
       : Math.max(1, Math.min(4, maxImages || 4));
-    const cacheKey = `v4|${returnAllCandidates ? 'all' : 'one'}|${safeMax}|${normalizedQueries.map((q) => `${q.query.toLowerCase()}:${q.topicContext.toLowerCase().slice(0, 40)}:${q.preferHardwarePhoto ? 1 : 0}`).join('|')}`;
+    const cacheKey = `v6|${returnAllCandidates ? 'all' : 'one'}|${safeMax}|${normalizedQueries.map((q) => `${q.query.toLowerCase()}:${q.topicContext.toLowerCase().slice(0, 40)}:${q.preferHardwarePhoto ? 1 : 0}`).join('|')}`;
     const cached = VISUAL_IMAGE_CACHE.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.images;
     }
 
     const uaHeaders = { 'User-Agent': 'IziAI-App/1.0 (https://izi.ai; educational visual answers)' };
-    const fetchWithTimeout = async (url: string, ms: number): Promise<globalThis.Response> => {
+    const browserUaHeaders = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/*;q=0.8',
+    };
+    const fetchWithTimeout = async (url: string, ms: number, useBrowserUa = false): Promise<globalThis.Response> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), ms);
       try {
-        return await fetch(url, { headers: uaHeaders, signal: controller.signal });
+        return await fetch(url, { headers: useBrowserUa ? browserUaHeaders : uaHeaders, signal: controller.signal });
       } finally {
         clearTimeout(timer);
       }
     };
 
+    // --- Trusted Trading, Broker, TradingView & MT5 Multi-Source Visual Engine ---
+    type TradingTopicCategory = 'mt5' | 'charts' | 'broker';
+
+    const TRADING_ARTICLE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+    const gTradingCache = globalThis as typeof globalThis & {
+      __iziTradingArticleImgCache?: Map<string, { expiresAt: number; items: Array<{ url: string; caption: string; title: string; sourceLabel: string; sourcePageUrl: string }> }>;
+    };
+    if (!gTradingCache.__iziTradingArticleImgCache) {
+      gTradingCache.__iziTradingArticleImgCache = new Map();
+    }
+    const tradingArticleCache = gTradingCache.__iziTradingArticleImgCache;
+
+    const ALLOWED_TRADING_IMG_HOSTS = new Set([
+      'www.metatrader5.com', 'metatrader5.com',
+      'cms.rally.trade', 'rally.trade',
+      's3.tradingview.com', 'static.tradingview.com', 'www.tradingview.com', 'tradingview.com',
+      'bpcdn.co', 'www.babypips.com', 'babypips.com',
+      'pepperstone.com', 'www.pepperstone.com', 'images.ctfassets.net', 'assets.pepperstone.com',
+      'storage.googleapis.com', 'www.oanda.com', 'oanda.com',
+      'www.xm.com', 'xm.com', 'xmza.com',
+      'upload.wikimedia.org', 'thumb.wikimedia.org',
+    ]);
+
+    const TRADING_SKIP_IMG_RE =
+      /(?:logo|icon|avatar|author|unnamed_|favicon|sprite|pixel|analytics|nofound|look-first-|hamburger|close\.|badge|banner|button|zoom100|social|facebook|twitter|instagram|youtube|linkedin|telegram|whatsapp|app[-_]?store|google[-_]?play|qr[-_]?code|christmas|festive|holiday|moji_)/i;
+
+    const isSafeTradingImgUrl = (rawUrl: string): boolean => {
+      if (!rawUrl || !/^https:\/\//i.test(rawUrl)) return false;
+      if (VISUAL_BAD_URL_RE.test(rawUrl) || /\.svg(?:$|\?)/i.test(rawUrl)) return false;
+      try {
+        const host = new URL(rawUrl).hostname.toLowerCase();
+        if (!ALLOWED_TRADING_IMG_HOSTS.has(host)) return false;
+        if (TRADING_SKIP_IMG_RE.test(rawUrl)) return false;
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const unwrapNextImageUrl = (rawSrc: string, pageUrl: string): string => {
+      const cleaned = String(rawSrc || '').replace(/&amp;/g, '&').trim();
+      if (!cleaned || cleaned.startsWith('data:')) return '';
+      try {
+        const resolved = new URL(cleaned, pageUrl);
+        if (resolved.pathname === '/_next/image' && resolved.searchParams.has('url')) {
+          const inner = resolved.searchParams.get('url') || '';
+          const innerUrl = new URL(inner, pageUrl).toString();
+          return innerUrl.replace(/^http:\/\//i, 'https://');
+        }
+        return resolved.toString().replace(/^http:\/\//i, 'https://');
+      } catch {
+        return '';
+      }
+    };
+
+    const detectServerTradingTopic = (query: string, topicContext = ''): TradingTopicCategory | null => {
+      const hay = `${query} ${topicContext}`.toLowerCase();
+      if (
+        /\b(?:mt5|metatrader\s*5?|metatrader|market\s*watch|one[-\s]?click\s*trading|pending\s*order|buy\s*limit|sell\s*limit|buy\s*stop|sell\s*stop|depth\s*of\s*market|\bdom\b|order\s*ticket|modify\s*position|trade\s*history|new\s*order|stop\s*loss|take\s*profit|\bsl\/tp\b|trailing\s*stop|mt5\s*mobile|mt5\s*android|mt5\s*desktop)\b/i.test(hay)
+      ) {
+        return 'mt5';
+      }
+      if (
+        /\b(?:candlestick|candles?|bullish|bearish|doji|hammer|shooting\s*star|engulfing|pin\s*bar|morning\s*star|evening\s*star|chart\s*pattern|double\s*top|double\s*bottom|head\s*and\s*shoulders|triangle|wedge|flag\s*pattern|support\s*and\s*resistance|\bs\/r\b|support\s*level|resistance\s*level|trendline|trend\s*line|timeframe|multi[-\s]?timeframe|rsi|macd|moving\s*average|bollinger|fibonacci|ichimoku|stochastic|indicator|tradingview|price\s*action|breakout|forex\s*chart|reading\s*charts?|chart\s*types?|ohlc)\b/i.test(hay)
+      ) {
+        return 'charts';
+      }
+      if (
+        /\b(?:forex|broker|brokers|leverage|margin|margin\s*call|spread|lot\s*size|pip|pips|swap|commission|ecn|stp|demo\s*account|live\s*account|account\s*types?|risk\s*management|risk[-\s]?reward|position\s*sizing|drawdown|trading\s*account|currency\s*pair|eur\/?usd|xau\/?usd)\b/i.test(hay)
+      ) {
+        return 'broker';
+      }
+      return null;
+    };
+
+    interface TradingCatalogEntry {
+      url: string;
+      caption: string;
+      title: string;
+      sourceLabel: string;
+      sourcePageUrl: string;
+      category: TradingTopicCategory;
+      keywords: string;
+      priority: number;
+    }
+
+    const TRUSTED_TRADING_CATALOG: TradingCatalogEntry[] = [
+      // --- MetaTrader 5 Official Help: Desktop Terminal (verified HTTP 200 image/png) ---
+      {
+        url: 'https://www.metatrader5.com/i/help/terminal/en/chart_oneclick_trading.png',
+        caption: 'MT5 Desktop: One-Click Trading panel on chart for instant Buy/Sell orders and lot size selection',
+        title: 'MT5 Desktop One-Click Trading',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/trading/performing_deals',
+        category: 'mt5',
+        keywords: 'mt5 metatrader desktop one click trading buy sell order lot size chart panel execution stop loss',
+        priority: 12,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/terminal/en/modify_position.png',
+        caption: 'MT5 Desktop: Modify Position window to set or adjust Stop Loss (SL) and Take Profit (TP) levels',
+        title: 'MT5 Desktop Modify SL/TP',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/trading/performing_deals',
+        category: 'mt5',
+        keywords: 'mt5 metatrader desktop stop loss take profit sl tp modify position order risk management',
+        priority: 12,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/terminal/en/modify_position_chart.png',
+        caption: 'MT5 Desktop: Dragging Stop Loss (SL) and Take Profit (TP) levels directly on the live price chart',
+        title: 'MT5 Desktop Chart SL/TP Levels',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/trading/performing_deals',
+        category: 'mt5',
+        keywords: 'mt5 metatrader desktop stop loss take profit sl tp drag chart order modification risk',
+        priority: 11,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/terminal/en/market_watch.png',
+        caption: 'MT5 Desktop: Market Watch window showing live Bid/Ask quotes, spreads, and trading symbols',
+        title: 'MT5 Desktop Market Watch',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/startworking/interface',
+        category: 'mt5',
+        keywords: 'mt5 metatrader desktop market watch bid ask spread quotes symbols pairs',
+        priority: 11,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/terminal/en/chart_operations.png',
+        caption: 'MT5 Desktop: Chart toolbar, timeframes, candlesticks, zoom controls, and quick operations',
+        title: 'MT5 Desktop Chart Operations',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/charts_analysis/charts',
+        category: 'mt5',
+        keywords: 'mt5 metatrader desktop chart operations toolbar timeframes zoom candlestick analysis',
+        priority: 10,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/terminal/en/dom.png',
+        caption: 'MT5 Desktop: Depth of Market (DOM) showing order book liquidity, Buy/Sell Limit & Stop orders',
+        title: 'MT5 Desktop Depth of Market',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/trading/depth_of_market',
+        category: 'mt5',
+        keywords: 'mt5 metatrader desktop dom depth of market order book buy limit sell limit stop liquidity pending',
+        priority: 10,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/terminal/en/position_manage.png',
+        caption: 'MT5 Desktop: Toolbox Trade tab showing open positions, volume, price, SL/TP, swap, and profit',
+        title: 'MT5 Desktop Position Management',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/trading/performing_deals',
+        category: 'mt5',
+        keywords: 'mt5 metatrader desktop open positions toolbox trade tab balance equity margin free margin profit swap',
+        priority: 10,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/terminal/en/chart_properties_common.png',
+        caption: 'MT5 Desktop: Chart Properties Common tab (candlesticks, bars, line chart, Ask line, period separators)',
+        title: 'MT5 Desktop Chart Properties',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/charts_analysis/charts',
+        category: 'mt5',
+        keywords: 'mt5 metatrader desktop chart properties settings candlesticks bar line chart ask line grid',
+        priority: 9,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/terminal/en/interface_overview.png',
+        caption: 'MT5 Desktop: Full terminal interface overview (Market Watch, Navigator, Charts, Toolbox)',
+        title: 'MT5 Desktop Interface Overview',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/startworking/interface',
+        category: 'mt5',
+        keywords: 'mt5 metatrader desktop interface overview workspace navigator market watch toolbox beginner setup',
+        priority: 9,
+      },
+      // --- MetaTrader 5 Official Help: Android Mobile (verified HTTP 200 image/png) ---
+      {
+        url: 'https://www.metatrader5.com/i/help/android/en/one_click_trading.png',
+        caption: 'MT5 Mobile (Android): One-Click Trading panel directly on the chart with quick Buy/Sell and lot size',
+        title: 'MT5 Mobile One-Click Trading',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/chart',
+        category: 'mt5',
+        keywords: 'mt5 mobile android one click trading buy sell chart lot size execution phone',
+        priority: 11,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/android/en/open_market.png',
+        caption: 'MT5 Mobile (Android): New Order screen showing lot size, Stop Loss (SL), Take Profit (TP), and Sell/Buy buttons',
+        title: 'MT5 Mobile New Order (SL/TP)',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/trade',
+        category: 'mt5',
+        keywords: 'mt5 mobile android new order market execution stop loss take profit sl tp lot size buy sell phone',
+        priority: 11,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/android/en/order_types.png',
+        caption: 'MT5 Mobile (Android): Order types menu (Market Execution, Buy Limit, Sell Limit, Buy Stop, Sell Stop)',
+        title: 'MT5 Mobile Order Types',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/trade',
+        category: 'mt5',
+        keywords: 'mt5 mobile android order types pending buy limit sell limit buy stop sell stop market execution',
+        priority: 11,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/android/en/pending_place.png',
+        caption: 'MT5 Mobile (Android): Placing a Pending Order with Entry Price, Stop Loss (SL), Take Profit (TP), and Expiration',
+        title: 'MT5 Mobile Pending Order Setup',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/trade',
+        category: 'mt5',
+        keywords: 'mt5 mobile android pending order place buy limit sell limit buy stop sell stop sl tp price',
+        priority: 10,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/android/en/quotes.png',
+        caption: 'MT5 Mobile (Android): Quotes screen displaying live Bid/Ask prices, spreads, and daily changes',
+        title: 'MT5 Mobile Quotes & Spreads',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/quotes',
+        category: 'mt5',
+        keywords: 'mt5 mobile android quotes market watch symbols bid ask spread prices phone',
+        priority: 9,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/android/en/chart.png',
+        caption: 'MT5 Mobile (Android): Live candlestick chart view with timeframe switcher, crosshair, and indicators',
+        title: 'MT5 Mobile Candlestick Chart',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/chart',
+        category: 'mt5',
+        keywords: 'mt5 mobile android chart candlestick timeframe indicator phone',
+        priority: 9,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/android/en/trade.png',
+        caption: 'MT5 Mobile (Android): Trade tab displaying Balance, Equity, Margin, Free Margin, and active positions',
+        title: 'MT5 Mobile Trade & Margin Tab',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/trade',
+        category: 'mt5',
+        keywords: 'mt5 mobile android trade tab balance equity margin free margin margin level open positions',
+        priority: 10,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/android/en/history_orders.png',
+        caption: 'MT5 Mobile (Android): History tab showing executed orders, entry/exit prices, and closed trade records',
+        title: 'MT5 Mobile Trade History',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/history',
+        category: 'mt5',
+        keywords: 'mt5 mobile android history orders deals closed trades profit loss journal',
+        priority: 9,
+      },
+      // --- Rally Trade Verified Educational Diagrams (verified HTTP 200 direct cms.rally.trade/uploads/...) ---
+      {
+        url: 'https://cms.rally.trade/uploads/rally_trade_forex_charts_candlestick_anatomy_69b08cf49d.webp',
+        caption: 'Bullish & Bearish Candlestick Anatomy: Open, High, Low, Close (OHLC), Body, and Upper/Lower Wicks',
+        title: 'Candlestick Anatomy (Bullish & Bearish)',
+        sourceLabel: 'Rally Trade',
+        sourcePageUrl: 'https://rally.trade/en/blog/how-to-read-forex-charts',
+        category: 'charts',
+        keywords: 'candlestick candle anatomy bullish bearish open high low close ohlc body wick shadow forex chart',
+        priority: 13,
+      },
+      {
+        url: 'https://cms.rally.trade/uploads/rally_trade_forex_charts_8_candlestick_patterns_grid_4d8cd06fb9.webp',
+        caption: '8 Key Forex Candlestick Patterns Grid (Doji, Hammer, Engulfing, Shooting Star, Morning & Evening Star)',
+        title: '8 Key Candlestick Patterns',
+        sourceLabel: 'Rally Trade',
+        sourcePageUrl: 'https://rally.trade/en/blog/how-to-read-forex-charts',
+        category: 'charts',
+        keywords: 'candlestick pattern patterns doji hammer engulfing shooting star pin bar reversal bullish bearish forex',
+        priority: 12,
+      },
+      {
+        url: 'https://cms.rally.trade/uploads/rally_trade_forex_charts_three_chart_types_comparison_60b31879fb.webp',
+        caption: 'Three Forex Chart Types Compared: Line Chart, Bar Chart (OHLC), and Japanese Candlestick Chart',
+        title: 'Line vs Bar vs Candlestick Charts',
+        sourceLabel: 'Rally Trade',
+        sourcePageUrl: 'https://rally.trade/en/blog/how-to-read-forex-charts',
+        category: 'charts',
+        keywords: 'chart types line bar candlestick ohlc comparison tradingview forex beginners reading charts',
+        priority: 11,
+      },
+      {
+        url: 'https://cms.rally.trade/uploads/rally_trade_forex_charts_timeframes_tiers_abf45d2c5f.webp',
+        caption: 'Forex Timeframes Explained: Scalping (M1–M15), Intraday (M30–H4), and Swing Trading (D1–MN)',
+        title: 'Forex Timeframe Tiers',
+        sourceLabel: 'Rally Trade',
+        sourcePageUrl: 'https://rally.trade/en/blog/how-to-read-forex-charts',
+        category: 'charts',
+        keywords: 'timeframe timeframes m1 m5 m15 m30 h1 h4 d1 scalping intraday swing trading',
+        priority: 11,
+      },
+      {
+        url: 'https://cms.rally.trade/uploads/rally_trade_forex_charts_multi_timeframe_flow_00b593c72f.webp',
+        caption: 'Multi-Timeframe Analysis Flow: Higher Timeframe Trend → Structure Zones → Lower Timeframe Entry',
+        title: 'Multi-Timeframe Analysis Flow',
+        sourceLabel: 'Rally Trade',
+        sourcePageUrl: 'https://rally.trade/en/blog/how-to-read-forex-charts',
+        category: 'charts',
+        keywords: 'multi timeframe analysis top down trend entry structure flow forex trading strategy',
+        priority: 10,
+      },
+      {
+        url: 'https://cms.rally.trade/uploads/Support_and_Resistance_Trading_Strategy_07dea1e392.png',
+        caption: 'Support and Resistance Trading Strategy: Identifying Key Floor & Ceiling Reversal/Breakout Zones',
+        title: 'Support & Resistance Key Levels',
+        sourceLabel: 'Rally Trade',
+        sourcePageUrl: 'https://rally.trade/en/blog/support-and-resistance-strategy-key-levels',
+        category: 'charts',
+        keywords: 'support resistance key levels floor ceiling breakout retest zone double top bottom trendline strategy',
+        priority: 13,
+      },
+      // --- Broker/Margin Context Paired with MT5 Official Screenshots ---
+      {
+        url: 'https://www.metatrader5.com/i/help/android/en/trade.png',
+        caption: 'Live Broker Account Metrics: Balance, Equity, Used Margin, Free Margin, and Margin Level (%)',
+        title: 'Broker Account: Margin & Leverage Metrics',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/trade',
+        category: 'broker',
+        keywords: 'broker account balance equity margin free margin leverage stop out risk management demo live',
+        priority: 10,
+      },
+      {
+        url: 'https://www.metatrader5.com/i/help/terminal/en/market_watch.png',
+        caption: 'Live Broker Spreads & Bid/Ask Pricing inside Market Watch',
+        title: 'Broker Bid/Ask Spreads',
+        sourceLabel: 'MetaTrader 5',
+        sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/startworking/interface',
+        category: 'broker',
+        keywords: 'broker spread bid ask pip currency pair commission ecn stp account',
+        priority: 9,
+      },
+    ];
+
+    const TRADING_ARTICLE_SOURCES: Array<{
+      url: string;
+      sourceLabel: string;
+      categories: TradingTopicCategory[];
+      keywords: string;
+    }> = [
+      {
+        url: 'https://rally.trade/en/blog/how-to-read-forex-charts',
+        sourceLabel: 'Rally Trade',
+        categories: ['charts', 'broker'],
+        keywords: 'candlestick chart types timeframe multi timeframe ohlc pattern bullish bearish',
+      },
+      {
+        url: 'https://rally.trade/en/blog/support-and-resistance-strategy-key-levels',
+        sourceLabel: 'Rally Trade',
+        categories: ['charts'],
+        keywords: 'support resistance levels breakout reversal double top bottom trendline',
+      },
+      {
+        url: 'https://www.tradingview.com/support/solutions/43000474413-what-are-the-chart-types/',
+        sourceLabel: 'TradingView',
+        categories: ['charts'],
+        keywords: 'tradingview chart types candlestick bar line heikin ashi renko',
+      },
+      {
+        url: 'https://www.babypips.com/learn/forex/japanese-candlesticks-cheat-sheet',
+        sourceLabel: 'BabyPips',
+        categories: ['charts'],
+        keywords: 'candlestick pattern doji hammer engulfing shooting star bearish bullish',
+      },
+      {
+        url: 'https://www.babypips.com/learn/forex/support-and-resistance-levels',
+        sourceLabel: 'BabyPips',
+        categories: ['charts'],
+        keywords: 'support resistance level zone trendline bounce breakout',
+      },
+      {
+        url: 'https://pepperstone.com/en/learn-to-trade/trading-guides/what-is-leverage-in-forex/',
+        sourceLabel: 'Pepperstone',
+        categories: ['broker'],
+        keywords: 'leverage margin broker risk management ratio capital',
+      },
+      {
+        url: 'https://www.oanda.com/us-en/trade-tap-blog/trading-knowledge/support-and-resistance/',
+        sourceLabel: 'OANDA',
+        categories: ['charts', 'broker'],
+        keywords: 'support resistance trendline key levels forex broker',
+      },
+      {
+        url: 'https://www.xm.com/research/education',
+        sourceLabel: 'XM',
+        categories: ['broker', 'charts'],
+        keywords: 'broker leverage margin spread account forex education',
+      },
+    ];
+
+    const extractImagesFromTradingArticle = async (
+      article: (typeof TRADING_ARTICLE_SOURCES)[number]
+    ): Promise<Array<{ url: string; caption: string; title: string; sourceLabel: string; sourcePageUrl: string }>> => {
+      const hit = tradingArticleCache.get(article.url);
+      if (hit && hit.expiresAt > Date.now()) {
+        return hit.items;
+      }
+      const extracted: Array<{ url: string; caption: string; title: string; sourceLabel: string; sourcePageUrl: string }> = [];
+      try {
+        const resp = await fetchWithTimeout(article.url, 4000, true);
+        if (!resp.ok) {
+          tradingArticleCache.set(article.url, { expiresAt: Date.now() + 60 * 60 * 1000, items: [] });
+          return [];
+        }
+        const html = await resp.text();
+        const imgTagMatches = [...html.matchAll(/<img\b[^>]*>/gi)];
+        const seenUrls = new Set<string>();
+        const candidates: Array<{ url: string; alt: string }> = [];
+
+        for (const tagMatch of imgTagMatches) {
+          const tag = tagMatch[0];
+          const srcMatch = tag.match(/\b(?:src|data-src)=["']([^"']+)["']/i);
+          if (!srcMatch?.[1]) continue;
+          const widthMatch = tag.match(/\bwidth=["']?(\d+)/i);
+          const heightMatch = tag.match(/\bheight=["']?(\d+)/i);
+          if (widthMatch && Number(widthMatch[1]) > 0 && Number(widthMatch[1]) < 180) continue;
+          if (heightMatch && Number(heightMatch[1]) > 0 && Number(heightMatch[1]) < 120) continue;
+
+          const directUrl = unwrapNextImageUrl(srcMatch[1], article.url);
+          if (!directUrl || !isSafeTradingImgUrl(directUrl) || seenUrls.has(directUrl)) continue;
+          seenUrls.add(directUrl);
+          const altMatch = tag.match(/\balt=["']([^"']*)["']/i);
+          candidates.push({ url: directUrl, alt: cleanWikiImageCaption(altMatch?.[1] || '', directUrl.split('/').pop() || '') });
+          if (candidates.length >= 6) break;
+        }
+
+        // Strict image/* HEAD check (short timeout, parallel)
+        const checked = await Promise.allSettled(
+          candidates.map(async (c) => {
+            const head = await fetchWithTimeout(c.url, 2500, true);
+            if (!head.ok) return null;
+            const ct = (head.headers.get('content-type') || '').toLowerCase();
+            if (!ct.startsWith('image/') || ct.includes('svg') || ct.includes('gif')) return null;
+            const len = Number(head.headers.get('content-length') || 0);
+            if (len > 0 && len < 6000) return null; // skip tiny icons/badges
+            return {
+              url: c.url,
+              caption: c.alt || `${article.sourceLabel} Trading Diagram`,
+              title: c.alt || article.sourceLabel,
+              sourceLabel: article.sourceLabel,
+              sourcePageUrl: article.url,
+            };
+          })
+        );
+
+        for (const r of checked) {
+          if (r.status === 'fulfilled' && r.value) extracted.push(r.value);
+        }
+
+        tradingArticleCache.set(article.url, {
+          expiresAt: Date.now() + TRADING_ARTICLE_CACHE_TTL_MS,
+          items: extracted,
+        });
+      } catch {
+        tradingArticleCache.set(article.url, { expiresAt: Date.now() + 30 * 60 * 1000, items: [] });
+      }
+      return extracted;
+    };
+
     type RankedCandidate = { score: number; fileKey: string; item: VisualAnswerImageItem };
+
+    const fetchTradingCandidatesForQuery = async (
+      qItem: (typeof normalizedQueries)[number],
+      queryIdx: number,
+      category: TradingTopicCategory
+    ): Promise<RankedCandidate[]> => {
+      const qTokens = `${qItem.rawQuery} ${qItem.topicContext}`
+        .toLowerCase()
+        .split(/[^a-z0-9/]+/)
+        .filter((t) => t.length >= 2 && !SERVER_CTX_STOP_WORDS.has(t));
+      const ranked: RankedCandidate[] = [];
+
+      // 1. Score verified curated trading catalog (MT5 Desktop/Mobile + Rally Trade direct uploads)
+      for (let i = 0; i < TRUSTED_TRADING_CATALOG.length; i++) {
+        const entry = TRUSTED_TRADING_CATALOG[i];
+        const hay = `${entry.title} ${entry.caption} ${entry.keywords}`.toLowerCase();
+        let score = entry.category === category ? entry.priority : 2;
+        let matches = 0;
+        for (const tok of qTokens) {
+          if (hay.includes(tok)) {
+            matches += 1;
+            score += tok.length >= 5 ? 6 : 4;
+          }
+        }
+        if (category === 'mt5' && /\b(?:mobile|android|phone|telefoni)\b/i.test(`${qItem.rawQuery} ${qItem.topicContext}`)) {
+          if (entry.url.includes('/android/')) score += 8;
+        }
+        if (category === 'mt5' && /\b(?:desktop|pc|laptop|computer|mudasobwa)\b/i.test(`${qItem.rawQuery} ${qItem.topicContext}`)) {
+          if (entry.url.includes('/terminal/')) score += 8;
+        }
+        if (matches === 0 && entry.category !== category) continue;
+        if (score >= 10) {
+          ranked.push({
+            score,
+            fileKey: entry.url.toLowerCase(),
+            item: {
+              id: `tr_${queryIdx}_${i}`,
+              url: entry.url,
+              previewUrl: entry.url,
+              caption: entry.caption,
+              title: entry.title,
+              sourceLabel: entry.sourceLabel,
+              sourcePageUrl: entry.sourcePageUrl,
+              query: qItem.rawQuery || qItem.query,
+              sectionHint: qItem.sectionHint,
+            },
+          });
+        }
+      }
+
+      // 2. Also probe matching approved article URLs in parallel (cached 24h, ~4s timeout, graceful skip on 403/404)
+      const matchingArticles = TRADING_ARTICLE_SOURCES.filter((a) => a.categories.includes(category)).slice(0, 4);
+      const articleResults = await Promise.allSettled(matchingArticles.map((a) => extractImagesFromTradingArticle(a)));
+      for (const ar of articleResults) {
+        if (ar.status !== 'fulfilled') continue;
+        for (let j = 0; j < ar.value.length; j++) {
+          const img = ar.value[j];
+          const hay = `${img.title} ${img.caption} ${img.url}`.toLowerCase();
+          let score = 9;
+          for (const tok of qTokens) {
+            if (hay.includes(tok)) score += 5;
+          }
+          ranked.push({
+            score,
+            fileKey: img.url.toLowerCase(),
+            item: {
+              id: `tra_${queryIdx}_${j}_${ranked.length}`,
+              url: img.url,
+              previewUrl: img.url,
+              caption: img.caption,
+              title: img.title,
+              sourceLabel: img.sourceLabel,
+              sourcePageUrl: img.sourcePageUrl,
+              query: qItem.rawQuery || qItem.query,
+              sectionHint: qItem.sectionHint,
+            },
+          });
+        }
+      }
+
+      return ranked.sort((a, b) => b.score - a.score);
+    };
 
     const fetchCandidatesForQuery = async (
       qItem: (typeof normalizedQueries)[number],
       queryIdx: number
     ): Promise<RankedCandidate[]> => {
       const candidates: RankedCandidate[] = [];
-      try {
-        const runOpensearch = async (qStr: string): Promise<string[]> => {
-          const searchUrl = `https://en.wikipedia.org/w/api.php?action=opensearch&format=json&limit=4&namespace=0&search=${encodeURIComponent(qStr)}`;
-          const searchResp = await fetchWithTimeout(searchUrl, 3200);
-          if (!searchResp.ok) return [];
-          const searchJson = (await searchResp.json()) as any[];
-          return Array.isArray(searchJson?.[1]) ? searchJson[1].slice(0, 4) : [];
-        };
+      const tradingCategory = detectServerTradingTopic(qItem.rawQuery || qItem.query, qItem.topicContext);
 
-        const titleSet = new Set<string>();
-        for (const t of await runOpensearch(qItem.query)) titleSet.add(t);
-        if (titleSet.size === 0) {
-          const shortened = shortenServerWikiQuery(qItem.query);
-          if (shortened && shortened.toLowerCase() !== qItem.query.toLowerCase()) {
-            for (const t of await runOpensearch(shortened)) titleSet.add(t);
+      const wikiPromise = (async (): Promise<RankedCandidate[]> => {
+        const wikiCandidates: RankedCandidate[] = [];
+        try {
+          const runOpensearch = async (qStr: string): Promise<string[]> => {
+            const searchUrl = `https://en.wikipedia.org/w/api.php?action=opensearch&format=json&limit=4&namespace=0&search=${encodeURIComponent(qStr)}`;
+            const searchResp = await fetchWithTimeout(searchUrl, 3200);
+            if (!searchResp.ok) return [];
+            const searchJson = (await searchResp.json()) as any[];
+            return Array.isArray(searchJson?.[1]) ? searchJson[1].slice(0, 4) : [];
+          };
+
+          const titleSet = new Set<string>();
+          for (const t of await runOpensearch(qItem.query)) titleSet.add(t);
+          if (titleSet.size === 0) {
+            const shortened = shortenServerWikiQuery(qItem.query);
+            if (shortened && shortened.toLowerCase() !== qItem.query.toLowerCase()) {
+              for (const t of await runOpensearch(shortened)) titleSet.add(t);
+            }
           }
-        }
-        // Try first 2 meaningful nouns ("human stomach", "computer motherboard", "osi model") before single nouns
-        const sigTokens = qItem.query
-          .toLowerCase()
-          .split(/[^a-z0-9]+/)
-          .filter((t) => t.length >= 2 && !SERVER_CTX_STOP_WORDS.has(t));
-        if (titleSet.size === 0 && sigTokens.length >= 2) {
-          const twoWordPrefix = sigTokens.slice(0, 2).join(' ');
-          for (const t of await runOpensearch(twoWordPrefix)) titleSet.add(t);
-        }
-        // Fallback to single specific nouns so multi-word queries still match En-Wiki articles
-        if (titleSet.size === 0) {
-          const genericSingleBlacklist = new Set(['human', 'animal', 'anatomy', 'layers', 'network', 'networking', 'database', 'computer', 'architecture', 'biology']);
-          const singleNouns = sigTokens
-            .filter((t) => t.length >= 4 && !genericSingleBlacklist.has(t))
-            .sort((a, b) => b.length - a.length);
-          for (const noun of singleNouns.slice(0, 2)) {
-            for (const t of await runOpensearch(noun)) titleSet.add(t);
-            if (titleSet.size >= 3) break;
+          // Try first 2 meaningful nouns ("human stomach", "computer motherboard", "osi model") before single nouns
+          const sigTokens = qItem.query
+            .toLowerCase()
+            .split(/[^a-z0-9]+/)
+            .filter((t) => t.length >= 2 && !SERVER_CTX_STOP_WORDS.has(t));
+          if (titleSet.size === 0 && sigTokens.length >= 2) {
+            const twoWordPrefix = sigTokens.slice(0, 2).join(' ');
+            for (const t of await runOpensearch(twoWordPrefix)) titleSet.add(t);
           }
-        }
-
-        const titles = Array.from(titleSet).slice(0, 4);
-
-        const qTokens = sigTokens;
-
-        for (const pageTitle of titles) {
-          if (/disambiguation/i.test(pageTitle)) continue;
-
-          // Reject unrelated prefix matches (e.g. "RAM Slots" -> "Ramsbottom")
-          if (qTokens.length > 0) {
-            const titleWords = pageTitle.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-            const hasExactWordMatch = qTokens.some((tok) =>
-              titleWords.some((w) => w === tok || (tok.length >= 4 && w.startsWith(tok)) || (tok === 'ram' && w === 'memory'))
-            );
-            if (!hasExactWordMatch) continue;
+          // Add canonical Wikipedia articles for key trading topics so real chart diagrams always pair with trading sources
+          if (tradingCategory) {
+            const lowerQ = `${qItem.rawQuery} ${qItem.topicContext}`.toLowerCase();
+            if (/double\s*top|double\s*bottom/.test(lowerQ)) titleSet.add('Double top and double bottom');
+            if (/candlestick|bearish|bullish|doji|hammer|engulfing/.test(lowerQ)) titleSet.add('Candlestick chart');
+            if (/rsi|relative\s*strength/.test(lowerQ)) titleSet.add('Relative strength index');
+            if (/head\s*and\s*shoulders/.test(lowerQ)) titleSet.add('Head and shoulders (chart pattern)');
+            if (/fibonacci/.test(lowerQ)) titleSet.add('Fibonacci retracement');
+            if (/mt5|metatrader/.test(lowerQ)) titleSet.add('MetaTrader 5');
+          }
+          // Fallback to single specific nouns so multi-word queries still match En-Wiki articles
+          if (titleSet.size === 0) {
+            const genericSingleBlacklist = new Set(['human', 'animal', 'anatomy', 'layers', 'network', 'networking', 'database', 'computer', 'architecture', 'biology']);
+            const singleNouns = sigTokens
+              .filter((t) => t.length >= 4 && !genericSingleBlacklist.has(t))
+              .sort((a, b) => b.length - a.length);
+            for (const noun of singleNouns.slice(0, 2)) {
+              for (const t of await runOpensearch(noun)) titleSet.add(t);
+              if (titleSet.size >= 3) break;
+            }
           }
 
-          const mediaUrl = `https://en.wikipedia.org/api/rest_v1/page/media-list/${encodeURIComponent(pageTitle.replace(/ /g, '_'))}`;
-          const mediaResp = await fetchWithTimeout(mediaUrl, 3500);
-          if (!mediaResp.ok) continue;
-          const mediaJson = (await mediaResp.json()) as { items?: any[] };
-          const items = Array.isArray(mediaJson?.items) ? mediaJson.items : [];
+          const titles = Array.from(titleSet).slice(0, 4);
+          const qTokens = sigTokens;
 
-          for (const entry of items) {
-            if (entry?.type !== 'image' || !Array.isArray(entry?.srcset) || entry.srcset.length === 0) continue;
-            const fileTitle = String(entry.title || '');
-            const fileKey = fileTitle.toLowerCase();
-            if (!fileTitle || VISUAL_BAD_TITLE_RE.test(fileTitle) || /\.gif$/i.test(fileTitle)) continue;
+          const CANONICAL_TRADING_WIKI_TITLES = new Set([
+            'double top and double bottom',
+            'candlestick chart',
+            'relative strength index',
+            'head and shoulders (chart pattern)',
+            'fibonacci retracement',
+            'metatrader 5',
+            'support and resistance',
+            'technical analysis',
+            'moving average',
+          ]);
 
-            const srcsetSorted = [...entry.srcset]
-              .map((s: any) => ({
-                src: String(s?.src || '').startsWith('//') ? `https:${s.src}` : String(s?.src || ''),
-                scale: parseFloat(String(s?.scale || '1').replace(/[^0-9.]/g, '')) || 1,
-              }))
-              .filter((s) => isSafeWikimediaThumbUrl(s.src))
-              .sort((a, b) => a.scale - b.scale);
+          for (const pageTitle of titles) {
+            if (/disambiguation/i.test(pageTitle)) continue;
+            const lowerPageTitle = pageTitle.toLowerCase();
+            const isCanonicalTradingTitle = Boolean(tradingCategory) && CANONICAL_TRADING_WIKI_TITLES.has(lowerPageTitle);
 
-            if (srcsetSorted.length === 0) continue;
-            const thumbUrl = srcsetSorted[Math.min(1, srcsetSorted.length - 1)].src;
-            const previewUrl = srcsetSorted[srcsetSorted.length - 1].src;
-
-            const rawCaption = cleanWikiImageCaption(entry?.caption?.text || '', '');
-            const caption = cleanWikiImageCaption(entry?.caption?.text, fileTitle);
-            const langEval = evaluateServerCandidateLanguage({
-              rawQuery: qItem.rawQuery || qItem.query,
-              fileTitle,
-              url: thumbUrl,
-              articleTitle: pageTitle,
-              captionText: rawCaption,
-            });
-            if (langEval.rejected) continue;
-
-            const ctxEval = evaluateServerContextRelevance({
-              rawQuery: qItem.rawQuery || qItem.query,
-              topicContext: qItem.topicContext,
-              fileTitle,
-              articleTitle: pageTitle,
-              captionText: rawCaption || caption,
-            });
-            if (ctxEval.rejected) continue;
-
-            const hay = `${pageTitle} ${fileTitle} ${caption}`.toLowerCase();
-            let score = langEval.scoreDelta + ctxEval.scoreDelta;
-
-            if (qItem.preferHardwarePhoto) {
-              if (/\b(?:slots?|socket|connectors?|ports?)\b/.test(hay)) score += 9;
-              if (/\bmotherboard\b/.test(hay)) score += 7;
-              if (/\.(?:jpe?g|png)$/i.test(fileTitle)) score += 4;
-              if (/\b(?:software\s+architecture|topology|terminology|vs_|powering_of)\b/.test(hay)) score -= 8;
-              if (/\b(?:cable|hard\s+disk\s+drive|solid-state\s+drive|adapter|switch|usb)\b/.test(hay) && !/\b(?:motherboard|slots?|socket|connectors?)\b/.test(hay)) score -= 5;
-            } else {
-              if (VISUAL_GOOD_RE.test(hay)) score += 6;
-              if (/\.svg/i.test(fileTitle)) score += 4;
+            // Reject unrelated prefix matches (e.g. "RAM Slots" -> "Ramsbottom") and off-domain trading hits
+            if (tradingCategory && !isCanonicalTradingTitle) {
+              if (!TRADING_OFF_DOMAIN_RE.test(qItem.rawQuery) && TRADING_OFF_DOMAIN_RE.test(lowerPageTitle)) continue;
+              if (!TRADING_STRICT_CHART_SIGNAL_RE.test(lowerPageTitle)) continue;
+            }
+            if (qTokens.length > 0 && !isCanonicalTradingTitle) {
+              const titleWords = lowerPageTitle.split(/[^a-z0-9]+/).filter(Boolean);
+              const hasExactWordMatch = qTokens.some((tok) =>
+                titleWords.some((w) => w === tok || (tok.length >= 4 && w.startsWith(tok)) || (tok === 'ram' && w === 'memory'))
+              );
+              if (!hasExactWordMatch) continue;
             }
 
-            if (entry?.caption?.text) score += 2;
-            if (entry?.section_id === 0) score += 2;
-            if (/\b(?:19\d\d|18\d\d|vintage|museum|antique)\b/.test(hay)) score -= 4;
+            const mediaUrl = `https://en.wikipedia.org/api/rest_v1/page/media-list/${encodeURIComponent(pageTitle.replace(/ /g, '_'))}`;
+            const mediaResp = await fetchWithTimeout(mediaUrl, 3500);
+            if (!mediaResp.ok) continue;
+            const mediaJson = (await mediaResp.json()) as { items?: any[] };
+            const items = Array.isArray(mediaJson?.items) ? mediaJson.items : [];
 
-            if (score >= 8) {
-              candidates.push({
-                score,
-                fileKey,
-                item: {
-                  id: `wiki_${queryIdx}_${Date.now()}_${candidates.length}`,
-                  url: thumbUrl,
-                  previewUrl,
-                  caption,
-                  title: pageTitle,
-                  sourcePageUrl: `https://en.wikipedia.org/wiki/${encodeURIComponent(pageTitle.replace(/ /g, '_'))}`,
-                  query: qItem.rawQuery || qItem.query,
-                  sectionHint: qItem.sectionHint,
-                },
+            for (const entry of items) {
+              if (entry?.type !== 'image' || !Array.isArray(entry?.srcset) || entry.srcset.length === 0) continue;
+              const fileTitle = String(entry.title || '');
+              const fileKey = fileTitle.toLowerCase();
+              if (!fileTitle || VISUAL_BAD_TITLE_RE.test(fileTitle) || /\.gif$/i.test(fileTitle)) continue;
+
+              const srcsetSorted = [...entry.srcset]
+                .map((s: any) => ({
+                  src: String(s?.src || '').startsWith('//') ? `https:${s.src}` : String(s?.src || ''),
+                  scale: parseFloat(String(s?.scale || '1').replace(/[^0-9.]/g, '')) || 1,
+                }))
+                .filter((s) => isSafeWikimediaThumbUrl(s.src))
+                .sort((a, b) => a.scale - b.scale);
+
+              if (srcsetSorted.length === 0) continue;
+              const thumbUrl = srcsetSorted[Math.min(1, srcsetSorted.length - 1)].src;
+              const previewUrl = srcsetSorted[srcsetSorted.length - 1].src;
+
+              const rawCaption = cleanWikiImageCaption(entry?.caption?.text || '', '');
+              const caption = cleanWikiImageCaption(entry?.caption?.text, fileTitle);
+              const langEval = evaluateServerCandidateLanguage({
+                rawQuery: qItem.rawQuery || qItem.query,
+                fileTitle,
+                url: thumbUrl,
+                articleTitle: pageTitle,
+                captionText: rawCaption,
               });
+              if (langEval.rejected) continue;
+
+              const ctxEval = evaluateServerContextRelevance({
+                rawQuery: qItem.rawQuery || qItem.query,
+                topicContext: qItem.topicContext,
+                fileTitle,
+                articleTitle: pageTitle,
+                captionText: rawCaption || caption,
+                isTradingQuery: Boolean(tradingCategory),
+                isTrustedTradingHost: false,
+              });
+              if (ctxEval.rejected) continue;
+
+              const hay = `${pageTitle} ${fileTitle} ${caption}`.toLowerCase();
+              let score = langEval.scoreDelta + ctxEval.scoreDelta;
+
+              if (qItem.preferHardwarePhoto) {
+                if (/\b(?:slots?|socket|connectors?|ports?)\b/.test(hay)) score += 9;
+                if (/\bmotherboard\b/.test(hay)) score += 7;
+                if (/\.(?:jpe?g|png)$/i.test(fileTitle)) score += 4;
+                if (/\b(?:software\s+architecture|topology|terminology|vs_|powering_of)\b/.test(hay)) score -= 8;
+                if (/\b(?:cable|hard\s+disk\s+drive|solid-state\s+drive|adapter|switch|usb)\b/.test(hay) && !/\b(?:motherboard|slots?|socket|connectors?)\b/.test(hay)) score -= 5;
+              } else {
+                if (VISUAL_GOOD_RE.test(hay)) score += 6;
+                if (/\.svg/i.test(fileTitle)) score += 4;
+              }
+
+              if (entry?.caption?.text) score += 2;
+              if (entry?.section_id === 0) score += 2;
+              if (/\b(?:19\d\d|18\d\d|vintage|museum|antique)\b/.test(hay)) score -= 4;
+
+              if (score >= 8) {
+                wikiCandidates.push({
+                  score,
+                  fileKey,
+                  item: {
+                    id: `wiki_${queryIdx}_${Date.now()}_${wikiCandidates.length}`,
+                    url: thumbUrl,
+                    previewUrl,
+                    caption,
+                    title: pageTitle,
+                    sourceLabel: 'Wikipedia',
+                    sourcePageUrl: `https://en.wikipedia.org/wiki/${encodeURIComponent(pageTitle.replace(/ /g, '_'))}`,
+                    query: qItem.rawQuery || qItem.query,
+                    sectionHint: qItem.sectionHint,
+                  },
+                });
+              }
             }
+            if (wikiCandidates.length > 0 && !returnAllCandidates && !tradingCategory) break;
           }
-          if (candidates.length > 0 && !returnAllCandidates) break;
+        } catch {
+          // Ignore single-query timeout/network errors so other sources still succeed
         }
-      } catch {
-        // Ignore single-query timeout/network errors so other queries still succeed
+        return wikiCandidates.sort((a, b) => b.score - a.score);
+      })();
+
+      if (tradingCategory) {
+        const [tradingRes, wikiRes] = await Promise.allSettled([
+          fetchTradingCandidatesForQuery(qItem, queryIdx, tradingCategory),
+          wikiPromise,
+        ]);
+        const tItems = tradingRes.status === 'fulfilled' ? tradingRes.value : [];
+        const wItems = wikiRes.status === 'fulfilled' ? wikiRes.value : [];
+
+        // Clean priority merge: top 2 trading platform diagrams, then Wikipedia/Wikimedia diversity, then remaining
+        const seenKeys = new Set<string>();
+        const pushCand = (c?: RankedCandidate) => {
+          if (!c || seenKeys.has(c.item.url)) return;
+          seenKeys.add(c.item.url);
+          candidates.push(c);
+        };
+        pushCand(tItems[0]);
+        pushCand(tItems[1]);
+        pushCand(wItems[0]);
+        const maxLen = Math.max(tItems.length, wItems.length);
+        for (let i = 1; i < maxLen; i++) {
+          pushCand(tItems[i + 1]);
+          pushCand(wItems[i]);
+        }
+        return candidates;
       }
+
+      const wikiOnly = await wikiPromise;
+      candidates.push(...wikiOnly);
       return candidates.sort((a, b) => b.score - a.score);
     };
 
@@ -5267,6 +5987,8 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         isRegularChat,
         isMt5BridgeContext,
         mt5AnalysisMode,
+        keyRotationOffset,
+        preferLightweightFallback,
       } = req.body as {
         contents?: unknown[];
         userName?: string;
@@ -5298,6 +6020,8 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         isRegularChat?: boolean;
         isMt5BridgeContext?: boolean;
         mt5AnalysisMode?: 'market' | 'account';
+        keyRotationOffset?: number;
+        preferLightweightFallback?: boolean;
       };
 
       if (!Array.isArray(contents) || contents.length === 0) {
@@ -5305,13 +6029,28 @@ If silent, noisy, or unsure, return {"wake":false,"command":"","transcript":""}.
         return;
       }
 
-      const availableKeys = getServerApiKeys(customApiKeys, customApiKey);
-      if (availableKeys.length === 0) {
+      const rawAvailableKeys = getServerApiKeys(customApiKeys, customApiKey);
+      if (rawAvailableKeys.length === 0) {
         res.status(500).json({
           error: 'Nta kevin API key yabonetse. Nyamuneka yishyireho muri Settings > Secrets panel.',
         });
         return;
       }
+      const safeKeyOffset =
+        typeof keyRotationOffset === 'number' && Number.isFinite(keyRotationOffset)
+          ? ((Math.floor(keyRotationOffset) % rawAvailableKeys.length) + rawAvailableKeys.length) % rawAvailableKeys.length
+          : 0;
+      const availableKeys =
+        safeKeyOffset > 0
+          ? [...rawAvailableKeys.slice(safeKeyOffset), ...rawAvailableKeys.slice(0, safeKeyOffset)]
+          : rawAvailableKeys;
+
+      let clientDisconnected = false;
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          clientDisconnected = true;
+        }
+      });
 
       if (!res.headersSent) {
         res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
@@ -5367,9 +6106,7 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
         (!mt5AnalysisMode && /\nTICK\s+[A-Z0-9]+:/i.test(rawLatestUserText))
       );
       const isMt5AccountTurn = isMt5BridgeTurn && !isMt5MarketTurn;
-      const latestUserText = isMt5BridgeTurn
-        ? rawLatestUserText.replace(/\n*\s*\[HIDDEN LIVE METATRADER 5 BRIDGE CONTEXT[\s\S]*$/i, '').trim()
-        : rawLatestUserText;
+      const latestUserText = stripHiddenPromptContext(rawLatestUserText);
       const rawDetectedTurnLang = detectServerTurnLanguage(latestUserText);
       // For recorded voice messages, never lock to English/French/Swahili solely from a preliminary STT draft;
       // let the multimodal model detect the language straight from the raw audio bytes.
@@ -5884,19 +6621,43 @@ CRITICAL CALENDAR RULE: NEVER mix up weekday names and calendar dates! Strictly 
           : '',
       ].filter(Boolean).join('\n');
 
-      const isLearningMode = !newsRoute && !isSimpleGreetingOrAck && !isExplicitDeviceCommand && (
-        /\b(?:teach\s+me|tutor\s+me|coach\s+me|mentor\s+me|quiz\s+me|test\s+me|learning\s+mode|study\s+mode)\b/i.test(latestUserText)
-        || /\bi(?:'m|\s+am)\s+(?:learning|studying|a\s+beginner|new\s+to)\b/i.test(latestUserText)
-        || /\b(?:want\s+to\s+(?:learn|study)|help\s+me\s+(?:learn|study|practice|master)|so\s+i\s+(?:can\s+)?learn)\b/i.test(latestUserText)
-        || /\b(?:like\s+(?:i'?m\s+)?a\s+beginner|from\s+scratch|as\s+a\s+tutor|as\s+a\s+mentor|for\s+beginners)\b/i.test(latestUserText)
-        || /\b(?:teach|tutor|coach|mentor)\b[^\n]{0,80}\bstep[\s-]+by[\s-]+step\b/i.test(latestUserText)
-        || /\bgive\s+me\s+(?:an?\s+)?(?:exercise|practice|assignment|homework|quiz)\b/i.test(latestUserText)
-        || /\b(?:ndimo\s+(?:niga|kwiga)|nshaka\s+kwiga|ndifuza\s+kwiga|twige|ndiga|nyigisha|unyigish(?:e|a)|twigishe|nsomesha|unsomeshe)\b/i.test(latestUserText)
-        || /\bnsobanurira\s+(?:nk['’]?utangira|intambwe\s+ku\s+ntambwe|buhoro\s+buhoro)\b/i.test(latestUserText)
-        || /\b(?:mpa|duhe|ntegurira)\s+(?:umwitozo|imyitozo|ikizamini|isomo)\b/i.test(latestUserText)
-        || /\bmfasha\s+(?:kwiga|kwitoza)\b/i.test(latestUserText)
-        || /\b(?:apprends[\s-]+moi|enseigne[\s-]+moi|j['’]apprends|comme\s+un\s+d[ée]butant|fais[\s-]+moi\s+un\s+quiz)\b/i.test(latestUserText)
+      const hasTutorContinuationContext = /\[HIDDEN\s+TUTOR\s+CONTINUATION\s+CONTEXT/i.test(rawLatestUserText)
+        || /^(?:komeza|bikomeze|dukomeze|continue|next\s+lesson|continuer)\s*[!?.]*$/i.test(latestUserText.trim());
+      const isDirectNonTeachingTask = !hasTutorContinuationContext && (
+        /\b(?:translate|translation|hindura\s+mu|debug|fix\s+(?:this|my)\s+(?:code|bug|error)|write\s+(?:a\s+)?(?:cv|resume|letter|email|report|contract|proposal|essay|pptx?|docx?|pdf)|generate\s+(?:a\s+)?(?:pdf|docx?|pptx?|document|image)|create\s+(?:a\s+)?(?:pdf|docx?|pptx?|document|cv|letter))\b/i.test(latestUserText)
       );
+      const isLearningMode = !newsRoute
+        && !isForcedChannelSearch
+        && !isMt5BridgeTurn
+        && !isSimpleGreetingOrAck
+        && !isExplicitDeviceCommand
+        && !isVideoLinkTurn
+        && !hasAttachedBinaryMedia
+        && !hasAttachedDocumentContext
+        && !isFileOrMediaAnalysis
+        && !isDirectNonTeachingTask
+        && (
+          hasTutorContinuationContext
+          || /\b(?:teach\s+me|tutor\s+me|coach\s+me|mentor\s+me|quiz\s+me|test\s+me|learning\s+mode|study\s+mode|start\s+teaching\s+me)\b/i.test(latestUserText)
+          || /\bi(?:'m|\s+am)\s+(?:learning|studying|a\s+beginner|new\s+to)\b/i.test(latestUserText)
+          || /\b(?:want\s+to\s+(?:learn|study)|help\s+me\s+(?:learn|study|practice|master)|so\s+i\s+(?:can\s+)?learn)\b/i.test(latestUserText)
+          || /\b(?:like\s+(?:i'?m\s+)?a\s+beginner|from\s+scratch|as\s+a\s+tutor|as\s+a\s+mentor|for\s+beginners)\b/i.test(latestUserText)
+          || /\b(?:teach|tutor|coach|mentor)\b[^\n]{0,80}\bstep[\s-]+by[\s-]+step\b/i.test(latestUserText)
+          || /\bgive\s+me\s+(?:an?\s+)?(?:exercise|practice|assignment|homework|quiz)\b/i.test(latestUserText)
+          || /\b(?:ndikwiga|ndimo\s+(?:niga|kwiga)|nshaka\s+kwiga|ndashaka\s+kwiga|ndifuza\s+kwiga|twige|ndiga|nyigisha|unyigish(?:e|a)|twigishe|nsomesha|unsomeshe|tangira\s+kunyigisha)\b/i.test(latestUserText)
+          || /\b(?:sobanura|nsobanurira)\b/i.test(latestUserText)
+          || /\b(?:explain)\b/i.test(latestUserText)
+          || /\b(?:mpa|duhe|ntegurira)\s+(?:umwitozo|imyitozo|ikizamini|isomo)\b/i.test(latestUserText)
+          || /\bmfasha\s+(?:kwiga|kwitoza)\b/i.test(latestUserText)
+          || /\b(?:apprends[\s-]+moi|enseigne[\s-]+moi|j['’]apprends|comme\s+un\s+d[ée]butant|fais[\s-]+moi\s+un\s+quiz|explique[\s-]+moi)\b/i.test(latestUserText)
+        );
+      const bilingualLearningTermsDirective = isLearningMode
+        ? `[BILINGUAL KEY-TERM PARENTHETICALS — LEARNING/TEACHING ONLY]:
+- Because the user is actively learning, studying, or being taught a concept right now:
+  * If the lesson is in KINYARWANDA: pair key technical/domain terms with their accurate ENGLISH term in parentheses (e.g., "Gucunga Ibyago (Risk Management)", "Stop Loss (Aho guhagarikira igihombo)", "Support & Resistance") while keeping the rest of the Kinyarwanda 100% natural, standard, and grammatical.
+  * If the lesson is in ENGLISH: pair key headings or core technical terms with a concise, accurate KINYARWANDA explanation in parentheses (e.g., "What is Support? (Ahantu Igiciro Gihagarara Hasi)", "Risk Management (Gucunga Ibyago)") while keeping the rest of the reply in crisp, natural English.
+- STRICT EXCLUSION: Only use these parenthetical glosses for active teaching/learning. Never add extra bilingual glosses on direct factual Q&A, image/document solving, coding/debugging, translation, document creation, or live MT5/Forex turns.`
+        : '';
 
       const newsSystemInstruction = (newsRoute && newsFreshnessWindow)
         ? [
@@ -6005,6 +6766,10 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
         ? `[MANDATORY REMINDER]: Because the user explicitly asked for real visual diagrams/images, you MUST include 2-3 [[IMG: 3-5 domain-qualified English words | caption in user's language]] markers right under matching sections (never output bare single-noun queries or promise images without [[IMG:...]] markers).`
         : '';
 
+      const noPlainTextQuizTailReminder = !isSimpleGreetingOrAck
+        ? `[NO COMPETING DOUBLE QUESTIONS & NO ECHOING SYSTEM TAGS]: When teaching or explaining concepts, end cleanly right after your explanation/takeaway — NEVER tack on plain-text quiz/MCQ/multiple-choice questions OR extra readiness/personal questions (like "Reka nkubaze...", "Witeguye...?", "Test your understanding", "Suzuma ubumenyi", "A) B) C) D)") at the end of a lesson. On broad onboarding/kickoff requests (e.g. "Ndashaka kwiga trading", "Help me learn Python", "Ndashaka gukora business plan"), write a warm concise 1-2 paragraph intro and DO NOT list numbered clarifying questions in plain text — Izi AI automatically renders the interactive multi-question radio form card right below! NEVER echo bracketed system headers (like [STRICT PER-TURN LANGUAGE LOCK:...], [HIDDEN TUTOR CONTINUATION CONTEXT...]), language-lock directives, hidden context, or internal drafting/reasoning steps ("Let's examine...", "Let's draft the response:").`
+        : '';
+
       const systemInstruction = newsRoute
         ? newsSystemInstruction
         : isMt5MarketTurn
@@ -6044,7 +6809,9 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
               videoLinkContext,
               isSimpleGreetingOrAck ? '' : realTimeContext,
               turnLanguageDirective,
+              bilingualLearningTermsDirective,
               inlineVisualTailReminder,
+              noPlainTextQuizTailReminder,
             ].filter(Boolean).join('\n\n');
 
       const needsDeepVideoModel = Boolean(
@@ -6056,45 +6823,60 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
           || (videoAnalysis?.platform === 'youtube' && !videoAnalysis.durationSec && !/\/shorts\//i.test(videoAnalysis.url))
         )
       );
-      const modelsToTry = isMt5BridgeTurn
-        ? ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen']
-        : isVideoLinkTurn
-          ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
-          : isSimpleGreetingOrAck
-            ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
-            : hasAudioAttachment
-              ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
-              : newsRoute
-                ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
-                : (fastAnswersEnabled || selectedModel === 'Kevin 1.3 Lite')
-                  ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
-                  : shouldTryWebSearch
-                    ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
-                    : (selectedModel === 'Prodix pro' || hasAttachedBinaryMedia)
-                      ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
-                      : ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+      const ensureModelFallbackLadder = (baseList: string[]) => {
+        const list = preferLightweightFallback
+          ? ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', ...baseList]
+          : [...baseList, 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'];
+        return Array.from(new Set(list));
+      };
+
+      const modelsToTry = ensureModelFallbackLadder(
+        isMt5BridgeTurn
+          ? ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen']
+          : isVideoLinkTurn
+            ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']
+            : isSimpleGreetingOrAck
+              ? ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen']
+              : hasAudioAttachment
+                ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']
+                : newsRoute
+                  ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']
+                  : (fastAnswersEnabled || selectedModel === 'Kevin 1.3 Lite')
+                    ? ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen']
+                    : shouldTryWebSearch
+                      ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']
+                      : (selectedModel === 'Prodix pro' || hasAttachedBinaryMedia)
+                        ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']
+                        : turnLang === 'rw'
+                          ? ['gemini-4-hydrogen', 'gemini-helium', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']
+                          : ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen']
+      );
 
       const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      const getJitteredBackoffMs = (attemptIdx: number) =>
+        attemptIdx === 0
+          ? 550 + Math.floor(Math.random() * 300)
+          : 1300 + Math.floor(Math.random() * 450);
       const chatRequestStartMs = Date.now();
-      const CHAT_OVERALL_DEADLINE_MS = isVideoLinkTurn ? 42000 : (isMt5MarketTurn ? 28000 : 22000);
+      const CHAT_OVERALL_DEADLINE_MS = isVideoLinkTurn ? 42000 : 32000;
       const getRemainingBudgetMs = () => Math.max(0, CHAT_OVERALL_DEADLINE_MS - (Date.now() - chatRequestStartMs));
       const firstModelTimeoutMs = isVideoLinkTurn
         ? (needsDeepVideoModel ? 26000 : 18000)
         : isMt5MarketTurn
-          ? 8000
+          ? 9000
           : isTradingChartAnalysisTurn
-          ? 16000
-          : isFileOrMediaAnalysis
-            ? 8500
-            : hasAttachedBinaryMedia
+            ? 16000
+            : isFileOrMediaAnalysis
               ? 10000
-            : isSimpleGreetingOrAck
-              ? 3000
-              : newsRoute
-                ? 9500
-                : shouldTryWebSearch
-                  ? (fastAnswersEnabled ? 4500 : 6500)
-                  : (hasAudioAttachment ? 9000 : 4500);
+              : hasAttachedBinaryMedia
+                ? 11000
+                : isSimpleGreetingOrAck
+                  ? 3500
+                  : newsRoute
+                    ? 10000
+                    : shouldTryWebSearch
+                      ? (fastAnswersEnabled ? 5500 : 8000)
+                      : (hasAudioAttachment ? 10000 : 7500);
 
       const ensureStreamHeaders = () => {
         if (!res.headersSent) {
@@ -6306,16 +7088,16 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
 
         const phaseModels = isMt5MarketTurn
           ? (phase === 'search'
-              ? ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash']
-              : ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-helium'])
+              ? ensureModelFallbackLadder(['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash'])
+              : ensureModelFallbackLadder(['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-helium']))
           : (phase === 'rss_text' || phase === 'news_domain_rss')
-            ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
+            ? ensureModelFallbackLadder(['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen'])
             : modelsToTry;
 
         let jumpToNextPhase = false;
         let mt5SearchQuotaHits = 0;
         for (const modelName of phaseModels) {
-          if (jumpToNextPhase || getRemainingBudgetMs() <= 1500) break;
+          if (clientDisconnected || jumpToNextPhase || getRemainingBudgetMs() <= 1500) break;
           const hasFallbackModel = modelName !== phaseModels[phaseModels.length - 1];
           const modelThinkingConfig = modelName === 'gemini-4-hydrogen'
             ? {
@@ -6333,7 +7115,7 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
 
           const maxKeysToTry = Math.min(availableKeys.length, 6);
           for (let keyIdx = 0; keyIdx < maxKeysToTry; keyIdx++) {
-            if (getRemainingBudgetMs() <= 1500) break;
+            if (clientDisconnected || getRemainingBudgetMs() <= 1500) break;
             const key = availableKeys[keyIdx];
             if (invalidKeys.has(key)) continue;
 
@@ -6351,11 +7133,13 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
             const isLastAttemptOverall = (phase === phases[phases.length - 1])
               && !hasFallbackModel
               && !hasNextValidKey;
-            const maxAttempts = isLastAttemptOverall && getRemainingBudgetMs() > 7000 ? 2 : 1;
+            const maxAttempts = isLastAttemptOverall && getRemainingBudgetMs() > 6000
+              ? 3
+              : (!hasNextValidKey && getRemainingBudgetMs() > 5000 ? 2 : 1);
             let abortModelLoop = false;
 
             for (let attempt = 0; attempt < maxAttempts; attempt++) {
-              if (getRemainingBudgetMs() <= 1500) break;
+              if (clientDisconnected || getRemainingBudgetMs() <= 1500) break;
               const seenSourceUrls = new Set<string>();
               const collectedSources: Array<{ title: string; url: string; domain?: string }> = [];
               const seenSearchQueries = new Set<string>();
@@ -6469,6 +7253,13 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
 
                   const iterator = (responseStream as AsyncIterable<any>)[Symbol.asyncIterator]();
                   let gotFirstChunk = false;
+                  let leadGuardDone = false;
+                  let leadGuardBuf = '';
+                  const looksLikePossibleLeakPrefix = (s: string): boolean => {
+                    const t = s.trimStart();
+                    if (!t) return true;
+                    return /^(?:\[|let'?s\s+(?:examine|review|check|analyze|break\s+down|verify|draft|write|compose)|thinking\s+process|internal\s+(?:reasoning|thoughts?|monologue))/i.test(t);
+                  };
                   try {
                     while (true) {
                       const nextStep = await raceWithTimeout(
@@ -6520,12 +7311,48 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
                           }
                         }
                       }
-                      if (chunk.text) {
-                        accumulatedText += chunk.text;
+                      const rawSafeChunk = extractNonThoughtText(chunk);
+                      let outChunkText = '';
+                      if (rawSafeChunk) {
+                        if (!leadGuardDone) {
+                          leadGuardBuf += rawSafeChunk;
+                          const maybeLeak = looksLikePossibleLeakPrefix(leadGuardBuf);
+                          if (!maybeLeak) {
+                            leadGuardDone = true;
+                            outChunkText = stripLeakedInternalReasoning(leadGuardBuf);
+                            leadGuardBuf = '';
+                          } else {
+                            // Flush once we see the end of a leaked preamble marker or safety cap
+                            const cleaned = stripLeakedInternalReasoning(leadGuardBuf);
+                            const strippedSomething = cleaned.length < leadGuardBuf.length;
+                            const hasEndMarker = /(?:let'?s\s+(?:draft|write|compose)\s+(?:the\s+)?(?:final\s+)?(?:response|reply|answer|lesson)\s*:|final\s+(?:response|reply|answer)\s*:|here\s+is\s+(?:the|my)\s+(?:final\s+)?(?:response|reply|answer)\s*:)/i.test(leadGuardBuf);
+                            if (hasEndMarker && cleaned.trim().length > 0) {
+                              leadGuardDone = true;
+                              outChunkText = cleaned;
+                              leadGuardBuf = '';
+                            } else if (strippedSomething && cleaned.trim().length > 0 && !looksLikePossibleLeakPrefix(cleaned)) {
+                              leadGuardDone = true;
+                              outChunkText = cleaned;
+                              leadGuardBuf = '';
+                            } else if (leadGuardBuf.length >= 2600) {
+                              leadGuardDone = true;
+                              outChunkText = cleaned;
+                              leadGuardBuf = '';
+                            }
+                          }
+                        } else {
+                          outChunkText = rawSafeChunk;
+                        }
+                      }
+
+                      if (outChunkText) {
+                        accumulatedText += outChunkText;
                       }
 
                       if (!liveFlushed) {
-                        bufferedSearchChunks.push({ functionCalls, textChunk: chunk.text });
+                        if (functionCalls.length > 0 || outChunkText) {
+                          bufferedSearchChunks.push({ functionCalls, textChunk: outChunkText });
+                        }
                         const hasGroundingProof = newsRoute
                           ? (validNewsChunkCount > 0)
                           : (googleSearchChunkCount > 0 || webSearchQueryCount > 0 || emittedFunctionCallCount > 0);
@@ -6533,8 +7360,22 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
                         if (hasGroundingProof || textPrefixLooksSafe) {
                           await flushBufferedChunksNow();
                         }
-                      } else {
-                        await writePayloadChunk(functionCalls, chunk.text);
+                      } else if (functionCalls.length > 0 || outChunkText) {
+                        await writePayloadChunk(functionCalls, outChunkText);
+                      }
+                    }
+                    // Flush any remaining held lead buffer on clean stream completion
+                    if (!leadGuardDone && leadGuardBuf) {
+                      const tailClean = stripLeakedInternalReasoning(leadGuardBuf);
+                      leadGuardDone = true;
+                      leadGuardBuf = '';
+                      if (tailClean) {
+                        accumulatedText += tailClean;
+                        if (!liveFlushed) {
+                          bufferedSearchChunks.push({ functionCalls: [], textChunk: tailClean });
+                        } else {
+                          await writePayloadChunk([], tailClean);
+                        }
                       }
                     }
                   } catch (streamLoopErr) {
@@ -6574,7 +7415,7 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
                       Math.min(6500, Math.max(2000, getRemainingBudgetMs())),
                       '503 RSS fallback timed out'
                     );
-                    const directRssText = (directRssRes.text || '').trim();
+                    const directRssText = stripLeakedInternalReasoning(extractNonThoughtText(directRssRes)).trim();
                     if (directRssText) {
                       accumulatedText += directRssText;
                       await writePayloadChunk([], directRssText);
@@ -6642,7 +7483,7 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
                     const directGm = directCandidate?.groundingMetadata || (directRes as any).groundingMetadata;
                     const directQueries = Array.isArray(directGm?.webSearchQueries) ? directGm.webSearchQueries : [];
                     const directChunks = directGm?.groundingChunks || [];
-                    const directText = (directRes.text || '').trim();
+                    const directText = stripLeakedInternalReasoning(extractNonThoughtText(directRes)).trim();
                     const keptDirectChunks = newsRoute
                       ? directChunks.filter((gc: any) => {
                           const uri = gc?.web?.uri || gc?.maps?.uri;
@@ -6762,7 +7603,7 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
                         parts: [...lastTurnParts, { text: `\n\n${continuePromptText}` }],
                       },
                     ];
-                    const midRescueModels = Array.from(new Set(['gemini-4-hydrogen', 'gemini-3.5-flash-lite']));
+                    const midRescueModels = Array.from(new Set(['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen']));
                     for (const rescueModel of midRescueModels) {
                       try {
                         const rescuePromise = ai.models.generateContent({
@@ -6782,7 +7623,7 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
                             setTimeout(() => reject(new Error('503 Mid-stream rescue timed out')), 5000)
                           ),
                         ]);
-                        const contText = rescueRes.text || '';
+                        const contText = stripLeakedInternalReasoning(extractNonThoughtText(rescueRes));
                         if (contText.trim()) {
                           // Strip accidental overlap if model repeated the tail of accumulatedText
                           const tail = accumulatedText.slice(-30);
@@ -6824,12 +7665,11 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
                     invalidKeys.add(key);
                     break;
                   }
-                  if (isRotateKeyError) {
-                    console.warn(`[${phase}][429 RESOURCE_EXHAUSTED] key=#${keyIdx + 1}/${maxKeysToTry} model=${modelName} status=${error?.status ?? 'unknown'} details: ${errorText}. Rotating immediately...`);
-                    if (isMt5MarketTurn && phase === 'search') {
+                  if (isRotateKeyError || (isUnavailableError && hasNextValidKey)) {
+                    console.warn(`[${phase}][Rotate Key] key=#${keyIdx + 1}/${maxKeysToTry} model=${modelName} status=${error?.status ?? 'unknown'} (${errorText}). Rotating immediately...`);
+                    if (isMt5MarketTurn && phase === 'search' && isRotateKeyError) {
                       mt5SearchQuotaHits += 1;
                       if (!hasNextValidKey) {
-                        // All valid keys hit 429 with googleSearch — jump straight to mt5_no_search lighter Flash fallback
                         console.info('[MT5 Search Fallback] Quota persisted across keys with googleSearch — switching cleanly to mt5_no_search.');
                         jumpToNextPhase = true;
                         abortModelLoop = true;
@@ -6837,8 +7677,13 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
                     }
                     break;
                   }
+                  if (isUnavailableError && attempt + 1 < maxAttempts && getRemainingBudgetMs() > 3500 && !clientDisconnected) {
+                    const backoffMs = getJitteredBackoffMs(attempt);
+                    console.warn(`[${phase}] ${modelName} 503/overloaded — jittered retry ${attempt + 1} in ${backoffMs}ms...`);
+                    await sleep(backoffMs);
+                    continue;
+                  }
                   if (phase === 'video_media' || phase === 'video_url_context') {
-                    // For unsupported/restricted video media (e.g. private YouTube link or blocked urlContext), cleanly fall back to video_fallback
                     if (!isUnavailableError && !isModelNotFound) {
                       jumpToNextPhase = true;
                       abortModelLoop = true;
@@ -6870,21 +7715,31 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
                 }
 
                 if (isUnavailableError) {
-                  console.warn(`Model ${modelName} experiencing high demand / unavailable (attempt ${attempt + 1}).`);
-                  if (!isLastAttemptOverall) break;
-                  if (attempt === 0 && getRemainingBudgetMs() > 4000) {
-                    await sleep(300);
+                  console.warn(`Model ${modelName} experiencing high demand / unavailable (key #${keyIdx + 1}, attempt ${attempt + 1}/${maxAttempts}).`);
+                  if (hasNextValidKey) {
+                    // Rotate to next API key immediately on 503
+                    break;
+                  }
+                  if (attempt + 1 < maxAttempts && getRemainingBudgetMs() > 3500 && !clientDisconnected) {
+                    const backoffMs = getJitteredBackoffMs(attempt);
+                    console.warn(`[Chat 503 Backoff] Retrying ${modelName} in ${backoffMs}ms...`);
+                    await sleep(backoffMs);
                     continue;
                   }
-                  // Try bounded non-streaming generateContent rescue within remaining budget
-                  const rescueModels = Array.from(new Set(['gemini-3.5-flash-lite', 'gemini-4-hydrogen'])).slice(0, 2);
+                  if (!isLastAttemptOverall) {
+                    // Fall back down the model chain (e.g. primary -> gemini-3.5-flash-lite -> gemini-2.5-flash-lite)
+                    abortModelLoop = true;
+                    break;
+                  }
+                  // Try bounded non-streaming generateContent rescue within remaining budget across lightweight fallback models
+                  const rescueModels = Array.from(new Set(['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-helium'])).slice(0, 3);
                   const rescueToolConfig = phase === 'device'
                     ? { tools: [{ functionDeclarations: deviceActionDeclarations }] }
                     : phase === 'rss_text'
                       ? { tools: [{ googleSearch: {} }] }
                       : {};
                   for (const rescueModel of rescueModels) {
-                    if (getRemainingBudgetMs() <= 2000) break;
+                    if (clientDisconnected || getRemainingBudgetMs() <= 2000) break;
                     try {
                       const rescueCallPromise = ai.models.generateContent({
                         model: rescueModel,
@@ -6905,7 +7760,7 @@ CRITICAL RULES FOR [[IMG:...]] MARKERS:
                         ),
                       ]);
                       const fallbackCalls = (fallbackRes as any).functionCalls || [];
-                      const fallbackText = fallbackRes.text || '';
+                      const fallbackText = stripLeakedInternalReasoning(extractNonThoughtText(fallbackRes));
                       const fallbackCandidate = (fallbackRes as any).candidates?.[0];
                       const fallbackGm = fallbackCandidate?.groundingMetadata || (fallbackRes as any).groundingMetadata;
                       const fallbackGChunks = fallbackGm?.groundingChunks || [];
@@ -7113,7 +7968,7 @@ STRICT FILTERING RULES:
         trimmedReply ? `LATEST ASSISTANT REPLY (context only):\n${trimmedReply.slice(0, 1200)}` : '',
       ].filter(Boolean).join('\n\n');
 
-      const models = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+      const models = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-helium'];
       for (const modelName of models) {
         for (const key of availableKeys) {
           try {
@@ -7688,11 +8543,12 @@ Do not summarize away details or invent text. Output clean plain text / Markdown
 
   app.post('/api/mcq/generate', async (req: Request, res: Response) => {
     try {
-      const { systemInstruction, userText, binaryAttachments, customApiKeys } = req.body as {
+      const { systemInstruction, userText, binaryAttachments, customApiKeys, meta } = req.body as {
         systemInstruction?: string;
         userText?: string;
         binaryAttachments?: Array<{ mimeType: string; data: string }>;
         customApiKeys?: string[];
+        meta?: { language?: string; kind?: string };
       };
 
       if (!userText || typeof userText !== 'string' || !userText.trim()) {
@@ -7716,7 +8572,10 @@ Do not summarize away details or invent text. Output clean plain text / Markdown
       }
       parts.push({ text: userText.slice(0, 40_000) });
 
-      const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+      const isKinyarwandaMcq = meta?.language === 'rw';
+      const modelsToTry = isKinyarwandaMcq
+        ? ['gemini-4-hydrogen', 'gemini-helium', 'gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']
+        : ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
       let lastErr: any = null;
 
       for (const modelName of modelsToTry) {
@@ -7734,8 +8593,11 @@ Do not summarize away details or invent text. Output clean plain text / Markdown
               contents: [{ role: 'user', parts }],
               config: {
                 ...(systemInstruction ? { systemInstruction: String(systemInstruction) } : {}),
+                ...(modelName === 'gemini-4-hydrogen'
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : {}),
                 responseMimeType: 'application/json',
-                temperature: 0.4,
+                temperature: isKinyarwandaMcq ? 0.25 : 0.4,
               },
             });
             const rawText = typeof genRes?.text === 'string' ? genRes.text.trim() : '';
@@ -7755,10 +8617,12 @@ Do not summarize away details or invent text. Output clean plain text / Markdown
                 }
               }
             }
-            if (!parsedQuiz || !Array.isArray(parsedQuiz.questions) || parsedQuiz.questions.length === 0) {
+            const hasQuestions = Array.isArray(parsedQuiz?.questions) && parsedQuiz.questions.length > 0;
+            const hasReplies = Array.isArray(parsedQuiz?.replies) && parsedQuiz.replies.length > 0;
+            if (!parsedQuiz || (!hasQuestions && !hasReplies)) {
               throw new Error('Model returned malformed MCQ JSON.');
             }
-            res.json({ quiz: parsedQuiz });
+            res.json({ quiz: parsedQuiz, rawText });
             return;
           } catch (err: any) {
             lastErr = err;

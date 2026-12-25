@@ -1,4 +1,5 @@
 import { resolveApiEndpoint } from './geminiService';
+import { isSafeInlineImageUrl } from './inlineImageService';
 
 export interface VisualAnswerImage {
   id: string;
@@ -480,7 +481,7 @@ export async function fetchRelevantAnswerImages(
     if (resp.ok && contentType.toLowerCase().includes('application/json')) {
       const data = await resp.json();
       const raw: VisualAnswerImage[] = Array.isArray(data?.images) ? data.images : [];
-      const safe = raw.filter((img) => img && isSafeWikimediaImageUrl(img.url));
+      const safe = raw.filter((img) => img && isSafeInlineImageUrl(img.url));
       if (safe.length > 0) {
         console.info('[InlineIMG] fallback /api/images/search resolved:', safe.map((img) => ({ query: img.query, url: img.url })));
         return safe.slice(0, maxImages);

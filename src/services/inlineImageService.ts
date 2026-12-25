@@ -1,6 +1,16 @@
 import { resolveApiEndpoint } from './geminiService';
 
-export type InlineImageSourceLabel = 'Wikimedia Commons' | 'Wikipedia' | 'Openverse';
+export type InlineImageSourceLabel =
+  | 'Wikimedia Commons'
+  | 'Wikipedia'
+  | 'Openverse'
+  | 'MetaTrader 5'
+  | 'Rally Trade'
+  | 'TradingView'
+  | 'BabyPips'
+  | 'Pepperstone'
+  | 'OANDA'
+  | 'XM';
 
 export interface ResolvedInlineImage {
   url: string;
@@ -26,7 +36,7 @@ interface CachedEntry {
 
 const INLINE_IMG_TITLE_PREFIX = 'inline-img:';
 const INLINE_IMG_PLACEHOLDER_ORIGIN = 'https://inline-img.izi.invalid/resolve';
-const STORAGE_CACHE_KEY = 'izi_ai_inline_images_v5';
+const STORAGE_CACHE_KEY = 'izi_ai_inline_images_v7';
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MEMORY_CACHE_MAX = 100;
 const STORAGE_CACHE_MAX = 60;
@@ -76,11 +86,412 @@ export function isSafeInlineImageUrl(rawUrl: string): boolean {
     if (host === 'upload.wikimedia.org' || host === 'thumb.wikimedia.org' || host.endsWith('.wikimedia.org')) return true;
     if (host === 'api.openverse.org' || host.endsWith('.staticflickr.com') || host === 'live.staticflickr.com') return true;
     if (host.endsWith('.si.edu') || host.endsWith('.metmuseum.org') || host.endsWith('.europeana.eu') || host.endsWith('.rijksmuseum.nl') || host.endsWith('.clevelandart.org') || host.endsWith('.wordpress.com')) return true;
+    // Trusted Trading, Broker, TradingView & MetaTrader 5 hosts
+    if (
+      host === 'www.metatrader5.com' ||
+      host === 'metatrader5.com' ||
+      host === 'cms.rally.trade' ||
+      host === 'rally.trade' ||
+      host === 's3.tradingview.com' ||
+      host === 'static.tradingview.com' ||
+      host === 'www.tradingview.com' ||
+      host === 'tradingview.com' ||
+      host === 'bpcdn.co' ||
+      host === 'www.babypips.com' ||
+      host === 'babypips.com' ||
+      host === 'pepperstone.com' ||
+      host === 'www.pepperstone.com' ||
+      host === 'images.ctfassets.net' ||
+      host === 'assets.pepperstone.com' ||
+      host === 'storage.googleapis.com' ||
+      host === 'www.oanda.com' ||
+      host === 'oanda.com' ||
+      host === 'www.xm.com' ||
+      host === 'xm.com' ||
+      host === 'xmza.com'
+    ) {
+      return true;
+    }
     if (host === 'localhost' || host === '127.0.0.1' || host.startsWith('192.168.') || host.startsWith('10.') || host.endsWith('.invalid')) return false;
     return false;
   } catch {
     return false;
   }
+}
+
+export type TradingTopicCategory = 'mt5' | 'charts' | 'broker';
+
+export function detectTradingTopicCategory(rawQuery: string, topicContext = ''): TradingTopicCategory | null {
+  const hay = `${rawQuery || ''} ${topicContext || ''}`.toLowerCase();
+  if (
+    /\b(?:mt5|metatrader\s*5?|metatrader|market\s*watch|one[-\s]?click\s*trading|pending\s*order|buy\s*limit|sell\s*limit|buy\s*stop|sell\s*stop|depth\s*of\s*market|\bdom\b|order\s*ticket|modify\s*position|trade\s*history|new\s*order|stop\s*loss|take\s*profit|\bsl\/tp\b|trailing\s*stop|mt5\s*mobile|mt5\s*android|mt5\s*desktop)\b/i.test(hay)
+  ) {
+    return 'mt5';
+  }
+  if (
+    /\b(?:candlestick|candles?|bullish|bearish|doji|hammer|shooting\s*star|engulfing|pin\s*bar|morning\s*star|evening\s*star|chart\s*pattern|double\s*top|double\s*bottom|head\s*and\s*shoulders|triangle|wedge|flag\s*pattern|support\s*and\s*resistance|\bs\/r\b|support\s*level|resistance\s*level|trendline|trend\s*line|timeframe|multi[-\s]?timeframe|rsi|macd|moving\s*average|bollinger|fibonacci|ichimoku|stochastic|indicator|tradingview|price\s*action|breakout|forex\s*chart|reading\s*charts?|chart\s*types?|ohlc)\b/i.test(hay)
+  ) {
+    return 'charts';
+  }
+  if (
+    /\b(?:forex|broker|brokers|leverage|margin|margin\s*call|spread|lot\s*size|pip|pips|swap|commission|ecn|stp|demo\s*account|live\s*account|account\s*types?|risk\s*management|risk[-\s]?reward|position\s*sizing|drawdown|trading\s*account|currency\s*pair|eur\/?usd|xau\/?usd)\b/i.test(hay)
+  ) {
+    return 'broker';
+  }
+  return null;
+}
+
+interface VerifiedTradingFallbackEntry {
+  url: string;
+  caption: string;
+  title: string;
+  sourceLabel: InlineImageSourceLabel;
+  sourcePageUrl: string;
+  category: TradingTopicCategory;
+  keywords: string;
+  mime: string;
+  priority: number;
+}
+
+// Verified HTTP 200 diagrams used as instant client-side fallback for Android APK & Electron PC when /api/images/search is unavailable
+const TRADING_VERIFIED_FALLBACK_DIAGRAMS: VerifiedTradingFallbackEntry[] = [
+  {
+    url: 'https://www.metatrader5.com/i/help/terminal/en/chart_oneclick_trading.png',
+    caption: 'MT5 Desktop: One-Click Trading panel on chart for instant Buy/Sell orders and lot size selection',
+    title: 'MT5 Desktop One-Click Trading',
+    sourceLabel: 'MetaTrader 5',
+    sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/trading/performing_deals',
+    category: 'mt5',
+    keywords: 'mt5 metatrader desktop one click trading buy sell order lot size stop loss chart panel',
+    mime: 'image/png',
+    priority: 12,
+  },
+  {
+    url: 'https://www.metatrader5.com/i/help/terminal/en/modify_position.png',
+    caption: 'MT5 Desktop: Modify Position window to set or adjust Stop Loss (SL) and Take Profit (TP) levels',
+    title: 'MT5 Desktop Modify SL/TP',
+    sourceLabel: 'MetaTrader 5',
+    sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/trading/performing_deals',
+    category: 'mt5',
+    keywords: 'mt5 metatrader desktop stop loss take profit sl tp modify position order risk',
+    mime: 'image/png',
+    priority: 12,
+  },
+  {
+    url: 'https://www.metatrader5.com/i/help/terminal/en/modify_position_chart.png',
+    caption: 'MT5 Desktop: Dragging Stop Loss (SL) and Take Profit (TP) levels directly on the live price chart',
+    title: 'MT5 Desktop Chart SL/TP Levels',
+    sourceLabel: 'MetaTrader 5',
+    sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/trading/performing_deals',
+    category: 'mt5',
+    keywords: 'mt5 metatrader desktop stop loss take profit sl tp drag chart order',
+    mime: 'image/png',
+    priority: 11,
+  },
+  {
+    url: 'https://www.metatrader5.com/i/help/terminal/en/market_watch.png',
+    caption: 'MT5 Desktop: Market Watch window showing live Bid/Ask quotes, spreads, and symbols',
+    title: 'MT5 Desktop Market Watch',
+    sourceLabel: 'MetaTrader 5',
+    sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/startworking/interface',
+    category: 'mt5',
+    keywords: 'mt5 metatrader desktop market watch bid ask spread quotes symbols',
+    mime: 'image/png',
+    priority: 11,
+  },
+  {
+    url: 'https://www.metatrader5.com/i/help/terminal/en/chart_operations.png',
+    caption: 'MT5 Desktop: Chart toolbar, timeframes, candlesticks, zoom controls, and quick operations',
+    title: 'MT5 Desktop Chart Operations',
+    sourceLabel: 'MetaTrader 5',
+    sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/charts_analysis/charts',
+    category: 'mt5',
+    keywords: 'mt5 metatrader desktop chart operations toolbar timeframes zoom candlestick',
+    mime: 'image/png',
+    priority: 10,
+  },
+  {
+    url: 'https://www.metatrader5.com/i/help/terminal/en/dom.png',
+    caption: 'MT5 Desktop: Depth of Market (DOM) showing order book liquidity, Buy/Sell Limit & Stop orders',
+    title: 'MT5 Desktop Depth of Market',
+    sourceLabel: 'MetaTrader 5',
+    sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/trading/depth_of_market',
+    category: 'mt5',
+    keywords: 'mt5 metatrader desktop dom depth of market buy limit sell limit stop pending',
+    mime: 'image/png',
+    priority: 10,
+  },
+  {
+    url: 'https://www.metatrader5.com/i/help/terminal/en/chart_properties_common.png',
+    caption: 'MT5 Desktop: Chart Properties Common tab (candlesticks, bars, line chart, Ask line)',
+    title: 'MT5 Desktop Chart Properties',
+    sourceLabel: 'MetaTrader 5',
+    sourcePageUrl: 'https://www.metatrader5.com/en/terminal/help/charts_analysis/charts',
+    category: 'mt5',
+    keywords: 'mt5 metatrader desktop chart properties settings candlesticks bar line ask line',
+    mime: 'image/png',
+    priority: 9,
+  },
+  {
+    url: 'https://www.metatrader5.com/i/help/android/en/open_market.png',
+    caption: 'MT5 Mobile (Android): New Order screen with lot size, Stop Loss (SL), Take Profit (TP), and Sell/Buy',
+    title: 'MT5 Mobile New Order (SL/TP)',
+    sourceLabel: 'MetaTrader 5',
+    sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/trade',
+    category: 'mt5',
+    keywords: 'mt5 mobile android new order market execution stop loss take profit sl tp lot size phone',
+    mime: 'image/png',
+    priority: 11,
+  },
+  {
+    url: 'https://www.metatrader5.com/i/help/android/en/order_types.png',
+    caption: 'MT5 Mobile (Android): Order types menu (Market Execution, Buy/Sell Limit, Buy/Sell Stop)',
+    title: 'MT5 Mobile Order Types',
+    sourceLabel: 'MetaTrader 5',
+    sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/trade',
+    category: 'mt5',
+    keywords: 'mt5 mobile android order types pending buy limit sell limit buy stop sell stop',
+    mime: 'image/png',
+    priority: 11,
+  },
+  {
+    url: 'https://www.metatrader5.com/i/help/android/en/pending_place.png',
+    caption: 'MT5 Mobile (Android): Placing a Pending Order with Entry Price, SL, TP, and Expiration',
+    title: 'MT5 Mobile Pending Order Setup',
+    sourceLabel: 'MetaTrader 5',
+    sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/trade',
+    category: 'mt5',
+    keywords: 'mt5 mobile android pending order place buy limit sell limit buy stop sell stop sl tp',
+    mime: 'image/png',
+    priority: 10,
+  },
+  {
+    url: 'https://www.metatrader5.com/i/help/android/en/one_click_trading.png',
+    caption: 'MT5 Mobile (Android): One-Click Trading panel directly on the chart',
+    title: 'MT5 Mobile One-Click Trading',
+    sourceLabel: 'MetaTrader 5',
+    sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/chart',
+    category: 'mt5',
+    keywords: 'mt5 mobile android one click trading buy sell chart lot size phone',
+    mime: 'image/png',
+    priority: 11,
+  },
+  {
+    url: 'https://www.metatrader5.com/i/help/android/en/quotes.png',
+    caption: 'MT5 Mobile (Android): Quotes screen displaying live Bid/Ask prices and spreads',
+    title: 'MT5 Mobile Quotes & Spreads',
+    sourceLabel: 'MetaTrader 5',
+    sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/quotes',
+    category: 'mt5',
+    keywords: 'mt5 mobile android quotes market watch bid ask spread symbols phone',
+    mime: 'image/png',
+    priority: 9,
+  },
+  {
+    url: 'https://www.metatrader5.com/i/help/android/en/chart.png',
+    caption: 'MT5 Mobile (Android): Live candlestick chart view with timeframe switcher and indicators',
+    title: 'MT5 Mobile Candlestick Chart',
+    sourceLabel: 'MetaTrader 5',
+    sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/chart',
+    category: 'mt5',
+    keywords: 'mt5 mobile android chart candlestick timeframe indicator phone',
+    mime: 'image/png',
+    priority: 9,
+  },
+  {
+    url: 'https://www.metatrader5.com/i/help/android/en/trade.png',
+    caption: 'MT5 Mobile (Android): Trade tab displaying Balance, Equity, Margin, and Free Margin',
+    title: 'MT5 Mobile Trade & Margin Tab',
+    sourceLabel: 'MetaTrader 5',
+    sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/trade',
+    category: 'broker',
+    keywords: 'mt5 mobile android trade tab balance equity margin free margin leverage broker account',
+    mime: 'image/png',
+    priority: 10,
+  },
+  {
+    url: 'https://www.metatrader5.com/i/help/android/en/history_orders.png',
+    caption: 'MT5 Mobile (Android): History tab showing executed orders and closed trade records',
+    title: 'MT5 Mobile Trade History',
+    sourceLabel: 'MetaTrader 5',
+    sourcePageUrl: 'https://www.metatrader5.com/en/mobile-trading/android/help/history',
+    category: 'mt5',
+    keywords: 'mt5 mobile android history orders deals closed trades profit loss',
+    mime: 'image/png',
+    priority: 9,
+  },
+  {
+    url: 'https://cms.rally.trade/uploads/rally_trade_forex_charts_candlestick_anatomy_69b08cf49d.webp',
+    caption: 'Bullish & Bearish Candlestick Anatomy: Open, High, Low, Close (OHLC), Body, and Wicks',
+    title: 'Candlestick Anatomy (Bullish & Bearish)',
+    sourceLabel: 'Rally Trade',
+    sourcePageUrl: 'https://rally.trade/en/blog/how-to-read-forex-charts',
+    category: 'charts',
+    keywords: 'candlestick candle anatomy bullish bearish open high low close ohlc body wick shadow forex chart',
+    mime: 'image/webp',
+    priority: 13,
+  },
+  {
+    url: 'https://cms.rally.trade/uploads/rally_trade_forex_charts_8_candlestick_patterns_grid_4d8cd06fb9.webp',
+    caption: '8 Key Forex Candlestick Patterns Grid (Doji, Hammer, Engulfing, Shooting Star, Morning/Evening Star)',
+    title: '8 Key Candlestick Patterns',
+    sourceLabel: 'Rally Trade',
+    sourcePageUrl: 'https://rally.trade/en/blog/how-to-read-forex-charts',
+    category: 'charts',
+    keywords: 'candlestick pattern patterns doji hammer engulfing shooting star pin bar reversal bullish bearish',
+    mime: 'image/webp',
+    priority: 12,
+  },
+  {
+    url: 'https://cms.rally.trade/uploads/rally_trade_forex_charts_three_chart_types_comparison_60b31879fb.webp',
+    caption: 'Three Forex Chart Types Compared: Line Chart, Bar Chart, and Japanese Candlestick Chart',
+    title: 'Line vs Bar vs Candlestick Charts',
+    sourceLabel: 'Rally Trade',
+    sourcePageUrl: 'https://rally.trade/en/blog/how-to-read-forex-charts',
+    category: 'charts',
+    keywords: 'chart types line bar candlestick ohlc comparison tradingview forex beginner',
+    mime: 'image/webp',
+    priority: 11,
+  },
+  {
+    url: 'https://cms.rally.trade/uploads/rally_trade_forex_charts_timeframes_tiers_abf45d2c5f.webp',
+    caption: 'Forex Timeframes Explained: Scalping (M1–M15), Intraday (M30–H4), and Swing (D1–MN)',
+    title: 'Forex Timeframe Tiers',
+    sourceLabel: 'Rally Trade',
+    sourcePageUrl: 'https://rally.trade/en/blog/how-to-read-forex-charts',
+    category: 'charts',
+    keywords: 'timeframe timeframes m1 m5 m15 m30 h1 h4 d1 scalping intraday swing trading',
+    mime: 'image/webp',
+    priority: 11,
+  },
+  {
+    url: 'https://cms.rally.trade/uploads/rally_trade_forex_charts_multi_timeframe_flow_00b593c72f.webp',
+    caption: 'Multi-Timeframe Analysis Flow: Higher Timeframe Trend → Zones → Lower Timeframe Entry',
+    title: 'Multi-Timeframe Analysis Flow',
+    sourceLabel: 'Rally Trade',
+    sourcePageUrl: 'https://rally.trade/en/blog/how-to-read-forex-charts',
+    category: 'charts',
+    keywords: 'multi timeframe analysis top down trend entry structure flow forex',
+    mime: 'image/webp',
+    priority: 10,
+  },
+  {
+    url: 'https://cms.rally.trade/uploads/Support_and_Resistance_Trading_Strategy_07dea1e392.png',
+    caption: 'Support and Resistance Trading Strategy: Key Floor & Ceiling Reversal/Breakout Zones',
+    title: 'Support & Resistance Key Levels',
+    sourceLabel: 'Rally Trade',
+    sourcePageUrl: 'https://rally.trade/en/blog/support-and-resistance-strategy-key-levels',
+    category: 'charts',
+    keywords: 'support resistance key levels floor ceiling breakout retest zone double top bottom trendline',
+    mime: 'image/png',
+    priority: 13,
+  },
+  {
+    url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/9/92/Candlestick_chart_scheme_01-en.svg/500px-Candlestick_chart_scheme_01-en.svg.png',
+    caption: 'Candlestick Chart Scheme: Bullish and Bearish Open/High/Low/Close Structure',
+    title: 'Candlestick Chart Scheme (Wikipedia)',
+    sourceLabel: 'Wikipedia',
+    sourcePageUrl: 'https://en.wikipedia.org/wiki/Candlestick_chart',
+    category: 'charts',
+    keywords: 'candlestick anatomy bullish bearish open high low close wick body',
+    mime: 'image/png',
+    priority: 10,
+  },
+  {
+    url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/8/81/Doubletop_confirmed.jpg/500px-Doubletop_confirmed.jpg',
+    caption: 'Double Top Reversal Chart Pattern Confirmed Below Support Neckline',
+    title: 'Double Top Chart Pattern',
+    sourceLabel: 'Wikipedia',
+    sourcePageUrl: 'https://en.wikipedia.org/wiki/Double_top_and_double_bottom',
+    category: 'charts',
+    keywords: 'double top resistance support neckline reversal chart pattern',
+    mime: 'image/jpeg',
+    priority: 11,
+  },
+  {
+    url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/5/59/Double_bottom_confirmation.jpg/500px-Double_bottom_confirmation.jpg',
+    caption: 'Double Bottom Reversal Chart Pattern Confirmed Above Resistance Neckline',
+    title: 'Double Bottom Chart Pattern',
+    sourceLabel: 'Wikipedia',
+    sourcePageUrl: 'https://en.wikipedia.org/wiki/Double_top_and_double_bottom',
+    category: 'charts',
+    keywords: 'double bottom support resistance neckline reversal chart pattern',
+    mime: 'image/jpeg',
+    priority: 10,
+  },
+  {
+    url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6e/Bitcoin_RSI14_Divergence.png/500px-Bitcoin_RSI14_Divergence.png',
+    caption: 'Relative Strength Index (RSI-14) Overbought/Oversold & Divergence Example',
+    title: 'RSI-14 Indicator Divergence',
+    sourceLabel: 'Wikipedia',
+    sourcePageUrl: 'https://en.wikipedia.org/wiki/Relative_strength_index',
+    category: 'charts',
+    keywords: 'rsi indicator relative strength index divergence overbought oversold chart',
+    mime: 'image/png',
+    priority: 10,
+  },
+  {
+    url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/3c/Candlestick_Chart_in_MetaTrader_5.png/500px-Candlestick_Chart_in_MetaTrader_5.png',
+    caption: 'Candlestick Chart Inside MetaTrader 5 Platform',
+    title: 'Candlestick Chart in MetaTrader 5',
+    sourceLabel: 'Wikimedia Commons',
+    sourcePageUrl: 'https://en.wikipedia.org/wiki/Candlestick_chart',
+    category: 'mt5',
+    keywords: 'mt5 metatrader candlestick chart platform trading',
+    mime: 'image/png',
+    priority: 9,
+  },
+];
+
+function getCuratedTradingFallbackImages(
+  rawQuery: string,
+  captionFallback: string,
+  category: TradingTopicCategory,
+  topicContext?: string
+): ResolvedInlineImage[] {
+  const hayQuery = `${rawQuery || ''} ${topicContext || ''}`.toLowerCase();
+  const qTokens = hayQuery
+    .split(/[^a-z0-9/]+/)
+    .filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
+
+  const scored: Array<{ score: number; item: ResolvedInlineImage }> = [];
+  for (const entry of TRADING_VERIFIED_FALLBACK_DIAGRAMS) {
+    const entryHay = `${entry.title} ${entry.caption} ${entry.keywords}`.toLowerCase();
+    let score = entry.category === category ? entry.priority : 2;
+    let matches = 0;
+    for (const tok of qTokens) {
+      if (entryHay.includes(tok)) {
+        matches += 1;
+        score += tok.length >= 5 ? 6 : 4;
+      }
+    }
+    if (category === 'mt5' && /\b(?:mobile|android|phone|telefoni)\b/i.test(hayQuery) && entry.url.includes('/android/')) {
+      score += 8;
+    }
+    if (category === 'mt5' && /\b(?:desktop|pc|laptop|computer|mudasobwa)\b/i.test(hayQuery) && entry.url.includes('/terminal/')) {
+      score += 8;
+    }
+    if (matches === 0 && entry.category !== category) continue;
+    if (score >= 10) {
+      scored.push({
+        score,
+        item: {
+          url: entry.url,
+          previewUrl: entry.url,
+          caption: captionFallback || entry.caption,
+          sourceLabel: entry.sourceLabel,
+          sourcePageUrl: entry.sourcePageUrl,
+          title: entry.title,
+          mime: entry.mime,
+        },
+      });
+    }
+  }
+
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 6)
+    .map((x) => x.item);
 }
 
 export function cleanMetadataText(raw: unknown): string {
@@ -286,6 +697,12 @@ const ANIMAL_MISMATCH_RE =
 const JUNK_DOMAIN_RE =
   /\b(?:logo|logotype|icon|favicon|flag of|flags of|coat of arms|emblem|seal of|stamp|postage stamp|coin|numismatic|banknote|cartoon|caricature|meme|comic|comics|poster|book cover|album cover|dvd cover|newspaper|front page|screenshot|autograph|signature|portrait of|mugshot|gravestone)\b/i;
 
+const TRADING_OFF_DOMAIN_RE =
+  /\b(?:tank|tanks|artillery|cannon|cannons|military|army|navy|air\s*force|war|warfare|battle|weapon|weapons|missile|missiles|soldier|soldiers|infantry|troops|combat|statue|statues|sculpture|sculptures|monument|monuments|memorial|cathedral|church|mosque|temple|chapel|building|buildings|architecture|facade|palace|castle|fortress|ship|ships|battleship|aircraft|airplane|jet|helicopter|submarine|bridge|bridges)\b/i;
+
+const TRADING_STRICT_CHART_SIGNAL_RE =
+  /\b(?:candlestick|candle|candles|chart|charts|forex|fx|trading|metatrader|mt5|mt4|double\s*top|double\s*bottom|head\s*and\s*shoulders|rsi|macd|fibonacci|bollinger|moving\s*average|trendline|breakout|price\s*action|broker|leverage|margin|spread|pips?|lot\s*size|order\s*book|depth\s*of\s*market|stock\s*market|technical\s*analysis|ohlc|financial|bullish|bearish|divergence|retracement|timeframe|indicator|stop\s*loss|take\s*profit|doji|engulfing|pin\s*bar)\b/i;
+
 export function evaluateCandidateContextRelevance(opts: {
   rawQuery: string;
   topicContext?: string;
@@ -318,6 +735,16 @@ export function evaluateCandidateContextRelevance(opts: {
   if (!/\b(?:logo|icon|flag|coat|emblem|cartoon|comic|meme|poster|cover|stamp|coin|signature)\b/i.test(queryAndContext)) {
     if (JUNK_DOMAIN_RE.test(fullHay)) {
       return { rejected: true, scoreDelta: -30, queryMatches: 0, reason: 'junk-domain' };
+    }
+  }
+
+  const tradingCat = detectTradingTopicCategory(opts.rawQuery, opts.topicContext || '');
+  if (tradingCat) {
+    if (!TRADING_OFF_DOMAIN_RE.test(queryAndContext) && TRADING_OFF_DOMAIN_RE.test(fullHay)) {
+      return { rejected: true, scoreDelta: -60, queryMatches: 0, reason: 'trading-off-domain' };
+    }
+    if (!TRADING_STRICT_CHART_SIGNAL_RE.test(fullHay)) {
+      return { rejected: true, scoreDelta: -40, queryMatches: 0, reason: 'trading-missing-domain-signal' };
     }
   }
 
@@ -490,7 +917,7 @@ function getCachedCandidates(cacheKey: string): ResolvedInlineImage[] | null {
   }
   const disk = loadStorageCache()[cacheKey];
   if (disk && disk.expiresAt > now && Array.isArray(disk.candidates)) {
-    const safe = disk.candidates.filter((c) => c && isSafeWikimediaUrl(c.url));
+    const safe = disk.candidates.filter((c) => c && isSafeInlineImageUrl(c.url));
     if (safe.length > 0) {
       memoryCache.set(cacheKey, { expiresAt: disk.expiresAt, candidates: safe });
       return safe;
@@ -1045,14 +1472,30 @@ export async function fetchInlineImageCandidates(
       }
     };
 
-    // 1. In browser/APK, prefer Express /api/images/search proxy (uses compliant server User-Agent & avoids Wikimedia CirrusSearch throttling)
+    const tradingCategory = detectTradingTopicCategory(normalized.commonsQuery, topicContext);
+
+    // 1. In browser/APK, prefer Express /api/images/search proxy (uses compliant server User-Agent + multi-source Trading/MT5/Broker registry)
     if (typeof window !== 'undefined') {
       const proxyHits = await searchServerProxy(normalized.commonsQuery, rawCaption || '', topicContext);
       pushUnique(proxyHits);
     }
 
-    // 2. Direct browser-safe English Wikipedia OpenSearch + PageImages + Media-List (works identically on Web, Electron PC, and Android APK)
-    if (combined.length < 6) {
+    // 2. Client-side verified Trading/MT5/Rally Trade fallback (guarantees diagrams on Android APK & Electron PC when /api/images/search is unavailable)
+    if (tradingCategory && combined.length < 4) {
+      const curatedFallback = getCuratedTradingFallbackImages(
+        normalized.commonsQuery,
+        rawCaption || '',
+        tradingCategory,
+        topicContext
+      );
+      pushUnique(curatedFallback);
+    }
+
+    // Stop redundant Wikipedia/Commons/Openverse browser fetches once verified trading diagrams are already loaded
+    const skipExtraBrowserFetches = Boolean(tradingCategory && combined.length >= 3);
+
+    // 3. Direct browser-safe English Wikipedia OpenSearch + PageImages + Media-List (works identically on Web, Electron PC, and Android APK)
+    if (!skipExtraBrowserFetches && combined.length < 6) {
       const opensearchHits = await searchWikipediaOpensearchAndMedia(
         normalized.wikiSearchQueries,
         rawCaption || '',
@@ -1064,7 +1507,7 @@ export async function fetchInlineImageCandidates(
 
     // 3. Fallback Wikimedia Commons API (iiurlwidth=640) strictly filtered for English / language-neutral & domain context
     let primaryCommonsThrottled = false;
-    if (combined.length < 6) {
+    if (!skipExtraBrowserFetches && combined.length < 6) {
       const primaryCommons = await searchWikimediaCommons(
         normalized.commonsQuery,
         rawCaption || '',
@@ -1078,7 +1521,7 @@ export async function fetchInlineImageCandidates(
     }
 
     // 4. Shorten query to 2-3 core nouns or top specific noun on Commons if still fewer than 6 candidates and not throttled
-    if (combined.length < 6 && !primaryCommonsThrottled) {
+    if (!skipExtraBrowserFetches && combined.length < 6 && !primaryCommonsThrottled) {
       const fallbackCommonsQueries = Array.from(
         new Set([normalized.shortQuery, ...normalized.wikiSearchQueries].map((q) => q.trim()))
       ).filter((q) => q.length >= 2 && q.toLowerCase() !== normalized.commonsQuery.toLowerCase());
@@ -1097,7 +1540,7 @@ export async function fetchInlineImageCandidates(
     }
 
     // 5. Fallback Wikipedia generator=search PageImages
-    if (combined.length < 6) {
+    if (!skipExtraBrowserFetches && combined.length < 6) {
       const wikiHits = await searchWikipediaPageImages(
         normalized.wikiSearchQueries,
         rawCaption || '',
@@ -1109,7 +1552,7 @@ export async function fetchInlineImageCandidates(
     }
 
     // 6. Extra source: Openverse API for real-world photos & technology/product images (gracefully skipped if it times out or rate-limits)
-    if (combined.length < 6) {
+    if (!skipExtraBrowserFetches && !tradingCategory && combined.length < 6) {
       const ovHits = await searchOpenverseImages(normalized.commonsQuery, topicContext);
       pushUnique(ovHits);
     }

@@ -30,6 +30,7 @@ interface McqQuizCardProps {
   onStartNewQuiz?: (quiz: McqQuizSession) => void;
   onRequestFurtherExplanations?: (quiz: McqQuizSession) => void;
   onRequestHarder?: (quiz: McqQuizSession) => void;
+  onContinueLesson?: (quiz: McqQuizSession) => void;
   onRequestMore?: (quiz: McqQuizSession) => void;
 }
 
@@ -40,6 +41,7 @@ export const McqQuizCard: React.FC<McqQuizCardProps> = ({
   onStartNewQuiz,
   onRequestFurtherExplanations,
   onRequestHarder,
+  onContinueLesson,
   onRequestMore,
 }) => {
   const strings = useMemo(() => getMcqUiStrings(quiz.language), [quiz.language]);
@@ -172,7 +174,7 @@ export const McqQuizCard: React.FC<McqQuizCardProps> = ({
             </div>
           </div>
           <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase tracking-wide ${difficultyClasses}`}>
-            {difficultyLabel}
+            {quiz.isAutoUnderstanding ? strings.testUnderstandingBadge : difficultyLabel}
           </span>
         </div>
 
@@ -275,6 +277,48 @@ export const McqQuizCard: React.FC<McqQuizCardProps> = ({
               </div>
             </div>
 
+            {quiz.isAutoUnderstanding && (
+              <div
+                className={`rounded-xl border p-3 text-xs sm:text-[13px] leading-relaxed space-y-1.5 ${
+                  summary.incorrect === 0 && summary.unanswered === 0
+                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-100'
+                    : 'border-teal-500/30 bg-teal-500/10 text-teal-950 dark:text-teal-100'
+                }`}
+              >
+                <div className="font-bold flex items-center gap-1.5">
+                  <Sparkles size={14} className="shrink-0 text-emerald-600 dark:text-[#00FF88]" />
+                  <span>
+                    {summary.incorrect === 0 && summary.unanswered === 0
+                      ? quiz.language === 'rw'
+                        ? `${summary.correct}/${summary.total} — Wabisobanukiwe neza! Komereza aho.`
+                        : quiz.language === 'fr'
+                          ? `${summary.correct}/${summary.total} — Bravo ! Vous avez parfaitement compris.`
+                          : `${summary.correct}/${summary.total} — You nailed it! Great understanding.`
+                      : summary.correct > 0
+                        ? quiz.language === 'rw'
+                          ? `${summary.correct}/${summary.total} — Wakoze neza! Dore icyo wakwongera kwitaho:`
+                          : quiz.language === 'fr'
+                            ? `${summary.correct}/${summary.total} — Bon progrès ! Voici le point à revoir :`
+                            : `${summary.correct}/${summary.total} — Nice progress! Here’s what to revisit:`
+                        : quiz.language === 'rw'
+                          ? `${summary.correct}/${summary.total} — Nta kibazo! Reba ibi bisobanuro wongere ugerageze:`
+                          : quiz.language === 'fr'
+                            ? `${summary.correct}/${summary.total} — Pas de souci ! Revoyez ces points clés :`
+                            : `${summary.correct}/${summary.total} — No worries! Review these key points:`}
+                  </span>
+                </div>
+                {incorrectQuestions.length > 0 && (
+                  <ul className="list-disc pl-4 space-y-1 text-xs opacity-95">
+                    {incorrectQuestions.slice(0, 3).map((mq) => (
+                      <li key={mq.id}>
+                        <strong>{mq.topic}:</strong> {mq.explanation}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
             {/* Weak topics */}
             <div className="rounded-xl bg-gray-50/80 dark:bg-[#111b21]/80 border border-gray-200/80 dark:border-[#243038] p-3">
               <div className="text-xs font-bold flex items-center gap-1.5 text-gray-800 dark:text-white mb-1.5">
@@ -347,8 +391,20 @@ export const McqQuizCard: React.FC<McqQuizCardProps> = ({
               )}
             </div>
 
+            {/* Primary Continue Lesson CTA */}
+            {onContinueLesson && (
+              <button
+                type="button"
+                onClick={() => onContinueLesson(quiz)}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#075E54] to-teal-600 hover:from-[#0a7a6d] hover:to-teal-500 dark:from-[#00a884] dark:to-emerald-500 dark:hover:from-[#029475] dark:hover:to-emerald-400 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer touch-manipulation"
+              >
+                <span>{strings.continueBtn}</span>
+                <ArrowRight size={15} />
+              </button>
+            )}
+
             {/* Extra Follow-up Actions */}
-            {(incorrectQuestions.length > 0 && onRetryWrong) || onRequestHarder || onRequestMore ? (
+            {(incorrectQuestions.length > 0 && onRetryWrong) || (!onContinueLesson && onRequestHarder) || onRequestMore ? (
               <div className="pt-2 border-t border-gray-200/80 dark:border-[#243038] flex flex-wrap gap-2">
                 {incorrectQuestions.length > 0 && onRetryWrong && (
                   <button
@@ -359,7 +415,7 @@ export const McqQuizCard: React.FC<McqQuizCardProps> = ({
                     {strings.reviewWrong} ({incorrectQuestions.length})
                   </button>
                 )}
-                {onRequestHarder && quiz.difficulty !== 'advanced' && (
+                {!onContinueLesson && onRequestHarder && quiz.difficulty !== 'advanced' && (
                   <button
                     type="button"
                     onClick={() => onRequestHarder(quiz)}
@@ -405,6 +461,12 @@ export const McqQuizCard: React.FC<McqQuizCardProps> = ({
             <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase tracking-wide whitespace-nowrap ${difficultyClasses}`}>
               {difficultyLabel}
             </span>
+            {quiz.isAutoUnderstanding && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-teal-500/30 bg-teal-500/15 text-teal-700 dark:text-teal-300 text-[10px] font-bold whitespace-nowrap">
+                <Sparkles size={10} />
+                <span>{strings.testUnderstandingBadge}</span>
+              </span>
+            )}
             {quiz.mode === 'one_by_one' && (
               <span className="px-2 py-0.5 rounded-md border border-sky-500/30 bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[10px] font-bold whitespace-nowrap">
                 {strings.oneByOneBadge}
@@ -473,8 +535,14 @@ export const McqQuizCard: React.FC<McqQuizCardProps> = ({
           )}
         </div>
 
-        {/* Selectable Options */}
-        <div className="space-y-2">
+        {/* Selectable Options (compact 2-column layout for binary A/B checks, stacked for 3-4 options) */}
+        <div
+          className={
+            currentQuestion.options.length === 2
+              ? 'grid grid-cols-1 sm:grid-cols-2 gap-2'
+              : 'space-y-2'
+          }
+        >
           {currentQuestion.options.map((opt) => {
             const isSelected = activeSelection.includes(opt.id);
             const isCorrectOption = currentQuestion.correctOptionIds.includes(opt.id);

@@ -2657,14 +2657,59 @@ let apkCachedNativeContactsAt = 0;
 
 export type TurnDetectedLanguage = 'rw' | 'en' | 'fr' | 'sw' | 'auto';
 
+export function stripHiddenPromptContextClient(rawText: string): string {
+  return String(rawText || '')
+    .replace(/\n*\s*\[HIDDEN\s+TUTOR\s+CONTINUATION\s+CONTEXT[\s\S]*$/i, '')
+    .replace(/\n*\s*\[HIDDEN\s+LIVE\s+METATRADER\s+5\s+BRIDGE\s+CONTEXT[\s\S]*$/i, '')
+    .replace(/\n*\s*\[INTAKE\s+FORM\s+SUBMITTED[\s\S]*$/i, '')
+    .replace(/\n*\s*\[HIDDEN[^\]]*\][\s\S]*$/i, '')
+    .trim();
+}
+
+export function stripLeakedInternalReasoning(rawText: string): string {
+  let text = String(rawText || '');
+  if (!text) return '';
+  const headerBlockPatterns = [
+    /^\s*\[STRICT PER-TURN LANGUAGE LOCK:[^\]]*\][^\n]*(?:\nThe user'?s LATEST message[^\n]*)?\n*/i,
+    /^\s*\[STRICT PER-TURN LANGUAGE MATCHING[^\]]*\][^\n]*(?:\n[^\n]*MANDATORY[^\n]*)?\n*/i,
+    /\[HIDDEN\s+(?:TUTOR\s+CONTINUATION|LIVE\s+METATRADER\s+5\s+BRIDGE)\s+CONTEXT[^\]]*\][^\n]*\n*/gi,
+    /\[STANDARD\s+RWANDAN\s+KINYARWANDA\s+QUALITY[^\]]*\](?:[\s\S]*?(?=\n\n|$))?/gi,
+    /\[(?:INTERACTIVE\s+UNIFIED\s+FLOW|NO\s+COMPETING\s+DOUBLE\s+QUESTIONS|BILINGUAL\s+KEY-TERM\s+PARENTHETICALS|INLINE\s+VISUAL\s+EXPLANATION\s+MARKERS|MANDATORY\s+REMINDER|LEARNING\s*\/\s*STUDY\s+MODE\s+ACTIVE|DIRECT\s+TASK\s*\/\s*QUESTION\s+MODE|OPTIONAL\s+USER\s+BACKGROUND|FORCED\s+GOOGLE\s+SEARCH\s+GROUNDING|MANDATORY\s+LIVE\s+GOOGLE\s+SEARCH)[^\]]*\][^\n]*\n*/gi,
+    /\[STRICT\s+PER-TURN\s+LANGUAGE\s+(?:LOCK|MATCHING)[^\]]*\]\s*/gi,
+  ];
+  for (const pat of headerBlockPatterns) {
+    text = text.replace(pat, '');
+  }
+  const leadReasoningMatch = text.match(
+    /^\s*(?:thinking\s+process\s*:|internal\s+(?:reasoning|thoughts?|monologue)\s*:|let'?s\s+(?:examine|review|check|analyze|break\s+down|verify)\s+(?:the\s+)?(?:system\s+instructions?|instructions?|prompt|user'?s?\s+(?:message|request|query)|context|language\s+lock))[\s\S]{0,4000}?(?:let'?s\s+(?:draft|write|compose)\s+(?:the\s+)?(?:final\s+)?(?:response|reply|answer|lesson)\s*:|final\s+(?:response|reply|answer)\s*:|here\s+is\s+(?:the|my)\s+(?:final\s+)?(?:response|reply|answer)\s*:)\s*/i
+  );
+  if (leadReasoningMatch) {
+    text = text.slice(leadReasoningMatch[0].length);
+  } else {
+    text = text.replace(/^\s*(?:let'?s\s+(?:draft|write|compose)\s+(?:the\s+)?(?:response|reply|answer)\s*:|thinking\s+process\s*:)\s*\n+/i, '');
+  }
+  return text.replace(/^\s*\n+/, '');
+}
+
 export function detectConversationTurnLanguage(rawText: string): TurnDetectedLanguage {
-  const cleaned = String(rawText || '')
+  const cleaned = stripHiddenPromptContextClient(rawText)
     .replace(/\[PRELIMINARY STT DRAFT[^\]]*\]:/gi, '')
     .replace(/https?:\/\/\S+/gi, ' ')
     .trim();
   if (!cleaned) return 'auto';
 
   const lower = cleaned.toLowerCase();
+
+  // 0. Explicit tutor control buttons & short commands always map deterministically
+  if (/^(?:komeza|bikomeze|dukomeze|tangira|ntangira)\s*[!?.]*$/i.test(lower)) {
+    return 'rw';
+  }
+  if (/^(?:continue|next\s+lesson|keep\s+going)\s*[!?.]*$/i.test(lower)) {
+    return 'en';
+  }
+  if (/^(?:continuer|le[cç]on\s+suivante|poursuivre)\s*[!?.]*$/i.test(lower)) {
+    return 'fr';
+  }
 
   // 1. Explicit language switch requests always win immediately
   if (/(?:\b(?:in|into|to|speak|reply\s+in|answer\s+in|write\s+in|explain\s+in|switch\s+to)\s+english\b|\b(?:mu|muri|vuga|subiza\s+mu)\s*(?:i)?cyongereza\b|\bmuri\s+english\b)/i.test(lower)) {
@@ -2697,6 +2742,7 @@ export function detectConversationTurnLanguage(rawText: string): TurnDetectedLan
     'nzakora', 'uzakora', 'azakora', 'tuzakora', 'wowe', 'jyewe', 'njye', 'twebwe', 'mwebwe', 'nawe', 'nanjye',
     'yanyu', 'yabo', 'ryawe', 'ryanjye', 'cyawe', 'cyanjye', 'byabo', 'nkaho', 'kuko', 'kugirango', 'kujya',
     'biri', 'ziri', 'kiri', 'hano', 'hariya', 'ejo', 'ubu', 'none', 'cyera', 'vuba', 'gato', 'rwanda',
+    'komeza', 'bikomeze', 'dukomeze', 'tangira', 'ntangira', 'isomo', 'amasomo',
   ]);
   const rwConnectors = new Set(['ni', 'na', 'ya', 'wa', 'za', 'ba', 'rya', 'cya', 'bya', 'kwa', 'mwa', 'twa']);
   const enExactWords = new Set([
@@ -2765,6 +2811,12 @@ export function detectConversationTurnLanguage(rawText: string): TurnDetectedLan
   return 'auto';
 }
 
+export const KINYARWANDA_QUALITY_DIRECTIVE = `[STANDARD RWANDAN KINYARWANDA QUALITY — MANDATORY]:
+- Write ONLY clean, standard, natural, grammatically accurate Rwandan Kinyarwanda with proper noun-class concord (indangazina / isanisha), e.g., "amafaranga yawe" (NOT "amafarama wawe"), "mudasobwa" (NOT "mudasipola"), "ubumenyi", "inyungu", "igihombo", "gutangira", "ndatangira ku busa", "mfite ubumenyi buke".
+- NEVER invent, mash up, or misspell Kinyarwanda words (never write garbled words or nonsense phrases like "subiza akadende", "amagare y'ibiciro", or "ndateye ku busa burundu").
+- NEVER translate technical or financial terms into awkward literal phrases — keep standard technical terms cleanly in English (with brief plain-Kinyarwanda explanations when helpful), e.g., candlesticks, Stop Loss, Take Profit, Support & Resistance, Risk Management, Lot Size, Demo Account, API, HTML, SQL.
+- Keep conversational replies and short choice labels natural, idiomatic, everyday Kinyarwanda (e.g., "Ndatangira ku busa", "Mfite ubumenyi buke", "Yego, niteguye", "Oya, banza unsobanurire").`;
+
 export function buildPerTurnLanguageDirective(lang: TurnDetectedLanguage, hasAudioAttachment = false): string {
   if (lang === 'en') {
     return `[STRICT PER-TURN LANGUAGE LOCK: ENGLISH — MANDATORY OVERRIDE]
@@ -2772,7 +2824,9 @@ The user's LATEST message is in ENGLISH. Even if earlier turns in this conversat
   }
   if (lang === 'rw') {
     return `[STRICT PER-TURN LANGUAGE LOCK: KINYARWANDA — MANDATORY OVERRIDE]
-Ubutumwa bwa NYUMA bw'ukoresha buri mu KINYARWANDA. Niyo ibiganiro byabanje byaba byari mu Cyongereza cyangwa urundi rurimi, UGOMBA guhita uhindura ugasubiza 100% mu KINYARWANDA cy'umwimerere gusa.`;
+Ubutumwa bwa NYUMA bw'ukoresha buri mu KINYARWANDA. Niyo ibiganiro byabanje byaba byari mu Cyongereza cyangwa urundi rurimi, UGOMBA guhita uhindura ugasubiza 100% mu KINYARWANDA cy'umwimerere gusa.
+
+${KINYARWANDA_QUALITY_DIRECTIVE}`;
   }
   if (lang === 'fr') {
     return `[STRICT PER-TURN LANGUAGE LOCK: FRENCH — MANDATORY OVERRIDE]
@@ -2785,6 +2839,7 @@ The user's LATEST message is in SWAHILI. Regardless of earlier conversation hist
   return `[STRICT PER-TURN LANGUAGE MATCHING — MANDATORY]
 Detect the EXACT language of the user's LATEST ${hasAudioAttachment ? 'voice audio or text message' : 'message'} ONLY and NEVER carry over a different language from previous turns:
 - If the LATEST message is in Kinyarwanda (or Kinyarwanda mixed with tech words), reply 100% in authentic Rwandan Kinyarwanda.
+${KINYARWANDA_QUALITY_DIRECTIVE}
 - If the LATEST message is in English, switch immediately and reply 100% in natural English.
 - If the LATEST message is in French or Swahili, reply 100% in that exact language.`;
 }
@@ -2955,6 +3010,18 @@ export const IZI_HIGH_ENERGY_EMOJI_DIRECTIVE = `[HIGH-ENERGY & RICH EMOJIS DIREC
   * For study, learning & encouragement: ✨, 😊, 🌟, 🎯, 📚, ✍️, 👏, 🔥, 🤝.
   * For conclusions, summaries & highlights: 📌, 💡, 🔑, 📋, 📝, 🔍, 🔔.
 - Every response must feel vibrant, visually engaging, and a genuine joy to read!`;
+
+export const IZI_NO_PLAINTEXT_QUIZ_DIRECTIVE = `[INTERACTIVE UNIFIED FLOW — NO COMPETING DOUBLE QUESTIONS]:
+- Rule A (Teaching / Concept Lesson): When teaching, tutoring, or explaining ANY concept (including Trading, Forex, Risk Management, MT5 basics, Science, Tech, or History), end cleanly right after your clear explanation or brief takeaway. Do NOT tack on plain-text quiz questions, numbered check-in questions, "Reka nkubaze...", "Witeguye...?", "Ni iki cyatumye uhitamo...?", "Suzuma imyumvire", "Test your understanding", "Quick Quiz", or homework questions at the bottom of your prose — Izi AI automatically renders an adaptive interactive <McqQuizCard /> (1-4 questions, 2-4 choices) directly below your lesson!
+- Rule B (Conversational Single Check-In): ONLY when the turn genuinely needs one quick preference or readiness choice before proceeding, ask at most ONE crisp, direct check-in question (e.g. a single Yes/No or choice question) — do NOT combine a full multi-pillar lecture AND multiple personal/readiness questions in the same reply! Izi AI will automatically render clickable quick-reply pills directly below that single question.
+- Rule C (Broad Onboarding / Learning or Project Kickoff — Interactive Intake Form): When the user asks to START learning a broad subject (e.g. "Ndashaka kwiga trading", "Help me learn Python", "Je veux apprendre le forex") or build/plan a broad project (e.g. "Ndashaka gukora business plan", "Help me plan a startup"), give a warm, encouraging 1-2 short paragraph intro (NO full textbook lecture yet and NO numbered list of clarifying questions like "1. Urwego urimo...? 2. Ni irihe soko...?"). Izi AI automatically renders a sleek interactive multi-question radio form card directly below your intro so the user can pick their choices in one tap!
+- Exception: Only output plain-text quiz questions if the user explicitly asks for plain-text questions or a document export (PDF/DOCX/PPTX).`;
+
+export const IZI_BILINGUAL_LEARNING_TERMS_DIRECTIVE = `[BILINGUAL KEY-TERM PARENTHETICALS — LEARNING/TEACHING ONLY]:
+- Because the user is actively learning, studying, or being taught a concept right now:
+  * If the lesson is in KINYARWANDA: pair key technical/domain terms with their accurate ENGLISH term in parentheses (e.g., "Gucunga Ibyago (Risk Management)", "Stop Loss (Aho guhagarikira igihombo)", "Support & Resistance") while keeping the rest of the Kinyarwanda 100% natural, standard, and grammatical.
+  * If the lesson is in ENGLISH: pair key headings or core technical terms with a concise, accurate KINYARWANDA explanation in parentheses (e.g., "What is Support? (Ahantu Igiciro Gihagarara Hasi)", "Risk Management (Gucunga Ibyago)") while keeping the rest of the reply in crisp, natural English.
+- STRICT EXCLUSION: Do NOT add bilingual parenthetical glosses if this turn is solving/reading an uploaded image, screenshot, photo, or document, OR answering a direct factual, coding, troubleshooting, translation, document-creation, or live MT5/Forex question. In those cases, answer strictly in the user's single language.`;
 
 export async function sendMessageToGemini(
   history: { sender: 'user' | 'kevin'; text: string; image?: string; sources?: GroundingSource[] }[],
@@ -3260,14 +3327,44 @@ export async function sendMessageToGemini(
     ? safeStorageGet('kevin_ai_custom_instructions')?.trim() || safeStorageGet('kevin_custom_instructions')?.trim() || ''
     : '';
 
+  const autoTestUnderstandingOn =
+    typeof window !== 'undefined'
+      ? safeStorageGet('izi_ai_auto_test_understanding_v1') !== 'false'
+      : true;
+
+  const visibleLatestForMode = stripHiddenPromptContextClient(latestMessage || '');
+  const hasUploadAttachmentForMode = Boolean(
+    attachments && (Array.isArray(attachments) ? attachments.length > 0 : true)
+  );
+  const isClientTutorContinuation = /\[HIDDEN\s+TUTOR\s+CONTINUATION\s+CONTEXT/i.test(latestMessage || '')
+    || /^(?:komeza|bikomeze|dukomeze|continue|next\s+lesson|continuer)\s*[!?.]*$/i.test(visibleLatestForMode);
+  const isClientDirectNonTeachingTask = !isClientTutorContinuation && (
+    /\b(?:translate|translation|hindura\s+mu|debug|fix\s+(?:this|my)\s+(?:code|bug|error)|write\s+(?:a\s+)?(?:cv|resume|letter|email|report|contract|proposal|essay|pptx?|docx?|pdf)|generate\s+(?:a\s+)?(?:pdf|docx?|pptx?|document|image)|create\s+(?:a\s+)?(?:pdf|docx?|pptx?|document|cv|letter))\b/i.test(visibleLatestForMode)
+  );
+  const isClientActiveLearningTurn = !hasMt5BridgeContext
+    && !isDedicatedChannel
+    && !hasUploadAttachmentForMode
+    && !isClientDirectNonTeachingTask
+    && (
+      isClientTutorContinuation
+      || /\b(?:teach\s+me|tutor\s+me|coach\s+me|mentor\s+me|help\s+me\s+(?:learn|study|practice|master)|want\s+to\s+(?:learn|study)|i(?:'m|\s+am)\s+(?:learning|studying)|explain|learning\s+mode|study\s+mode|step[\s-]+by[\s-]+step|from\s+scratch|for\s+beginners|start\s+teaching\s+me)\b/i.test(visibleLatestForMode)
+      || /\b(?:nyigisha|unyigish(?:e|a)|twigishe|ndikwiga|ndimo\s+(?:niga|kwiga)|nshaka\s+kwiga|ndashaka\s+kwiga|ndifuza\s+kwiga|twige|ndiga|nsomesha|sobanura|nsobanurira|mfasha\s+(?:kwiga|kwitoza)|tangira\s+kunyigisha)\b/i.test(visibleLatestForMode)
+    );
+
   const effectiveCustomInstructions = hasMt5BridgeContext
     ? ''
     : [
         IZI_HIGH_ENERGY_EMOJI_DIRECTIVE,
+        !isDedicatedChannel && autoTestUnderstandingOn ? IZI_NO_PLAINTEXT_QUIZ_DIRECTIVE : '',
+        isClientActiveLearningTurn ? IZI_BILINGUAL_LEARNING_TERMS_DIRECTIVE : '',
         customInstructions,
       ].filter(Boolean).join('\n\n');
 
-  const executeChatRequest = async (requestContents: any[], includeAudioFlag: boolean) => {
+  const executeChatRequest = async (
+    requestContents: any[],
+    includeAudioFlag: boolean,
+    retryOpts?: { keyRotationOffset?: number; preferLightweightFallback?: boolean }
+  ) => {
     if (options?.abortSignal?.aborted) {
       return { streamedText: '', streamedActions: [], streamedSources: [] };
     }
@@ -3284,13 +3381,23 @@ export async function sendMessageToGemini(
     }
 
     const hasVideoLink = /https?:\/\/(?:www\.|m\.|vm\.|vt\.)?(?:youtube\.com|youtu\.be|tiktok\.com|instagram\.com)\//i.test(trimmedLatest);
-    const connectTimeoutMs = isApk ? 24000 : 28000;
-    const firstTokenDeadlineMs = hasVideoLink ? 48000 : 26000;
-    const chunkInactivityMs = 18000;
+    const connectTimeoutMs = isApk ? 28000 : 34000;
+    const firstTokenDeadlineMs = hasVideoLink ? 52000 : 34000;
+    const chunkInactivityMs = 20000;
     const connectTimer = setTimeout(
       () => controller.abort(new Error('Chat connection timed out while waiting for server response')),
       connectTimeoutMs
     );
+    const keyOffset = retryOpts?.keyRotationOffset ?? 0;
+    const rotatedCustomApiKeys =
+      customApiKeys.length > 1 && keyOffset > 0
+        ? [
+            ...customApiKeys.slice(keyOffset % customApiKeys.length),
+            ...customApiKeys.slice(0, keyOffset % customApiKeys.length),
+          ]
+        : customApiKeys;
+    const rotatedPrimaryKey = rotatedCustomApiKeys[0] || customApiKey;
+
     let res: Response;
     try {
       res = await fetchApiWithStaticFallback('/api/chat', {
@@ -3303,8 +3410,8 @@ export async function sendMessageToGemini(
           userMemories: userMemoriesContext,
           hasAudioAttachment: includeAudioFlag,
           selectedModel: selectedModel || 'Kevin pro',
-          customApiKey,
-          customApiKeys,
+          customApiKey: rotatedPrimaryKey,
+          customApiKeys: rotatedCustomApiKeys,
           agentPermissions: perms,
           savedContacts: effectiveContacts,
           advancedSettings,
@@ -3313,6 +3420,8 @@ export async function sendMessageToGemini(
           channelThreadContext: isDedicatedChannel && channelThreadContext ? channelThreadContext : undefined,
           recentSources: recentConversationSources,
           isRegularChat: !isDedicatedChannel,
+          ...(retryOpts?.keyRotationOffset ? { keyRotationOffset: retryOpts.keyRotationOffset } : {}),
+          ...(retryOpts?.preferLightweightFallback ? { preferLightweightFallback: true } : {}),
           ...(hasMt5BridgeContext ? { isMt5BridgeContext: true, mt5AnalysisMode } : {}),
         }),
         signal: controller.signal,
@@ -3409,8 +3518,13 @@ export async function sendMessageToGemini(
         }
         if (data.type === 'text' && data.text) {
           receivedSubstantiveChunk = true;
-          streamedText += data.text;
-          onChunk?.(data.text);
+          const prevCleanLen = streamedText.length;
+          const nextClean = prevCleanLen === 0 ? stripLeakedInternalReasoning(data.text) : data.text;
+          if (nextClean) {
+            emittedTextInCurrentPass = true;
+            streamedText += nextClean;
+            onChunk?.(nextClean);
+          }
         } else if (data.type === 'action' && data.name) {
           receivedSubstantiveChunk = true;
           const action = executeDeviceAction(data.name, data.args || {});
@@ -3446,8 +3560,12 @@ export async function sendMessageToGemini(
       try {
         const trailing = JSON.parse(buffer.trim());
         if (trailing.type === 'text' && trailing.text) {
-          streamedText += trailing.text;
-          onChunk?.(trailing.text);
+          const nextClean = streamedText.length === 0 ? stripLeakedInternalReasoning(trailing.text) : trailing.text;
+          if (nextClean) {
+            emittedTextInCurrentPass = true;
+            streamedText += nextClean;
+            onChunk?.(nextClean);
+          }
         } else if (trailing.type === 'error') {
           throw new Error(trailing.error || 'Stream error');
         }
@@ -3457,6 +3575,8 @@ export async function sendMessageToGemini(
         }
       }
     }
+
+    streamedText = stripLeakedInternalReasoning(streamedText);
 
     if (streamedSources.length === 0) {
       const textSources = extractMarkdownUrls(streamedText);
@@ -3471,43 +3591,99 @@ export async function sendMessageToGemini(
 
   let fullResponse = '';
   let actions: DeviceAction[] = [];
+  let emittedTextInCurrentPass = false;
 
-  const isTransientHighDemandError = (err: unknown): boolean => {
+  const isTransientRetryableError = (err: unknown): boolean => {
     const msg = err instanceof Error ? err.message : String(err || '');
     const lower = msg.toLowerCase();
     return msg.includes('503')
+      || msg.includes('429')
       || lower.includes('high demand')
       || lower.includes('unavailable')
-      || lower.includes('overloaded');
+      || lower.includes('overloaded')
+      || lower.includes('resource_exhausted')
+      || lower.includes('rate limit')
+      || lower.includes('too many requests')
+      || lower.includes('empty_model_response')
+      || lower.includes('failed to fetch');
   };
 
-  try {
-    const result = await executeChatRequest(contents, hasAudioAttachment);
-    fullResponse = result.streamedText;
-    actions = result.streamedActions;
-  } catch (err: any) {
+  const sleepWithAbort = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      if (options?.abortSignal?.aborted) {
+        resolve();
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (options?.abortSignal) {
+          options.abortSignal.removeEventListener('abort', onAbort);
+        }
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      if (options?.abortSignal) {
+        options.abortSignal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+
+  const retryStartedAt = Date.now();
+  const MAX_CLIENT_TOTAL_MS = /https?:\/\/(?:www\.|m\.|vm\.|vt\.)?(?:youtube\.com|youtu\.be|tiktok\.com|instagram\.com)\//i.test(trimmedLatest)
+    ? 60_000
+    : 45_000;
+  const maxClientPasses = 3; // initial pass + up to 2 silent bounded retries (~700ms -> ~1500ms)
+  let lastChatError: any = null;
+
+  for (let pass = 0; pass < maxClientPasses; pass++) {
     if (options?.abortSignal?.aborted) {
       return fullResponse;
     }
-    const errText = err instanceof Error ? err.message : String(err || '');
-    const isExplicitTimeout = /request timeout|deadline exceeded|timed out/i.test(errText);
-    const isHighDemand = !isExplicitTimeout && isTransientHighDemandError(err);
-    if (isHighDemand && hasAudioAttachment && !isGenericAudioPlaceholder && prompt) {
-      const textOnlyContents = [
-        ...contents.slice(0, -1),
-        { role: 'user', parts: [{ text: prompt }] },
-      ];
-      const fallbackResult = await executeChatRequest(textOnlyContents, false);
-      fullResponse = fallbackResult.streamedText;
-      actions = fallbackResult.streamedActions;
-    } else if (isHighDemand) {
-      await new Promise((r) => setTimeout(r, 350));
-      const retryResult = await executeChatRequest(contents, hasAudioAttachment);
-      fullResponse = retryResult.streamedText;
-      actions = retryResult.streamedActions;
-    } else {
-      throw err;
+    emittedTextInCurrentPass = false;
+
+    const useTextOnlyAudioFallback = Boolean(
+      pass > 0 && hasAudioAttachment && !isGenericAudioPlaceholder && prompt
+    );
+    const activeContents = useTextOnlyAudioFallback
+      ? [...contents.slice(0, -1), { role: 'user', parts: [{ text: prompt }] }]
+      : contents;
+    const activeAudioFlag = useTextOnlyAudioFallback ? false : hasAudioAttachment;
+
+    try {
+      const result = await executeChatRequest(activeContents, activeAudioFlag, {
+        keyRotationOffset: pass,
+        preferLightweightFallback: pass >= 1,
+      });
+      fullResponse = result.streamedText;
+      actions = result.streamedActions;
+      lastChatError = null;
+      break;
+    } catch (err: any) {
+      lastChatError = err;
+      if (options?.abortSignal?.aborted) {
+        return fullResponse;
+      }
+      const elapsedMs = Date.now() - retryStartedAt;
+      const errText = err instanceof Error ? err.message : String(err || '');
+      const canRetry =
+        !emittedTextInCurrentPass &&
+        pass + 1 < maxClientPasses &&
+        elapsedMs < MAX_CLIENT_TOTAL_MS - 4000 &&
+        (isTransientRetryableError(err) || /timed out/i.test(errText));
+      if (!canRetry) {
+        throw err;
+      }
+      const jitterMs =
+        pass === 0
+          ? 550 + Math.floor(Math.random() * 300) // ~700ms
+          : 1250 + Math.floor(Math.random() * 450); // ~1500ms
+      await sleepWithAbort(jitterMs);
     }
+  }
+
+  if (lastChatError) {
+    throw lastChatError;
   }
 
   for (const action of actions) {
@@ -3533,8 +3709,11 @@ export async function sendMessageToGemini(
       extractEndpointUrl: getEndpoint('/api/memory/extract'),
       customApiKeys,
       isApk,
+      initialDelayMs: 1400,
     });
   }
+
+  fullResponse = stripLeakedInternalReasoning(fullResponse);
 
   return fullResponse;
 }

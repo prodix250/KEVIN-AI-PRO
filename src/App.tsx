@@ -110,17 +110,32 @@ import { Mt5AutoAgentPanel } from './components/Mt5AutoAgentPanel';
 import { Mt5AgentChannelFeed } from './components/Mt5AgentChannelFeed';
 import GeneratedDocumentCard from './components/GeneratedDocumentCard';
 import McqQuizCard from './components/McqQuizCard';
-import type { McqQuizSession } from './types/mcq';
+import InteractiveFormCard from './components/InteractiveFormCard';
+import type { IntakeFormSession, McqLanguage, McqQuizSession, QuickReplyOption } from './types/mcq';
 import {
+  generateIntakeForm,
+  loadIntakeFormFromStorage,
+  saveIntakeFormToStorage,
+  shouldTriggerIntakeForm,
+  stripFormMarkers,
+} from './services/intakeFormService';
+import {
+  buildContinueLessonHiddenContext,
   buildExplainAnswerPrompt,
   buildFurtherExplanationsPrompt,
   buildMcqFallbackText,
   buildRetryWrongQuiz,
   detectMcqLanguage,
   evaluatePastedMcqQuestion,
+  generateAutoTestUnderstandingQuiz,
   generateMcqQuiz,
+  generateQuickRepliesForQuestion,
+  getAutoTestUnderstandingEnabled,
+  getMcqUiStrings,
   loadMcqQuizFromStorage,
+  planAutoUnderstandingOrQuickReplies,
   saveMcqQuizToStorage,
+  setAutoTestUnderstandingEnabled,
 } from './services/mcqService';
 import { classifyAppMessageIntent } from './services/intentRouter';
 import {
@@ -574,6 +589,8 @@ type Message = {
   generatedDocument?: GeneratedDocumentArtifact;
   generatedDocuments?: GeneratedDocumentArtifact[];
   mcqQuiz?: McqQuizSession;
+  quickReplies?: QuickReplyOption[];
+  intakeForm?: IntakeFormSession;
   orderIndex?: number;
 };
 
@@ -1748,10 +1765,29 @@ export default function App() {
   }, []);
   const [screenSharingActive, setScreenSharingActive] = useState(false);
   const [latestScreenFrame, setLatestScreenFrame] = useState<AttachmentItem | null>(null);
-  const [isTyping, setIsTyping] = useState(false);
-  const [isGenerating, setIsGenerating] = useState(false);
-  const activeStreamerRef = useRef<SmoothTokenStreamer | null>(null);
-  const activeAbortControllerRef = useRef<AbortController | null>(null);
+  const [generatingChatIds, setGeneratingChatIds] = useState<number[]>([]);
+  const [typingChatIds, setTypingChatIds] = useState<number[]>([]);
+  const generatingChatIdsRef = useRef<Set<number>>(new Set());
+  const abortControllersByChatRef = useRef<Map<number, AbortController>>(new Map());
+  const streamersByChatRef = useRef<Map<number, SmoothTokenStreamer>>(new Map());
+  const isAnyChatGenerating = generatingChatIds.length > 0;
+  const isCurrentChatGenerating = generatingChatIds.includes(currentSessionId);
+  const isCurrentChatTyping = typingChatIds.includes(currentSessionId);
+  const setChatGenerating = useCallback((chatId: number, active: boolean) => {
+    if (active) {
+      generatingChatIdsRef.current.add(chatId);
+      setGeneratingChatIds((prev) => (prev.includes(chatId) ? prev : [...prev, chatId]));
+    } else {
+      generatingChatIdsRef.current.delete(chatId);
+      setGeneratingChatIds((prev) => (prev.includes(chatId) ? prev.filter((id) => id !== chatId) : prev));
+    }
+  }, []);
+  const setChatTyping = useCallback((chatId: number, active: boolean) => {
+    setTypingChatIds((prev) => {
+      if (active) return prev.includes(chatId) ? prev : [...prev, chatId];
+      return prev.includes(chatId) ? prev.filter((id) => id !== chatId) : prev;
+    });
+  }, []);
   const [isTranscribingSTT, setIsTranscribingSTT] = useState(false);
   const [aiThinkingSteps, setAiThinkingSteps] = useState<string[]>([
     "Gusesengura ubutumwa n'ikibazo...",
@@ -1763,7 +1799,7 @@ export default function App() {
   const [thinkingSeconds, setThinkingSeconds] = useState<number>(0);
 
   useEffect(() => {
-    if (!isGenerating && !isTyping && !isTranscribingSTT) {
+    if (!isCurrentChatGenerating && !isCurrentChatTyping && !isTranscribingSTT) {
       setThinkingSeconds(0);
       return;
     }
@@ -1771,10 +1807,10 @@ export default function App() {
       setThinkingSeconds((prev) => prev + 1);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [isGenerating, isTyping, isTranscribingSTT]);
+  }, [isCurrentChatGenerating, isCurrentChatTyping, isTranscribingSTT]);
 
   useEffect(() => {
-    if (!isGenerating && !isTyping) {
+    if (!isCurrentChatGenerating && !isCurrentChatTyping) {
       setActiveThinkingStepIdx(0);
       return;
     }
@@ -1782,13 +1818,13 @@ export default function App() {
       setActiveThinkingStepIdx((prev) => (prev + 1) % aiThinkingSteps.length);
     }, 1100);
     return () => window.clearInterval(interval);
-  }, [isGenerating, isTyping, aiThinkingSteps.length]);
+  }, [isCurrentChatGenerating, isCurrentChatTyping, aiThinkingSteps.length]);
 
   const latestSessionsRef = useRef(sessions);
   latestSessionsRef.current = sessions;
 
   useEffect(() => {
-    if (!isGenerating) {
+    if (!isAnyChatGenerating) {
       saveChatHistory(sessions);
       return;
     }
@@ -1796,7 +1832,7 @@ export default function App() {
       saveChatHistory(latestSessionsRef.current);
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [sessions, isGenerating]);
+  }, [sessions, isAnyChatGenerating]);
 
   useEffect(() => {
     const flushSessions = () => saveChatHistory(latestSessionsRef.current);
@@ -2879,6 +2915,214 @@ export default function App() {
       console.warn('Cloud advanced setting sync warning:', err);
     });
   };
+
+  const [autoTestUnderstanding, setAutoTestUnderstanding] = useState<boolean>(() =>
+    getAutoTestUnderstandingEnabled()
+  );
+  const autoTestUnderstandingRef = useRef<boolean>(autoTestUnderstanding);
+  autoTestUnderstandingRef.current = autoTestUnderstanding;
+
+  const handleToggleAutoTestUnderstanding = () => {
+    const nextValue = !autoTestUnderstandingRef.current;
+    autoTestUnderstandingRef.current = nextValue;
+    setAutoTestUnderstanding(nextValue);
+    setAutoTestUnderstandingEnabled(nextValue);
+    showToastMessage(
+      nextValue
+        ? '✅ Auto Test Understanding (MCQ) enabled.'
+        : 'ℹ️ Auto Test Understanding (MCQ) turned off.'
+    );
+  };
+
+  const maybeAttachAutoTestUnderstanding = useCallback(
+    async (params: {
+      userMessage: string;
+      assistantText: string;
+      targetSessionId: number;
+      targetMsgId: string;
+      abortSignal?: AbortSignal;
+      isRegularChat: boolean;
+      isDedicatedChannel: boolean;
+      isMt5Context: boolean;
+      receivedModelAction: boolean;
+      isDocumentCommand: boolean;
+      isExplicitMcq: boolean;
+      preferredLanguage?: McqLanguage;
+      isTutorContinuation?: boolean;
+      isIntakeSubmission?: boolean;
+      hasRecentSubmittedIntakeForm?: boolean;
+      topicHintOverride?: string;
+    }) => {
+      try {
+        const waitWithAbort = (ms: number) =>
+          new Promise<void>((resolve) => {
+            if (params.abortSignal?.aborted) {
+              resolve();
+              return;
+            }
+            const timer = setTimeout(() => {
+              if (params.abortSignal) {
+                params.abortSignal.removeEventListener('abort', onAbort);
+              }
+              resolve();
+            }, ms);
+            const onAbort = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            if (params.abortSignal) {
+              params.abortSignal.addEventListener('abort', onAbort, { once: true });
+            }
+          });
+
+        // Priority 0: Interactive Multi-Question Intake / Clarification Form Card (NO grading, NO competing MCQ/quick-replies!)
+        if (
+          shouldTriggerIntakeForm({
+            userMessage: params.userMessage,
+            assistantText: params.assistantText,
+            isRegularChat: params.isRegularChat,
+            isDedicatedChannel: params.isDedicatedChannel,
+            isMt5Context: params.isMt5Context,
+            receivedModelAction: params.receivedModelAction,
+            isDocumentCommand: params.isDocumentCommand,
+            isExplicitMcq: params.isExplicitMcq,
+            isTutorContinuation: params.isTutorContinuation,
+            isIntakeSubmission: params.isIntakeSubmission,
+            hasRecentSubmittedIntakeForm: params.hasRecentSubmittedIntakeForm,
+            enabled: autoTestUnderstandingRef.current,
+          })
+        ) {
+          await waitWithAbort(420);
+          if (params.abortSignal?.aborted) return;
+          const intakeForm = await generateIntakeForm({
+            userMessage: params.userMessage,
+            assistantText: params.assistantText,
+            preferredLanguage: params.preferredLanguage,
+            abortSignal: params.abortSignal,
+          });
+          if (intakeForm && intakeForm.questions.length >= 2 && !params.abortSignal?.aborted) {
+            saveIntakeFormToStorage(params.targetMsgId, intakeForm);
+            const applyFormToList = (list: Message[]) =>
+              list.map((m) =>
+                m.id === params.targetMsgId && !m.intakeForm && !m.mcqQuiz
+                  ? { ...m, intakeForm, quickReplies: undefined }
+                  : m
+              );
+            const nextSnapshot = latestSessionsRef.current.map((s) =>
+              s.id === params.targetSessionId ? { ...s, messages: applyFormToList(s.messages) } : s
+            );
+            latestSessionsRef.current = nextSnapshot;
+            saveChatHistory(nextSnapshot);
+            if (currentSessionIdRef.current === params.targetSessionId) {
+              setMessages((prev) => applyFormToList(prev));
+            }
+            setSessions((prev) =>
+              prev.map((s) =>
+                s.id === params.targetSessionId
+                  ? { ...s, messages: applyFormToList(s.messages) }
+                  : s
+              )
+            );
+            return;
+          }
+        }
+
+        const plan = planAutoUnderstandingOrQuickReplies({
+          userMessage: params.userMessage,
+          assistantText: params.assistantText,
+          isRegularChat: params.isRegularChat,
+          isDedicatedChannel: params.isDedicatedChannel,
+          isMt5Context: params.isMt5Context,
+          receivedModelAction: params.receivedModelAction,
+          isDocumentCommand: params.isDocumentCommand,
+          isExplicitMcq: params.isExplicitMcq,
+          enabled: autoTestUnderstandingRef.current,
+          preferredLanguage: params.preferredLanguage,
+          isTutorContinuation: params.isTutorContinuation,
+          topicHintOverride: params.topicHintOverride,
+        });
+        if (plan.mode === 'none' || params.abortSignal?.aborted) return;
+
+        // Rule B: Trailing check-in/readiness/choice question -> render clickable quick-reply pills ONLY (no competing MCQ card!)
+        if (plan.mode === 'quick_replies') {
+          await waitWithAbort(420);
+          if (params.abortSignal?.aborted) return;
+          const replies = await generateQuickRepliesForQuestion({
+            userMessage: params.userMessage,
+            assistantText: params.assistantText,
+            trailingQuestion: plan.trailingQuestion,
+            language: plan.language,
+            isBinaryYesNo: plan.isBinaryYesNo,
+            abortSignal: params.abortSignal,
+          });
+          if (!replies.length || params.abortSignal?.aborted) return;
+          const applyRepliesToList = (list: Message[]) =>
+            list.map((m) =>
+              m.id === params.targetMsgId && !m.mcqQuiz && !m.intakeForm && !m.quickReplies?.length
+                ? { ...m, quickReplies: replies }
+                : m
+            );
+          const nextSnapshot = latestSessionsRef.current.map((s) =>
+            s.id === params.targetSessionId ? { ...s, messages: applyRepliesToList(s.messages) } : s
+          );
+          latestSessionsRef.current = nextSnapshot;
+          saveChatHistory(nextSnapshot);
+          if (currentSessionIdRef.current === params.targetSessionId) {
+            setMessages((prev) => applyRepliesToList(prev));
+          }
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === params.targetSessionId
+                ? { ...s, messages: applyRepliesToList(s.messages) }
+                : s
+            )
+          );
+          return;
+        }
+
+        // Rule A: Pure knowledge lesson -> adaptive 1..4 MCQs (with 2..4 flexible options)
+        if (plan.questionCount <= 0) return;
+
+        await waitWithAbort(420);
+        if (params.abortSignal?.aborted) return;
+        const autoQuiz = await generateAutoTestUnderstandingQuiz({
+          userMessage: params.userMessage,
+          assistantText: params.assistantText,
+          language: plan.language,
+          questionCount: plan.questionCount,
+          topicHint: plan.topicHint,
+          abortSignal: params.abortSignal,
+        });
+        if (!autoQuiz || !autoQuiz.questions.length || params.abortSignal?.aborted) return;
+
+        saveMcqQuizToStorage(params.targetMsgId, autoQuiz);
+        const applyQuizToList = (list: Message[]) =>
+          list.map((m) =>
+            m.id === params.targetMsgId && !m.mcqQuiz && !m.intakeForm ? { ...m, mcqQuiz: autoQuiz, quickReplies: undefined } : m
+          );
+        const nextSnapshot = latestSessionsRef.current.map((s) =>
+          s.id === params.targetSessionId ? { ...s, messages: applyQuizToList(s.messages) } : s
+        );
+        latestSessionsRef.current = nextSnapshot;
+        saveChatHistory(nextSnapshot);
+        if (currentSessionIdRef.current === params.targetSessionId) {
+          setMessages((prev) => applyQuizToList(prev));
+        }
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === params.targetSessionId
+              ? { ...s, messages: applyQuizToList(s.messages) }
+              : s
+          )
+        );
+      } catch (err) {
+        if (!params.abortSignal?.aborted) {
+          console.warn('Auto Test Understanding MCQ skipped:', err);
+        }
+      }
+    },
+    []
+  );
 
   const formatAppearanceFirestoreErrorToast = (err: unknown): string | null => {
     const rawMsg = String((err as { message?: string })?.message || err || '');
@@ -5502,8 +5746,8 @@ export default function App() {
   showApiKeyModalRef.current = showApiKeyModal;
   const memoryActiveTabRef = useRef(memoryActiveTab);
   memoryActiveTabRef.current = memoryActiveTab;
-  const isGeneratingRef = useRef(isGenerating);
-  isGeneratingRef.current = isGenerating;
+  const isGeneratingRef = useRef(isAnyChatGenerating);
+  isGeneratingRef.current = isAnyChatGenerating || generatingChatIdsRef.current.size > 0;
   const lastCloudSettingApplyTimerRef = useRef<number | null>(null);
   const appearanceCloudSaveTimerRef = useRef<number | null>(null);
   const lastAppliedSettingsSigRef = useRef<string | null>(null);
@@ -6621,7 +6865,7 @@ export default function App() {
 
   // Auto-sync finalized chat sessions & messages to Firestore when logged in
   useEffect(() => {
-    if (!authUid || cloudHydratedUidRef.current !== authUid || isGenerating || isClearingChatsRef.current) return;
+    if (!authUid || cloudHydratedUidRef.current !== authUid || isAnyChatGenerating || isClearingChatsRef.current) return;
     if (chatSyncTimerRef.current !== null) {
       window.clearTimeout(chatSyncTimerRef.current);
     }
@@ -6641,7 +6885,7 @@ export default function App() {
         chatSyncTimerRef.current = null;
       }
     };
-  }, [sessions, isGenerating, authUid]);
+  }, [sessions, isAnyChatGenerating, authUid]);
 
   // Flush pending cloud chat & settings sync on pagehide / background
   useEffect(() => {
@@ -6840,6 +7084,24 @@ export default function App() {
     const targetId = targetSessionId ?? currentSessionIdRef.current ?? currentSessionId;
     const applyUpdate = (list: Message[]) =>
       list.map((m) => (m.id === messageId ? { ...m, mcqQuiz: nextQuiz } : m));
+    const nextSnapshot = latestSessionsRef.current.map((s) =>
+      s.id === targetId ? { ...s, messages: applyUpdate(s.messages) } : s
+    );
+    latestSessionsRef.current = nextSnapshot;
+    saveChatHistory(nextSnapshot);
+    if (currentSessionIdRef.current === targetId || targetSessionId === undefined) {
+      setMessages((prev) => applyUpdate(prev));
+    }
+    setSessions((prev) =>
+      prev.map((s) => (s.id === targetId ? { ...s, messages: applyUpdate(s.messages) } : s))
+    );
+  };
+
+  const updateIntakeFormState = (messageId: string, nextForm: IntakeFormSession, targetSessionId?: number) => {
+    saveIntakeFormToStorage(messageId, nextForm);
+    const targetId = targetSessionId ?? currentSessionIdRef.current ?? currentSessionId;
+    const applyUpdate = (list: Message[]) =>
+      list.map((m) => (m.id === messageId ? { ...m, intakeForm: nextForm, quickReplies: undefined } : m));
     const nextSnapshot = latestSessionsRef.current.map((s) =>
       s.id === targetId ? { ...s, messages: applyUpdate(s.messages) } : s
     );
@@ -7743,21 +8005,28 @@ export default function App() {
     return { effectiveAttachments, driveNeedsReconnect };
   };
 
-  const handleStopGeneration = useCallback(() => {
-    try {
-      activeAbortControllerRef.current?.abort();
-    } catch {}
-    activeAbortControllerRef.current = null;
-    try {
-      if (activeStreamerRef.current) {
-        void activeStreamerRef.current.finish();
-        activeStreamerRef.current = null;
-      }
-    } catch {}
-    setIsGenerating(false);
-    setIsTyping(false);
-    setAiThinkingSteps([]);
-  }, []);
+  const handleStopGeneration = useCallback((targetChatId?: number) => {
+    const chatId = targetChatId ?? currentSessionIdRef.current;
+    const controller = abortControllersByChatRef.current.get(chatId);
+    if (controller) {
+      try {
+        controller.abort();
+      } catch {}
+      abortControllersByChatRef.current.delete(chatId);
+    }
+    const streamer = streamersByChatRef.current.get(chatId);
+    if (streamer) {
+      try {
+        void streamer.finish();
+      } catch {}
+      streamersByChatRef.current.delete(chatId);
+    }
+    setChatGenerating(chatId, false);
+    setChatTyping(chatId, false);
+    if (currentSessionIdRef.current === chatId) {
+      setAiThinkingSteps([]);
+    }
+  }, [setChatGenerating, setChatTyping]);
 
   const extractCachedForexHeadlines = (maxCount = 5): string[] => {
     const forexSession = sessions.find(
@@ -7813,6 +8082,18 @@ export default function App() {
     if (!url) return { context: '', isMarketAnalysis: false };
     const lower = query.toLowerCase();
     const { symbol: matchedSymbol, timeframe: requestedTf } = parseMt5SymbolAndTimeframe(query);
+    const isExplicitLiveDataOrAction =
+      /\b(?:my\s+(?:mt5|account|balance|equity|margin|positions?|trades?|orders?|history)|yanjye|zanjye|live|current|right\s+now|ubu|check|rebye|ndebe|open\s+(?:a\s+)?(?:buy|sell|trade|order)|close\s+(?:my\s+)?(?:trade|position|order)|modify\s+(?:my\s+)?(?:trade|position|sl|tp)|place\s+(?:a\s+)?(?:buy|sell|order)|execute\s+(?:buy|sell|trade))\b/i.test(
+        lower
+      );
+    const isEducationalLesson =
+      !matchedSymbol &&
+      !isExplicitLiveDataOrAction &&
+      /\b(?:ni\s+iki|bivuga\s+iki|bisobanura\s+iki|sobanura|nsobanurira|nyigisha|unyigishe|nshaka\s+kwiga|what\s+is|what\s+are|explain|teach|define|how\s+does|how\s+do|difference\s+between|demo\s+account|c['’]?est\s+quoi|qu['’]?est[- ]ce\s+que|explique|apprends)\b/i.test(
+        lower
+      );
+    if (isEducationalLesson) return { context: '', isMarketAnalysis: false };
+
     const isMt5Query =
       Boolean(matchedSymbol) ||
       /\b(?:mt5|metatrader|account|balance|equity|positions|trades|history|deal|deals|order|orders|ticket|sl|tp|konti|amateka|urwunguko)\b/i.test(lower);
@@ -7996,11 +8277,20 @@ export default function App() {
     overrideAttachment?: AttachmentItem | Blob,
     audioBase64?: string,
     audioMimeType?: string,
-    audioUrl?: string
+    audioUrl?: string,
+    sendOptions?: {
+      hiddenPromptContext?: string;
+      skipExplicitMcqRouting?: boolean;
+      preferredLanguage?: McqLanguage;
+      isTutorContinuation?: boolean;
+      isIntakeSubmission?: boolean;
+      topicHintOverride?: string;
+    }
   ) => {
     const activeSessionIdForSend = currentSessionIdRef.current ?? currentSessionId;
-    const sessionMessagesForSend =
-      latestSessionsRef.current.find((s) => s.id === activeSessionIdForSend)?.messages ?? messages;
+    const getTargetSessionMessages = (): Message[] =>
+      latestSessionsRef.current.find((s) => s.id === activeSessionIdForSend)?.messages ?? [];
+    const sessionMessagesForSend = getTargetSessionMessages();
     const channelContextForSend: 'forex' | 'news' | undefined =
       activeSessionIdForSend === FOREX_CHANNEL_SESSION_ID
         ? 'forex'
@@ -8009,13 +8299,48 @@ export default function App() {
           : undefined;
     let textToSend = overrideInput !== undefined ? overrideInput : (composerRef.current?.getText() || '');
     if (textToSend.trim() === '' && attachedImages.length === 0 && !attachedImage && !overrideAttachment) return;
-    
-    activeAbortControllerRef.current?.abort();
-    activeStreamerRef.current?.cancel();
-    activeStreamerRef.current = null;
-    setIsGenerating(true);
+
+    // Abort only an existing in-flight request for THIS chat — never cancel other chats running in parallel!
+    abortControllersByChatRef.current.get(activeSessionIdForSend)?.abort();
+    streamersByChatRef.current.get(activeSessionIdForSend)?.cancel();
+    streamersByChatRef.current.delete(activeSessionIdForSend);
     const abortController = new AbortController();
-    activeAbortControllerRef.current = abortController;
+    abortControllersByChatRef.current.set(activeSessionIdForSend, abortController);
+    setChatGenerating(activeSessionIdForSend, true);
+
+    const markUserMessagesReadInChat = () => {
+      const applyRead = (list: Message[]) =>
+        list.map((msg) => (msg.sender === 'user' ? { ...msg, status: 'read' as MessageStatus } : msg));
+      latestSessionsRef.current = latestSessionsRef.current.map((s) =>
+        s.id === activeSessionIdForSend ? { ...s, messages: applyRead(s.messages) } : s
+      );
+      setSessions((prev) =>
+        prev.map((s) => (s.id === activeSessionIdForSend ? { ...s, messages: applyRead(s.messages) } : s))
+      );
+      if (currentSessionIdRef.current === activeSessionIdForSend) {
+        setMessages((prev) => applyRead(prev));
+      }
+    };
+    const patchMessageInTargetChat = (
+      targetMsgId: string,
+      patch: (m: Message) => Message,
+      fallbackCreate?: () => Message
+    ) => {
+      const applyPatch = (list: Message[]) => {
+        const exists = list.some((m) => m.id === targetMsgId);
+        if (exists) return list.map((m) => (m.id === targetMsgId ? patch(m) : m));
+        return fallbackCreate ? [...list, fallbackCreate()] : list;
+      };
+      latestSessionsRef.current = latestSessionsRef.current.map((s) =>
+        s.id === activeSessionIdForSend ? { ...s, messages: applyPatch(s.messages) } : s
+      );
+      setSessions((prev) =>
+        prev.map((s) => (s.id === activeSessionIdForSend ? { ...s, messages: applyPatch(s.messages) } : s))
+      );
+      if (currentSessionIdRef.current === activeSessionIdForSend) {
+        setMessages((prev) => applyPatch(prev));
+      }
+    };
     composerRef.current?.clear();
     const selectedAttachments = overrideAttachment
       ? [overrideAttachment]
@@ -8112,10 +8437,10 @@ export default function App() {
 
 
     // Handle Kevin Creator Photo Requests
-    if (isKevinPhotoRequest(textToSend) && selectedAttachments.length === 0) {
+    if (!sendOptions?.isTutorContinuation && isKevinPhotoRequest(textToSend) && selectedAttachments.length === 0) {
       try {
-        setIsTyping(true);
-        setMessages(prev => prev.map(msg => msg.sender === 'user' ? { ...msg, status: 'read' as MessageStatus } : msg));
+        setChatTyping(activeSessionIdForSend, true);
+        markUserMessagesReadInChat();
         
         const { url: kevinPhotoUrl, caption } = getKevinPhotoUrl();
         const aiMessageId = (Date.now() + 1).toString();
@@ -8131,7 +8456,7 @@ export default function App() {
           status: 'read' as MessageStatus
         };
 
-        const newMessages = [...messages, userMessage, aiMessage];
+        const newMessages = [...sessionMessagesForSend, userMessage, aiMessage];
         const updatedPhotoSession = updateSessionMessages(newMessages, activeSessionIdForSend);
         const immediateUid = auth.currentUser?.uid;
         if (immediateUid && updatedPhotoSession) {
@@ -8142,13 +8467,16 @@ export default function App() {
       } catch (err) {
         console.warn("Kevin photo request handler error:", err);
       } finally {
-        setIsTyping(false);
-        setIsGenerating(false);
+        if (abortControllersByChatRef.current.get(activeSessionIdForSend) === abortController) {
+          abortControllersByChatRef.current.delete(activeSessionIdForSend);
+        }
+        setChatTyping(activeSessionIdForSend, false);
+        setChatGenerating(activeSessionIdForSend, false);
       }
     }
 
     // Document Intelligence & Generation Routing (runs BEFORE image generation so "PDF about photography" is never hijacked)
-    if (!audioBase64 && textToSend.trim().length > 0) {
+    if (!sendOptions?.skipExplicitMcqRouting && !audioBase64 && textToSend.trim().length > 0) {
       const docAttachmentsForIntent = selectedAttachments
         .filter((att): att is AttachmentItem => Boolean(att && !(att instanceof Blob)))
         .filter((att) =>
@@ -8158,12 +8486,12 @@ export default function App() {
           })
         );
 
-      const previousDocNames = messages
+      const previousDocNames = sessionMessagesForSend
         .filter((m) => m.document?.name)
         .slice(-4)
         .map((m) => m.document!.name);
 
-      const recentIntentMessages: DocumentIntentContextMessage[] = messages
+      const recentIntentMessages: DocumentIntentContextMessage[] = sessionMessagesForSend
         .slice(-4)
         .map((m) => ({
           sender: m.sender === 'user' ? 'user' : 'assistant',
@@ -8173,12 +8501,12 @@ export default function App() {
         }));
 
       const latestAssistantText =
-        [...messages]
+        [...sessionMessagesForSend]
           .reverse()
           .find((m) => m.sender === 'kevin' && typeof m.text === 'string' && m.text.trim().length > 0)
           ?.text || '';
 
-      setIsTyping(true);
+      setChatTyping(activeSessionIdForSend, true);
       let docIntent: Awaited<ReturnType<typeof resolveDocumentIntentWithFallback>> = {
         intent: 'NONE',
         shouldGenerateFile: false,
@@ -8223,15 +8551,18 @@ export default function App() {
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           status: 'read' as MessageStatus,
         };
-        setMessages((prev) => prev.map((m) => (m.sender === 'user' ? { ...m, status: 'read' as MessageStatus } : m)));
-        const updatedClarifySession = updateSessionMessages([...messages, userMessage, aiMessage], activeSessionIdForSend);
+        markUserMessagesReadInChat();
+        const updatedClarifySession = updateSessionMessages([...sessionMessagesForSend, userMessage, aiMessage], activeSessionIdForSend);
         const immediateUid = auth.currentUser?.uid;
         if (immediateUid && updatedClarifySession) {
           void syncSingleChatSessionToCloudNow(immediateUid, updatedClarifySession).catch(() => undefined);
         }
         playWhatsAppSound('receive');
-        setIsTyping(false);
-        setIsGenerating(false);
+        if (abortControllersByChatRef.current.get(activeSessionIdForSend) === abortController) {
+          abortControllersByChatRef.current.delete(activeSessionIdForSend);
+        }
+        setChatTyping(activeSessionIdForSend, false);
+        setChatGenerating(activeSessionIdForSend, false);
         return;
       }
 
@@ -8243,8 +8574,8 @@ export default function App() {
           docIntent.intent === 'CREATE_FROM_SOURCE_DOCUMENT')
       ) {
         try {
-          setIsTyping(true);
-          setMessages((prev) => prev.map((m) => (m.sender === 'user' ? { ...m, status: 'read' as MessageStatus } : m)));
+          setChatTyping(activeSessionIdForSend, true);
+          markUserMessagesReadInChat();
 
           if (
             (docIntent.intent === 'CONVERT_DOCUMENT' ||
@@ -8361,7 +8692,7 @@ export default function App() {
             generatedDocument: primaryArtifact,
             ...(docResult.artifacts.length > 1 ? { generatedDocuments: docResult.artifacts } : {}),
           };
-          const updatedDocSession = updateSessionMessages([...messages, userMessage, aiMessage], activeSessionIdForSend);
+          const updatedDocSession = updateSessionMessages([...sessionMessagesForSend, userMessage, aiMessage], activeSessionIdForSend);
           const docSyncUid = auth.currentUser?.uid;
           if (docSyncUid && updatedDocSession) {
             void syncSingleChatSessionToCloudNow(docSyncUid, updatedDocSession).catch((syncErr) => {
@@ -8384,12 +8715,17 @@ export default function App() {
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             status: 'read' as MessageStatus,
           };
-          updateSessionMessages([...messages, userMessage, aiErrMessage], activeSessionIdForSend);
+          updateSessionMessages([...sessionMessagesForSend, userMessage, aiErrMessage], activeSessionIdForSend);
           return;
         } finally {
-          setIsTyping(false);
-          setIsGenerating(false);
-          setAiThinkingSteps([]);
+          if (abortControllersByChatRef.current.get(activeSessionIdForSend) === abortController) {
+            abortControllersByChatRef.current.delete(activeSessionIdForSend);
+          }
+          setChatTyping(activeSessionIdForSend, false);
+          setChatGenerating(activeSessionIdForSend, false);
+          if (currentSessionIdRef.current === activeSessionIdForSend) {
+            setAiThinkingSteps([]);
+          }
         }
       }
     }
@@ -8400,7 +8736,7 @@ export default function App() {
       activeSessionIdForSend !== NEWS_CHANNEL_SESSION_ID &&
       activeSessionIdForSend !== FOREX_CHANNEL_SESSION_ID;
     const latestQuizMsg = isRegularChatSession
-      ? [...messages]
+      ? [...sessionMessagesForSend]
           .reverse()
           .find((m) => m.sender === 'kevin' && (m.mcqQuiz || loadMcqQuizFromStorage(m.id)))
       : undefined;
@@ -8408,8 +8744,16 @@ export default function App() {
       ? latestQuizMsg.mcqQuiz || loadMcqQuizFromStorage(latestQuizMsg.id)
       : null;
     const previousAssistantMsg = isRegularChatSession
-      ? [...messages].reverse().find((m) => m.sender === 'kevin')?.text || ''
+      ? [...sessionMessagesForSend].reverse().find((m) => m.sender === 'kevin')?.text || ''
       : '';
+    const lastUserMessageLang = (() => {
+      if (sendOptions?.preferredLanguage) return sendOptions.preferredLanguage;
+      if (activeQuiz?.language) return activeQuiz.language;
+      const recentUserText = [...sessionMessagesForSend]
+        .reverse()
+        .find((m) => m.sender === 'user' && m.text.trim().length > 3)?.text || '';
+      return recentUserText ? detectMcqLanguage(recentUserText, 'en') : undefined;
+    })();
 
     const routedIntent = classifyAppMessageIntent({
       message: textToSend,
@@ -8418,7 +8762,7 @@ export default function App() {
       activeQuiz,
       hasAttachments: attachmentsForSend.length > 0 || selectedAttachments.length > 0,
       previousAssistantMessage: previousAssistantMsg,
-      preferredLanguage: activeQuiz?.language,
+      preferredLanguage: lastUserMessageLang,
     });
 
     // Helper: creates the standard generated image message (shared by IMAGE_GENERATION and co-requested quiz+image tasks)
@@ -8446,8 +8790,8 @@ export default function App() {
       return { aiMessage, aiMessageId, cleanPrompt, imageUrl };
     };
 
-    // 1. Handle QUIZ_GENERATION FIRST (before image generation!)
-    if (isRegularChatSession && routedIntent.primaryIntent === 'QUIZ_GENERATION') {
+    // 1. Handle QUIZ_GENERATION FIRST (before image generation!) — skipped during guided Continue/Bikomeze tutor turns
+    if (!sendOptions?.skipExplicitMcqRouting && isRegularChatSession && routedIntent.primaryIntent === 'QUIZ_GENERATION') {
       const mcqIntent = routedIntent.mcqIntent;
 
       // Follow-up: explain that answer (routes to normal AI chat with exact quiz context!)
@@ -8466,7 +8810,12 @@ export default function App() {
             status: 'read' as MessageStatus,
             mcqQuiz: retryQuiz,
           };
-          updateSessionMessages([...messages, userMessage, aiMsg], activeSessionIdForSend);
+          updateSessionMessages([...sessionMessagesForSend, userMessage, aiMsg], activeSessionIdForSend);
+          if (abortControllersByChatRef.current.get(activeSessionIdForSend) === abortController) {
+            abortControllersByChatRef.current.delete(activeSessionIdForSend);
+          }
+          setChatTyping(activeSessionIdForSend, false);
+          setChatGenerating(activeSessionIdForSend, false);
           playWhatsAppSound('receive');
           return;
         }
@@ -8484,7 +8833,12 @@ export default function App() {
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           status: 'read' as MessageStatus,
         };
-        updateSessionMessages([...messages, userMessage, aiMsg], activeSessionIdForSend);
+        updateSessionMessages([...sessionMessagesForSend, userMessage, aiMsg], activeSessionIdForSend);
+        if (abortControllersByChatRef.current.get(activeSessionIdForSend) === abortController) {
+          abortControllersByChatRef.current.delete(activeSessionIdForSend);
+        }
+        setChatTyping(activeSessionIdForSend, false);
+        setChatGenerating(activeSessionIdForSend, false);
         playWhatsAppSound('receive');
         return;
       } else if (mcqIntent.action === 'one_by_one' && activeQuiz) {
@@ -8505,16 +8859,21 @@ export default function App() {
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           status: 'read' as MessageStatus,
         };
-        updateSessionMessages([...messages, userMessage, aiMsg], activeSessionIdForSend);
+        updateSessionMessages([...sessionMessagesForSend, userMessage, aiMsg], activeSessionIdForSend);
+        if (abortControllersByChatRef.current.get(activeSessionIdForSend) === abortController) {
+          abortControllersByChatRef.current.delete(activeSessionIdForSend);
+        }
+        setChatTyping(activeSessionIdForSend, false);
+        setChatGenerating(activeSessionIdForSend, false);
         return;
       } else {
         // Generate new / pasted A-D / harder / easier / more questions quiz
-        const quizLang = mcqIntent.language || detectMcqLanguage(textToSend, activeQuiz?.language || 'en');
+        const quizLang = mcqIntent.language || detectMcqLanguage(textToSend, lastUserMessageLang || 'en');
         const isPastedEval = mcqIntent.action === 'evaluate_pasted_question' && Boolean(mcqIntent.pastedQuestion);
         try {
-          setIsTyping(true);
-          setIsGenerating(true);
-          setMessages(prev => prev.map(msg => msg.sender === 'user' ? { ...msg, status: 'read' as MessageStatus } : msg));
+          setChatTyping(activeSessionIdForSend, true);
+          setChatGenerating(activeSessionIdForSend, true);
+          markUserMessagesReadInChat();
           setAiThinkingSteps(
             isPastedEval
               ? quizLang === 'rw'
@@ -8556,7 +8915,7 @@ export default function App() {
                 ])
               : { effectiveAttachments: attachmentsForSend };
 
-            const recentConv = messages.slice(-8).map((m) => ({ sender: m.sender, text: m.text }));
+            const recentConv = sessionMessagesForSend.slice(-8).map((m) => ({ sender: m.sender, text: m.text }));
             const excludeQuestions =
               mcqIntent.action === 'more_questions' && activeQuiz
                 ? activeQuiz.questions.map((q) => q.question)
@@ -8633,7 +8992,7 @@ export default function App() {
             }
           }
 
-          updateSessionMessages([...messages, userMessage, ...replyBatch], activeSessionIdForSend);
+          updateSessionMessages([...sessionMessagesForSend, userMessage, ...replyBatch], activeSessionIdForSend);
           playWhatsAppSound('receive');
           return;
         } catch (mcqErr) {
@@ -8650,25 +9009,30 @@ export default function App() {
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             status: 'read' as MessageStatus,
           };
-          updateSessionMessages([...messages, userMessage, aiErrMessage], activeSessionIdForSend);
+          updateSessionMessages([...sessionMessagesForSend, userMessage, aiErrMessage], activeSessionIdForSend);
           return;
         } finally {
-          setIsTyping(false);
-          setIsGenerating(false);
-          setAiThinkingSteps([]);
+          if (abortControllersByChatRef.current.get(activeSessionIdForSend) === abortController) {
+            abortControllersByChatRef.current.delete(activeSessionIdForSend);
+          }
+          setChatTyping(activeSessionIdForSend, false);
+          setChatGenerating(activeSessionIdForSend, false);
+          if (currentSessionIdRef.current === activeSessionIdForSend) {
+            setAiThinkingSteps([]);
+          }
         }
       }
     }
 
     // 2. Handle IMAGE_GENERATION ONLY when user explicitly requested an image (never quizzes or doc exports)
-    if (routedIntent.primaryIntent === 'IMAGE_GENERATION' && selectedAttachments.length === 0) {
+    if (!sendOptions?.skipExplicitMcqRouting && routedIntent.primaryIntent === 'IMAGE_GENERATION' && selectedAttachments.length === 0) {
       try {
-        setIsTyping(true);
-        setMessages(prev => prev.map(msg => msg.sender === 'user' ? { ...msg, status: 'read' as MessageStatus } : msg));
+        setChatTyping(activeSessionIdForSend, true);
+        markUserMessagesReadInChat();
 
         const { aiMessage, aiMessageId, cleanPrompt, imageUrl } = buildGeneratedImageMessage(textToSend);
 
-        const newMessages = [...messages, userMessage, aiMessage];
+        const newMessages = [...sessionMessagesForSend, userMessage, aiMessage];
         const updatedImgSession = updateSessionMessages(newMessages, activeSessionIdForSend);
         const immediateUid = auth.currentUser?.uid;
         if (immediateUid && updatedImgSession) {
@@ -8693,8 +9057,11 @@ export default function App() {
       } catch (imgErr) {
         console.warn("AI Image Generation failed, proceeding with text response:", imgErr);
       } finally {
-        setIsTyping(false);
-        setIsGenerating(false);
+        if (abortControllersByChatRef.current.get(activeSessionIdForSend) === abortController) {
+          abortControllersByChatRef.current.delete(activeSessionIdForSend);
+        }
+        setChatTyping(activeSessionIdForSend, false);
+        setChatGenerating(activeSessionIdForSend, false);
       }
     }
 
@@ -8704,32 +9071,34 @@ export default function App() {
       const isDriveOrLibraryExplicit =
         /\b(?:library|drive|google\s*drive|nabitse|byabitswe|muri\s*library|muri\s*drive)\b/i.test(msgLowerText);
 
-      setAiThinkingSteps(
-        hasAttsForSend
-          ? [
-              "Gusoma no gusesengura ifoto cyangwa dosiye yoherejwe...",
-              "Gutegura igisubizo byihuse...",
-            ]
-          : channelContextForSend
+      if (currentSessionIdRef.current === activeSessionIdForSend) {
+        setAiThinkingSteps(
+          hasAttsForSend
             ? [
-                "Gushakisha amakuru mashya kuri Google...",
-                "Gusesengura no gutegura igisubizo cyuzuye...",
+                "Gusoma no gusesengura ifoto cyangwa dosiye yoherejwe...",
+                "Gutegura igisubizo byihuse...",
               ]
-            : isDriveOrLibraryExplicit
+            : channelContextForSend
               ? [
-                  "Gushakisha muri dosiye...",
-                  "Gutegura igisubizo...",
+                  "Gushakisha amakuru mashya kuri Google...",
+                  "Gusesengura no gutegura igisubizo cyuzuye...",
                 ]
-              : [
-                  "Gusesengura icyo usabye...",
-                  "Gutegura igisubizo cyiza kandi cyihuse...",
-                ]
-      );
-      setActiveThinkingStepIdx(0);
+              : isDriveOrLibraryExplicit
+                ? [
+                    "Gushakisha muri dosiye...",
+                    "Gutegura igisubizo...",
+                  ]
+                : [
+                    "Gusesengura icyo usabye...",
+                    "Gutegura igisubizo cyiza kandi cyihuse...",
+                  ]
+        );
+        setActiveThinkingStepIdx(0);
+      }
 
-      setIsTyping(true);
+      setChatTyping(activeSessionIdForSend, true);
       // Immediately mark user messages as read when AI starts processing
-      setMessages(prev => prev.map(msg => msg.sender === 'user' ? { ...msg, status: 'read' as MessageStatus } : msg));
+      markUserMessagesReadInChat();
       
       let aiReplyText = "";
       const aiMessageId = (Date.now() + 1).toString();
@@ -8778,11 +9147,11 @@ export default function App() {
         ),
       ]);
       let receivedModelAction = false;
-      activeStreamerRef.current?.cancel();
+      streamersByChatRef.current.get(activeSessionIdForSend)?.cancel();
       const applyStreamedVisibleText = (visibleText: string) => {
         if (abortController.signal.aborted) return;
-        if (visibleText && currentSessionIdRef.current === activeSessionIdForSend) {
-          setIsTyping(false);
+        if (visibleText) {
+          setChatTyping(activeSessionIdForSend, false);
         }
         aiReplyText = visibleText;
 
@@ -8834,11 +9203,11 @@ export default function App() {
 
       const streamer = createSmoothTokenStreamer({
         onFirstToken: () => {
-          setIsTyping(false);
+          setChatTyping(activeSessionIdForSend, false);
         },
         onUpdate: applyStreamedVisibleText,
       });
-      activeStreamerRef.current = streamer;
+      streamersByChatRef.current.set(activeSessionIdForSend, streamer);
 
       // Direct chat/voice shortcut for MT5 Autonomous Demo Agent (status / start / stop)
       const autoAgentTrimmed = textToSend.trim();
@@ -8848,10 +9217,10 @@ export default function App() {
         /(?:check|show|get|reba|rebe|suza|suzuma)\s+(?:mt5\s+)?auto[\s-]*agent(?:\s+status)?/i.test(autoAgentTrimmed) ||
         /^auto[\s-]*agent(?:\s+status)?$/i.test(autoAgentTrimmed)
       );
-      if (autoAgentStartMatch || autoAgentStopMatch || autoAgentStatusMatch) {
+      if (!sendOptions?.isTutorContinuation && (autoAgentStartMatch || autoAgentStopMatch || autoAgentStatusMatch)) {
         streamer.cancel();
-        if (activeStreamerRef.current === streamer) {
-          activeStreamerRef.current = null;
+        if (streamersByChatRef.current.get(activeSessionIdForSend) === streamer) {
+          streamersByChatRef.current.delete(activeSessionIdForSend);
         }
         const formatAgentReply = (actionLabel: string, st: Mt5AutoAgentStatus): string => {
           const stateBadge = st.killSwitchTriggered
@@ -8897,7 +9266,7 @@ export default function App() {
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             status: 'read' as MessageStatus,
           };
-          updateSessionMessages([...messages, { ...userMessage, status: 'read' as MessageStatus }, agentMsg], activeSessionIdForSend);
+          updateSessionMessages([...sessionMessagesForSend, { ...userMessage, status: 'read' as MessageStatus }, agentMsg], activeSessionIdForSend);
           playWhatsAppSound('receive');
         } catch (agentErr: any) {
           const msg = agentErr?.message || String(agentErr);
@@ -8909,25 +9278,38 @@ export default function App() {
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             status: 'read' as MessageStatus,
           };
-          updateSessionMessages([...messages, userMessage, errMsgObj], activeSessionIdForSend);
+          updateSessionMessages([...sessionMessagesForSend, userMessage, errMsgObj], activeSessionIdForSend);
         } finally {
-          if (activeAbortControllerRef.current === abortController) {
-            activeAbortControllerRef.current = null;
+          if (abortControllersByChatRef.current.get(activeSessionIdForSend) === abortController) {
+            abortControllersByChatRef.current.delete(activeSessionIdForSend);
           }
-          setIsTyping(false);
-          setIsGenerating(false);
-          setAiThinkingSteps([]);
+          setChatTyping(activeSessionIdForSend, false);
+          setChatGenerating(activeSessionIdForSend, false);
+          if (currentSessionIdRef.current === activeSessionIdForSend) {
+            setAiThinkingSteps([]);
+          }
         }
         return;
       }
 
-      // Keep user's displayed chat bubble clean; attach live MT5 bridge data strictly to the hidden model prompt
-      const mt5LiveResultForModel = !audioBase64
+      // Keep user's displayed chat bubble clean; attach live MT5 bridge data or hidden tutor context strictly to the model prompt
+      const mt5LiveResultForModel = !audioBase64 && !sendOptions?.isTutorContinuation
         ? await maybeFetchMt5LiveContextForQuery(textToSend)
         : { context: '', isMarketAnalysis: false };
       const mt5LiveCtxForModel = mt5LiveResultForModel.context;
-      const modelPrompt = mt5LiveCtxForModel
-        ? `${textToSend}\n\n[HIDDEN LIVE METATRADER 5 BRIDGE CONTEXT — DO NOT QUOTE THIS HEADER]\n${mt5LiveCtxForModel}`
+      const hiddenContextBlocks: string[] = [];
+      if (sendOptions?.hiddenPromptContext) {
+        hiddenContextBlocks.push(
+          `[HIDDEN TUTOR CONTINUATION CONTEXT — DO NOT QUOTE THIS HEADER]\n${sendOptions.hiddenPromptContext}`
+        );
+      }
+      if (mt5LiveCtxForModel) {
+        hiddenContextBlocks.push(
+          `[HIDDEN LIVE METATRADER 5 BRIDGE CONTEXT — DO NOT QUOTE THIS HEADER]\n${mt5LiveCtxForModel}`
+        );
+      }
+      const modelPrompt = hiddenContextBlocks.length > 0
+        ? `${textToSend}\n\n${hiddenContextBlocks.join('\n\n')}`
         : textToSend;
 
       try {
@@ -8935,33 +9317,20 @@ export default function App() {
           streamer.pushChunk(chunk);
         }, effectiveAttachments || undefined, selectedModel, (action) => {
           receivedModelAction = true;
-          setMessages(prevMessages => {
-            const existingAiMessage = prevMessages.find(m => m.id === aiMessageId);
-            const updatedMessages = existingAiMessage
-              ? prevMessages.map(message => message.id === aiMessageId ? { ...message, action } : message)
-              : [...prevMessages, {
-                  id: aiMessageId,
-                  text: streamer.getVisibleText() || action.label,
-                  sender: 'kevin' as const,
-                  timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                  status: 'read' as MessageStatus,
-                  action
-                }];
-            setSessions(prev => prev.map(session =>
-              session.id === activeSessionIdForSend ? { ...session, messages: updatedMessages } : session
-            ));
-            return updatedMessages;
-          });
+          patchMessageInTargetChat(
+            aiMessageId,
+            (m) => ({ ...m, action }),
+            () => ({
+              id: aiMessageId,
+              text: streamer.getVisibleText() || action.label,
+              sender: 'kevin' as const,
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              status: 'read' as MessageStatus,
+              action,
+            })
+          );
         }, audioBase64, audioMimeType, (sources, searchQueries) => {
-          setMessages(prevMessages => {
-            const updatedMessages = prevMessages.map(message =>
-              message.id === aiMessageId ? { ...message, sources, searchQueries } : message
-            );
-            setSessions(prev => prev.map(session =>
-              session.id === activeSessionIdForSend ? { ...session, messages: updatedMessages } : session
-            ));
-            return updatedMessages;
-          });
+          patchMessageInTargetChat(aiMessageId, (m) => ({ ...m, sources, searchQueries }));
         }, {
           ...(channelContextForSend ? { forceWebSearch: true, channelContext: channelContextForSend } : {}),
           ...(mt5LiveCtxForModel
@@ -8984,8 +9353,8 @@ export default function App() {
         }
         throw streamErr;
       } finally {
-        if (activeStreamerRef.current === streamer) {
-          activeStreamerRef.current = null;
+        if (streamersByChatRef.current.get(activeSessionIdForSend) === streamer) {
+          streamersByChatRef.current.delete(activeSessionIdForSend);
         }
       }
 
@@ -9003,6 +9372,28 @@ export default function App() {
         hasAudio: Boolean(audioBase64),
       }).catch(() => undefined);
 
+      // Automatic "Test Understanding" (2–3 interactive MCQs after explanations, non-blocking)
+      void maybeAttachAutoTestUnderstanding({
+        userMessage: textToSend,
+        assistantText: aiReplyText,
+        targetSessionId: activeSessionIdForSend,
+        targetMsgId: aiMessageId,
+        abortSignal: abortController.signal,
+        isRegularChat: isRegularChatSession,
+        isDedicatedChannel: Boolean(channelContextForSend) || !isRegularChatSession,
+        isMt5Context: Boolean(mt5LiveCtxForModel),
+        receivedModelAction,
+        isDocumentCommand: !sendOptions?.skipExplicitMcqRouting && routedIntent.primaryIntent === 'DOCUMENT_GENERATION',
+        isExplicitMcq: !sendOptions?.skipExplicitMcqRouting && routedIntent.primaryIntent === 'QUIZ_GENERATION',
+        preferredLanguage: lastUserMessageLang,
+        isTutorContinuation: sendOptions?.isTutorContinuation,
+        isIntakeSubmission: sendOptions?.isIntakeSubmission,
+        hasRecentSubmittedIntakeForm: sessionMessagesForSend
+          .slice(-2)
+          .some((m) => m.sender === 'kevin' && Boolean((m.intakeForm || loadIntakeFormFromStorage(m.id))?.submitted)),
+        topicHintOverride: sendOptions?.topicHintOverride,
+      });
+
       if (driveNeedsReconnect && !receivedModelAction) {
         const reconnectAction: DeviceAction = {
           name: 'reconnect_drive',
@@ -9013,15 +9404,7 @@ export default function App() {
             accountEmail: googleCloudLibrary.driveAccountEmail || '',
           },
         };
-        setMessages((prevMessages) => {
-          const updatedMessages = prevMessages.map((m) =>
-            m.id === aiMessageId ? { ...m, action: reconnectAction } : m
-          );
-          setSessions((prev) =>
-            prev.map((s) => (s.id === activeSessionIdForSend ? { ...s, messages: updatedMessages } : s))
-          );
-          return updatedMessages;
-        });
+        patchMessageInTargetChat(aiMessageId, (m) => ({ ...m, action: reconnectAction }));
       }
 
       if (auth.currentUser?.uid) {
@@ -9029,14 +9412,16 @@ export default function App() {
       }
       playWhatsAppSound('receive');
     } catch (error: any) {
-      if (abortController.signal.aborted || (activeAbortControllerRef.current === null && !isGeneratingRef.current)) {
-        setIsTyping(false);
-        setIsGenerating(false);
-        setAiThinkingSteps([]);
+      if (abortController.signal.aborted || abortControllersByChatRef.current.get(activeSessionIdForSend) !== abortController) {
+        setChatTyping(activeSessionIdForSend, false);
+        setChatGenerating(activeSessionIdForSend, false);
+        if (currentSessionIdRef.current === activeSessionIdForSend) {
+          setAiThinkingSteps([]);
+        }
         return;
       }
       console.error("Error:", error);
-      setIsTyping(false);
+      setChatTyping(activeSessionIdForSend, false);
       const rawErrMsg = error?.message || String(error);
       let errMsg = rawErrMsg;
       try {
@@ -9049,7 +9434,7 @@ export default function App() {
         || ((isCapacitorApkRuntime() || isElectronDesktopRuntime()) && getGeminiApiKeysArray().length === 0 && (errMsg.includes('Nta Gemini API key') || errMsg.includes('API key') || errMsg.includes('Failed to fetch')));
       const isQuotaError = errMsg.toLowerCase().includes('resource_exhausted') || errMsg.includes('Quota exceeded') || errMsg.includes('429') || errMsg.toLowerCase().includes('quota');
       const isAuthError = errMsg.includes('API key not valid') || errMsg.includes('401') || errMsg.includes('UNAUTHENTICATED') || errMsg.includes('Secrets') || errMsg.includes('Nta Gemini API key') || errMsg.includes('Nta kevin API key') || errMsg.includes('API_KEY_INVALID') || errMsg.includes('API key ntabwo yemejwe');
-      const isHighDemandError = errMsg.includes('503') || errMsg.toLowerCase().includes('high demand') || errMsg.toLowerCase().includes('unavailable');
+      const isHighDemandError = errMsg.includes('503') || errMsg.toLowerCase().includes('high demand') || errMsg.toLowerCase().includes('unavailable') || errMsg.toLowerCase().includes('overloaded');
       const hasOnlyAuthFailure = isAuthError && !errMsg.toLowerCase().includes('high demand') && !errMsg.toLowerCase().includes('unavailable');
       let displayMsg = "Mbabarira, habaye ikibazo cyo kohereza ubutumwa. Ongera ugerageze.";
       if (isDirectClientMissingKey) {
@@ -9078,14 +9463,16 @@ export default function App() {
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         status: 'read' as MessageStatus
       };
-      updateSessionMessages([...messages, userMessage, errorMsg], activeSessionIdForSend);
+      updateSessionMessages([...sessionMessagesForSend, userMessage, errorMsg], activeSessionIdForSend);
     } finally {
-      if (activeAbortControllerRef.current === abortController) {
-        activeAbortControllerRef.current = null;
+      if (abortControllersByChatRef.current.get(activeSessionIdForSend) === abortController) {
+        abortControllersByChatRef.current.delete(activeSessionIdForSend);
       }
-      setIsTyping(false);
-      setIsGenerating(false);
-      setAiThinkingSteps([]);
+      setChatTyping(activeSessionIdForSend, false);
+      setChatGenerating(activeSessionIdForSend, false);
+      if (currentSessionIdRef.current === activeSessionIdForSend) {
+        setAiThinkingSteps([]);
+      }
     }
   };
   composerSendRef.current = (text: string) => {
@@ -9120,8 +9507,10 @@ export default function App() {
   };
 
   const handleRetryMessage = async (kevinMessageId: string) => {
-    if (isGenerating) return;
     const activeSessionIdForRetry = currentSessionIdRef.current ?? currentSessionId;
+    if (generatingChatIdsRef.current.has(activeSessionIdForRetry)) return;
+    const retrySessionMessages =
+      latestSessionsRef.current.find((s) => s.id === activeSessionIdForRetry)?.messages ?? messages;
     const channelContextForRetry: 'forex' | 'news' | undefined =
       activeSessionIdForRetry === FOREX_CHANNEL_SESSION_ID
         ? 'forex'
@@ -9131,27 +9520,27 @@ export default function App() {
     stopReplySpeech();
     setVoiceMenuMsgId(null);
 
-    const targetIdx = messages.findIndex((m) => m.id === kevinMessageId);
+    const targetIdx = retrySessionMessages.findIndex((m) => m.id === kevinMessageId);
     if (targetIdx === -1) return;
 
     let userIdx = -1;
     for (let i = targetIdx - 1; i >= 0; i--) {
-      if (messages[i].sender === 'user') {
+      if (retrySessionMessages[i].sender === 'user') {
         userIdx = i;
         break;
       }
     }
 
-    const userMsg = userIdx >= 0 ? messages[userIdx] : null;
-    const historyForRetry = userIdx >= 0 ? messages.slice(0, userIdx) : messages.slice(0, targetIdx);
-    const baseVisibleMessages = messages.slice(0, targetIdx);
+    const userMsg = userIdx >= 0 ? retrySessionMessages[userIdx] : null;
+    const historyForRetry = userIdx >= 0 ? retrySessionMessages.slice(0, userIdx) : retrySessionMessages.slice(0, targetIdx);
+    const baseVisibleMessages = retrySessionMessages.slice(0, targetIdx);
     const promptForRetry = userMsg && userMsg.text && userMsg.text.trim()
       ? userMsg.text
       : userMsg?.image
         ? 'Please read all questions, problems, or text shown in these images carefully and provide complete, accurate answers with clear explanations for each.'
         : userMsg?.document
           ? `Please analyze the attached document (${userMsg.document.name}) and respond clearly.`
-          : `Ongera utegure kandi usobanure neza ubu butumwa mu buryo busobanutse kurushaho:\n\n${messages[targetIdx].text.slice(0, 600)}`;
+          : `Ongera utegure kandi usobanure neza ubu butumwa mu buryo busobanutse kurushaho:\n\n${retrySessionMessages[targetIdx].text.slice(0, 600)}`;
 
     const retryAttachments: AttachmentItem[] = [];
     if (userMsg?.image && userMsg.image.startsWith('data:')) {
@@ -9163,8 +9552,10 @@ export default function App() {
       });
     }
 
-    setIsGenerating(true);
-    setIsTyping(true);
+    const retryAbortController = new AbortController();
+    abortControllersByChatRef.current.set(activeSessionIdForRetry, retryAbortController);
+    setChatGenerating(activeSessionIdForRetry, true);
+    setChatTyping(activeSessionIdForRetry, true);
     updateSessionMessages(baseVisibleMessages, activeSessionIdForRetry);
 
     try {
@@ -9228,39 +9619,54 @@ export default function App() {
           currentSignedInUid
         );
       let receivedModelAction = false;
-      activeStreamerRef.current?.cancel();
+      streamersByChatRef.current.get(activeSessionIdForRetry)?.cancel();
+      const patchRetryMessage = (
+        targetMsgId: string,
+        patch: (m: Message) => Message,
+        fallbackCreate?: () => Message
+      ) => {
+        const applyPatch = (list: Message[]) => {
+          const exists = list.some((m) => m.id === targetMsgId);
+          if (exists) return list.map((m) => (m.id === targetMsgId ? patch(m) : m));
+          return fallbackCreate ? [...list, fallbackCreate()] : list;
+        };
+        latestSessionsRef.current = latestSessionsRef.current.map((s) =>
+          s.id === activeSessionIdForRetry ? { ...s, messages: applyPatch(s.messages) } : s
+        );
+        setSessions((prev) =>
+          prev.map((s) => (s.id === activeSessionIdForRetry ? { ...s, messages: applyPatch(s.messages) } : s))
+        );
+        if (currentSessionIdRef.current === activeSessionIdForRetry) {
+          setMessages((prev) => applyPatch(prev));
+        }
+      };
       const streamer = createSmoothTokenStreamer({
         onFirstToken: () => {
-          setIsTyping(false);
+          setChatTyping(activeSessionIdForRetry, false);
         },
         onUpdate: (visibleText) => {
+          if (retryAbortController.signal.aborted) return;
           if (visibleText) {
-            setIsTyping(false);
+            setChatTyping(activeSessionIdForRetry, false);
           }
           aiReplyText = visibleText;
-          setMessages((prevMessages) => {
-            const existingAiMessage = prevMessages.find((m) => m.id === newAiMessageId);
-            const newMessages = existingAiMessage
-              ? prevMessages.map((m) => (m.id === newAiMessageId ? { ...m, text: visibleText } : m))
-              : [
-                  ...prevMessages,
-                  {
-                    id: newAiMessageId,
-                    text: visibleText,
-                    sender: 'kevin' as const,
-                    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                    status: 'read' as MessageStatus,
-                  },
-                ];
-            setSessions((prev) =>
-              prev.map((s) => (s.id === activeSessionIdForRetry ? { ...s, messages: newMessages } : s))
-            );
-            return newMessages;
-          });
-          requestAnimationFrame(() => scrollChatIfNearBottom());
+          patchRetryMessage(
+            newAiMessageId,
+            (m) => ({ ...m, text: visibleText }),
+            () => ({
+              id: newAiMessageId,
+              text: visibleText,
+              sender: 'kevin' as const,
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              status: 'read' as MessageStatus,
+            })
+          );
+          if (currentSessionIdRef.current === activeSessionIdForRetry) {
+            requestAnimationFrame(() => scrollChatIfNearBottom());
+          }
         },
       });
-      activeStreamerRef.current = streamer;
+      streamersByChatRef.current.set(activeSessionIdForRetry, streamer);
 
       const mt5LiveResultForRetry = await maybeFetchMt5LiveContextForQuery(promptForRetry);
       const mt5LiveCtxForRetry = mt5LiveResultForRetry.context;
@@ -9279,51 +9685,34 @@ export default function App() {
           selectedModel,
           (action) => {
             receivedModelAction = true;
-            setMessages((prevMessages) => {
-              const existingAiMessage = prevMessages.find((m) => m.id === newAiMessageId);
-              const updatedMessages = existingAiMessage
-                ? prevMessages.map((m) => (m.id === newAiMessageId ? { ...m, action } : m))
-                : [
-                    ...prevMessages,
-                    {
-                      id: newAiMessageId,
-                      text: streamer.getVisibleText() || action.label,
-                      sender: 'kevin' as const,
-                      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                      status: 'read' as MessageStatus,
-                      action,
-                    },
-                  ];
-              setSessions((prev) =>
-                prev.map((s) => (s.id === activeSessionIdForRetry ? { ...s, messages: updatedMessages } : s))
-              );
-              return updatedMessages;
-            });
+            patchRetryMessage(
+              newAiMessageId,
+              (m) => ({ ...m, action }),
+              () => ({
+                id: newAiMessageId,
+                text: streamer.getVisibleText() || action.label,
+                sender: 'kevin' as const,
+                timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                status: 'read' as MessageStatus,
+                action,
+              })
+            );
           },
           undefined,
           undefined,
           (sources, searchQueries) => {
-            setMessages((prevMessages) => {
-              const updatedMessages = prevMessages.map((m) =>
-                m.id === newAiMessageId ? { ...m, sources, searchQueries } : m
-              );
-              setSessions((prev) =>
-                prev.map((s) => (s.id === activeSessionIdForRetry ? { ...s, messages: updatedMessages } : s))
-              );
-              return updatedMessages;
-            });
+            patchRetryMessage(newAiMessageId, (m) => ({ ...m, sources, searchQueries }));
           },
-          (channelContextForRetry || mt5LiveCtxForRetry)
-            ? {
-                ...(channelContextForRetry ? { forceWebSearch: true, channelContext: channelContextForRetry } : {}),
-                ...(mt5LiveCtxForRetry
-                  ? {
-                      isMt5BridgeContext: true,
-                      mt5AnalysisMode: mt5LiveResultForRetry.isMarketAnalysis ? 'market' : 'account',
-                    }
-                  : {}),
-              }
-            : undefined
+          {
+            ...(channelContextForRetry ? { forceWebSearch: true, channelContext: channelContextForRetry } : {}),
+            ...(mt5LiveCtxForRetry
+              ? {
+                  isMt5BridgeContext: true,
+                  mt5AnalysisMode: mt5LiveResultForRetry.isMarketAnalysis ? 'market' : 'account',
+                }
+              : {}),
+            abortSignal: retryAbortController.signal,
+          }
         );
 
         if (!streamer.getFullText() && geminiRetryResult) {
@@ -9332,10 +9721,13 @@ export default function App() {
         aiReplyText = await streamer.finish();
       } catch (retryStreamErr) {
         streamer.cancel();
+        if (retryAbortController.signal.aborted) {
+          return;
+        }
         throw retryStreamErr;
       } finally {
-        if (activeStreamerRef.current === streamer) {
-          activeStreamerRef.current = null;
+        if (streamersByChatRef.current.get(activeSessionIdForRetry) === streamer) {
+          streamersByChatRef.current.delete(activeSessionIdForRetry);
         }
       }
 
@@ -9344,10 +9736,33 @@ export default function App() {
         assistantText: aiReplyText,
         targetSessionId: activeSessionIdForRetry,
         targetMsgId: newAiMessageId,
+        abortSignal: retryAbortController.signal,
         isDedicatedChannel: Boolean(channelContextForRetry),
         isMt5Context: Boolean(mt5LiveCtxForRetry),
         hasAttachments: retryAttachments.length > 0,
       }).catch(() => undefined);
+
+      // Automatic "Test Understanding" on regenerated explanations (non-blocking)
+      const isRegularRetrySession =
+        activeSessionIdForRetry !== NEWS_CHANNEL_SESSION_ID &&
+        activeSessionIdForRetry !== FOREX_CHANNEL_SESSION_ID;
+      void maybeAttachAutoTestUnderstanding({
+        userMessage: promptForRetry,
+        assistantText: aiReplyText,
+        targetSessionId: activeSessionIdForRetry,
+        targetMsgId: newAiMessageId,
+        abortSignal: retryAbortController.signal,
+        isRegularChat: isRegularRetrySession,
+        isDedicatedChannel: Boolean(channelContextForRetry) || !isRegularRetrySession,
+        isMt5Context: Boolean(mt5LiveCtxForRetry),
+        receivedModelAction,
+        isDocumentCommand: false,
+        isExplicitMcq: false,
+        preferredLanguage: detectMcqLanguage(promptForRetry, 'en'),
+        hasRecentSubmittedIntakeForm: retrySessionMessages
+          .slice(-2)
+          .some((m) => m.sender === 'kevin' && Boolean((m.intakeForm || loadIntakeFormFromStorage(m.id))?.submitted)),
+      });
 
       if (driveNeedsReconnect && !receivedModelAction) {
         const reconnectAction: DeviceAction = {
@@ -9359,15 +9774,7 @@ export default function App() {
             accountEmail: googleCloudLibrary.driveAccountEmail || '',
           },
         };
-        setMessages((prevMessages) => {
-          const updatedMessages = prevMessages.map((m) =>
-            m.id === newAiMessageId ? { ...m, action: reconnectAction } : m
-          );
-          setSessions((prev) =>
-            prev.map((s) => (s.id === activeSessionIdForRetry ? { ...s, messages: updatedMessages } : s))
-          );
-          return updatedMessages;
-        });
+        patchRetryMessage(newAiMessageId, (m) => ({ ...m, action: reconnectAction }));
       }
 
       if (auth.currentUser?.uid) {
@@ -9375,6 +9782,9 @@ export default function App() {
       }
       playWhatsAppSound('receive');
     } catch (error: any) {
+      if (retryAbortController.signal.aborted) {
+        return;
+      }
       console.error('Retry error:', error);
       const rawErrMsg = error?.message || String(error);
       showToastMessage(
@@ -9383,18 +9793,15 @@ export default function App() {
           : '⚠️ Byanze kongera gusubiza. Ongera ugerageze.'
       );
     } finally {
-      setIsTyping(false);
-      setIsGenerating(false);
+      if (abortControllersByChatRef.current.get(activeSessionIdForRetry) === retryAbortController) {
+        abortControllersByChatRef.current.delete(activeSessionIdForRetry);
+      }
+      setChatTyping(activeSessionIdForRetry, false);
+      setChatGenerating(activeSessionIdForRetry, false);
     }
   };
 
   const startNewChat = () => {
-    activeAbortControllerRef.current?.abort();
-    activeAbortControllerRef.current = null;
-    activeStreamerRef.current?.cancel();
-    activeStreamerRef.current = null;
-    setIsTyping(false);
-    setIsGenerating(false);
     setAiThinkingSteps([]);
     stopReplySpeech();
     setVoiceMenuMsgId(null);
@@ -10190,7 +10597,7 @@ export default function App() {
                       <span className="izi-accent-text font-extrabold ml-1">AI</span>
                     </h1>
                     <p className="text-[11px] text-gray-600 dark:text-[#8696a0] flex items-center gap-1.5 mt-0.5 min-h-[16px]">
-                      {(isTyping || isTranscribingSTT) ? (
+                      {(isCurrentChatTyping || isTranscribingSTT) ? (
                         <span className="izi-accent-text font-medium">typing...</span>
                       ) : (
                         <>
@@ -12409,10 +12816,14 @@ export default function App() {
                           : mt5Signal
                             ? stripMt5SignalJsonBlock(displayedMessageText)
                             : displayedMessageText;
+                      const strippedMessageText =
+                        message.sender === 'kevin'
+                          ? stripFormMarkers(baseMessageText)
+                          : baseMessageText;
                       const renderedMessageText =
                         currentSessionId === FOREX_CHANNEL_SESSION_ID && message.sender === 'kevin' && message.id.startsWith('forex_')
-                          ? cleanForexMarkdownText(baseMessageText)
-                          : baseMessageText;
+                          ? cleanForexMarkdownText(strippedMessageText)
+                          : strippedMessageText;
                       return (
                         <>
                           <MarkdownRenderer content={renderedMessageText} sources={message.sources} />
@@ -12458,55 +12869,188 @@ export default function App() {
                             );
                           })()}
                           {(() => {
-                            const activeMcqQuiz =
+                            const activeIntakeForm =
                               message.sender === 'kevin'
+                                ? message.intakeForm || loadIntakeFormFromStorage(message.id)
+                                : null;
+                            if (!activeIntakeForm) return null;
+                            return (
+                              <InteractiveFormCard
+                                form={activeIntakeForm}
+                                disabled={isCurrentChatGenerating}
+                                onUpdateForm={(nextForm) => updateIntakeFormState(message.id, nextForm)}
+                                onSubmitForm={(submittedForm, summaryText) => {
+                                  updateIntakeFormState(message.id, submittedForm);
+                                  const hiddenIntakeDirective =
+                                    submittedForm.language === 'rw'
+                                      ? `[INTAKE FORM SUBMITTED]: Umukoresha amaze guhitamo ibisubizo bye byo gutangira. Koresha ibi bisubizo mu buryo butaziguye utangire Isomo rya 1 cyangwa gahunda yihariye ihuye neza n’urwego rwe, isoko/intego ye, igikoresho n’igihe afite. NTUSUBIREMO ifishi y’ibibazo. Andika mu Kinyarwanda cyiza cyane cyumvikana neza.`
+                                      : submittedForm.language === 'fr'
+                                        ? `[INTAKE FORM SUBMITTED]: L’utilisateur vient de soumettre ses préférences de départ. Commencez immédiatement la Leçon 1 ou le plan personnalisé adapté exactement à son niveau, son objectif, son appareil et son temps disponible. Ne reposez pas de questionnaire.`
+                                        : `[INTAKE FORM SUBMITTED]: The user just submitted their onboarding choices. Immediately deliver Lesson 1 or a tailored action plan matching their exact level, goal, tool/device, and daily time. Do NOT send another intake questionnaire.`;
+                                  void handleSendMessage(summaryText, undefined, undefined, undefined, undefined, {
+                                    hiddenPromptContext: hiddenIntakeDirective,
+                                    skipExplicitMcqRouting: true,
+                                    preferredLanguage: submittedForm.language,
+                                    isIntakeSubmission: true,
+                                    topicHintOverride: submittedForm.topic,
+                                  });
+                                }}
+                              />
+                            );
+                          })()}
+                          {(() => {
+                            const activeIntakeForm =
+                              message.sender === 'kevin'
+                                ? message.intakeForm || loadIntakeFormFromStorage(message.id)
+                                : null;
+                            const activeMcqQuiz =
+                              message.sender === 'kevin' && !activeIntakeForm
                                 ? message.mcqQuiz || loadMcqQuizFromStorage(message.id)
                                 : null;
                             if (!activeMcqQuiz) return null;
+                            const mcqStrings = getMcqUiStrings(activeMcqQuiz.language);
+                            const nextPreview =
+                              activeMcqQuiz.isAutoUnderstanding && activeMcqQuiz.nextLessonPreview?.title
+                                ? activeMcqQuiz.nextLessonPreview
+                                : null;
                             return (
-                              <McqQuizCard
-                                quiz={activeMcqQuiz}
-                                onUpdateQuiz={(nextQuiz) => updateMcqQuizState(message.id, nextQuiz)}
-                                onRetryWrong={(q) => {
-                                  const prompt =
-                                    q.language === 'rw'
-                                      ? 'Subiramo ibibazo nibeshye'
-                                      : q.language === 'fr'
-                                        ? 'Répète les questions que j’ai ratées'
-                                        : 'Repeat the questions I got wrong';
-                                  void handleSendMessage(prompt);
-                                }}
-                                onStartNewQuiz={(q) => {
-                                  const prompt =
-                                    q.language === 'rw'
-                                      ? `Mpa quiz nshya ya MCQ kuri ${q.topic}`
-                                      : q.language === 'fr'
-                                        ? `Fais-moi un nouveau QCM sur ${q.topic}`
-                                        : `Give me a new MCQ quiz about ${q.topic}`;
-                                  void handleSendMessage(prompt);
-                                }}
-                                onRequestFurtherExplanations={(q) => {
-                                  void handleSendMessage(buildFurtherExplanationsPrompt(q));
-                                }}
-                                onRequestHarder={(q) => {
-                                  const prompt =
-                                    q.language === 'rw'
-                                      ? 'Bikomeze'
-                                      : q.language === 'fr'
-                                        ? 'Plus difficile'
-                                        : 'Make it harder';
-                                  void handleSendMessage(prompt);
-                                }}
-                                onRequestMore={(q) => {
-                                  const prompt =
-                                    q.language === 'rw'
-                                      ? 'Mpa ibindi bibazo 5'
-                                      : q.language === 'fr'
-                                        ? 'Donne-moi 5 questions de plus'
-                                        : 'Give me 5 more questions';
-                                  void handleSendMessage(prompt);
-                                }}
-                              />
+                              <>
+                                <McqQuizCard
+                                  quiz={activeMcqQuiz}
+                                  onUpdateQuiz={(nextQuiz) => updateMcqQuizState(message.id, nextQuiz)}
+                                  onRetryWrong={(q) => {
+                                    const prompt =
+                                      q.language === 'rw'
+                                        ? 'Subiramo ibibazo nibeshye'
+                                        : q.language === 'fr'
+                                          ? 'Répète les questions que j’ai ratées'
+                                          : 'Repeat the questions I got wrong';
+                                    void handleSendMessage(prompt);
+                                  }}
+                                  onStartNewQuiz={(q) => {
+                                    const prompt =
+                                      q.language === 'rw'
+                                        ? `Mpa quiz nshya ya MCQ kuri ${q.topic}`
+                                        : q.language === 'fr'
+                                          ? `Fais-moi un nouveau QCM sur ${q.topic}`
+                                          : `Give me a new MCQ quiz about ${q.topic}`;
+                                    void handleSendMessage(prompt);
+                                  }}
+                                  onRequestFurtherExplanations={(q) => {
+                                    void handleSendMessage(buildFurtherExplanationsPrompt(q));
+                                  }}
+                                  onContinueLesson={(q) => {
+                                    const visibleLabel =
+                                      q.language === 'rw'
+                                        ? 'Komeza'
+                                        : q.language === 'fr'
+                                          ? 'Continuer'
+                                          : 'Continue';
+                                    void handleSendMessage(visibleLabel, undefined, undefined, undefined, undefined, {
+                                      hiddenPromptContext: buildContinueLessonHiddenContext(q),
+                                      skipExplicitMcqRouting: true,
+                                      preferredLanguage: q.language,
+                                      isTutorContinuation: true,
+                                      topicHintOverride: q.topic,
+                                    });
+                                  }}
+                                  onRequestHarder={(q) => {
+                                    const visibleLabel =
+                                      q.language === 'rw'
+                                        ? 'Komeza'
+                                        : q.language === 'fr'
+                                          ? 'Continuer'
+                                          : 'Continue';
+                                    void handleSendMessage(visibleLabel, undefined, undefined, undefined, undefined, {
+                                      hiddenPromptContext: buildContinueLessonHiddenContext(q),
+                                      skipExplicitMcqRouting: true,
+                                      preferredLanguage: q.language,
+                                      isTutorContinuation: true,
+                                      topicHintOverride: q.topic,
+                                    });
+                                  }}
+                                  onRequestMore={(q) => {
+                                    const prompt =
+                                      q.language === 'rw'
+                                        ? 'Mpa ibindi bibazo 5'
+                                        : q.language === 'fr'
+                                          ? 'Donne-moi 5 questions de plus'
+                                          : 'Give me 5 more questions';
+                                    void handleSendMessage(prompt);
+                                  }}
+                                />
+                                {nextPreview && (
+                                  <div className="mt-3.5 pt-3 border-t border-gray-200/80 dark:border-[#2f3b43]/80 space-y-2 text-[14.5px] leading-relaxed text-[#111b21] dark:text-[#e9edef]">
+                                    <p>
+                                      <strong className="font-semibold text-[#111b21] dark:text-white">
+                                        {mcqStrings.nextLessonLabel}
+                                      </strong>{' '}
+                                      {nextPreview.title}
+                                      {nextPreview.description ? ` – ${nextPreview.description}` : ''}
+                                    </p>
+                                    <p className="text-[#3b4a54] dark:text-[#aebac1]">
+                                      {mcqStrings.nextLessonMasteryLine} 🎯
+                                    </p>
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
+                          {(() => {
+                            const hasMcqOrForm =
+                              message.sender === 'kevin' &&
+                              Boolean(
+                                message.intakeForm ||
+                                  loadIntakeFormFromStorage(message.id) ||
+                                  message.mcqQuiz ||
+                                  loadMcqQuizFromStorage(message.id)
+                              );
+                            if (
+                              message.sender !== 'kevin' ||
+                              hasMcqOrForm ||
+                              !Array.isArray(message.quickReplies) ||
+                              message.quickReplies.length === 0
+                            ) {
+                              return null;
+                            }
+                            return (
+                              <div className="mt-2.5 flex flex-wrap gap-2">
+                                {message.quickReplies.map((pill) => (
+                                  <button
+                                    key={pill.id}
+                                    type="button"
+                                    disabled={isCurrentChatGenerating}
+                                    onClick={() => {
+                                      const replyText = (pill.value || pill.label).trim();
+                                      if (!replyText) return;
+                                      const targetSessionId = currentSessionIdRef.current;
+                                      const clearReplies = (list: Message[]) =>
+                                        list.map((m) =>
+                                          m.id === message.id ? { ...m, quickReplies: undefined } : m
+                                        );
+                                      const nextSnapshot = latestSessionsRef.current.map((s) =>
+                                        s.id === targetSessionId
+                                          ? { ...s, messages: clearReplies(s.messages) }
+                                          : s
+                                      );
+                                      latestSessionsRef.current = nextSnapshot;
+                                      saveChatHistory(nextSnapshot);
+                                      setSessions((prev) =>
+                                        prev.map((s) =>
+                                          s.id === targetSessionId
+                                            ? { ...s, messages: clearReplies(s.messages) }
+                                            : s
+                                        )
+                                      );
+                                      setMessages((prev) => clearReplies(prev));
+                                      void handleSendMessage(replyText);
+                                    }}
+                                    className="px-3.5 py-2 rounded-xl border border-[#075E54]/30 dark:border-[#00FF88]/30 bg-white/95 dark:bg-[#1a242b] hover:bg-[#075E54]/10 dark:hover:bg-[#00FF88]/12 hover:border-[#075E54]/60 dark:hover:border-[#00FF88]/60 text-[#075E54] dark:text-[#00FF88] text-xs sm:text-[13px] font-semibold shadow-sm transition-all cursor-pointer disabled:opacity-50 touch-manipulation"
+                                  >
+                                    {pill.label}
+                                  </button>
+                                ))}
+                              </div>
                             );
                           })()}
                           {((message.sources && message.sources.length > 0) || (message.searchQueries && message.searchQueries.length > 0)) && (
@@ -12627,11 +13171,11 @@ export default function App() {
 
                                   <button
                                     type="button"
-                                    disabled={isGenerating}
+                                    disabled={isCurrentChatGenerating}
                                     onClick={() => void handleRetryMessage(message.id)}
                                     title="Ongera usubize (Retry)"
                                     className={`cursor-pointer p-0.5 rounded transition-colors flex items-center ${
-                                      isGenerating
+                                      isCurrentChatGenerating
                                         ? 'opacity-40 cursor-not-allowed'
                                         : 'hover:text-gray-800 dark:hover:text-gray-200'
                                     }`}
@@ -12645,14 +13189,14 @@ export default function App() {
                                 <>
                                   <button
                                     type="button"
-                                    disabled={isGenerating}
+                                    disabled={isCurrentChatGenerating}
                                     onClick={() => {
-                                      if (isGenerating || !message.text.trim()) return;
+                                      if (isCurrentChatGenerating || !message.text.trim()) return;
                                       void handleSendMessage(message.text);
                                     }}
                                     title="Ongera wohereze cyangwa utange igisubizo gishya (Rerun)"
                                     className={`cursor-pointer p-0.5 rounded transition-colors flex items-center ${
-                                      isGenerating
+                                      isCurrentChatGenerating
                                         ? 'opacity-40 cursor-not-allowed'
                                         : 'hover:text-gray-800 dark:hover:text-gray-200 text-gray-500 dark:text-gray-400'
                                     }`}
@@ -12709,7 +13253,7 @@ export default function App() {
                 );
               })}
             </AnimatePresence>
-            {(isTyping || isTranscribingSTT) && (
+            {(isCurrentChatTyping || isTranscribingSTT) && (
               <div
                 key="typing-indicator"
                 className="flex items-center gap-3 my-2 px-1.5 py-1.5"
@@ -12902,9 +13446,9 @@ export default function App() {
             ref={composerRef}
             isRecording={isRecording}
             hasAttachments={attachedImages.length > 0 || Boolean(attachedImage)}
-            isGenerating={isGenerating}
+            isGenerating={isCurrentChatGenerating}
             onSend={handleComposerSend}
-            onStop={handleStopGeneration}
+            onStop={() => handleStopGeneration(currentSessionId)}
             onToggleRecording={handleComposerToggleRecording}
             onOpenLiveVoice={handleComposerOpenLiveVoice}
             onPaste={handleComposerPasteImage}
@@ -14874,6 +15418,37 @@ export default function App() {
                     <span
                       className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
                         advancedAiSettings.referenceRecordHistory ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* 6. Auto Test Understanding (MCQ) */}
+                <div className="flex items-center justify-between gap-3 py-1">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <Brain size={16} className="text-teal-500 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-gray-800 dark:text-[#e9edef]">
+                        Auto Test Understanding (MCQ)
+                      </div>
+                      <div className="text-[11px] text-gray-500 dark:text-[#8696a0] leading-snug">
+                        Ongeraho ibibazo 2–3 bya MCQ nyuma y&apos;ibisobanuro kugira ngo usuzume imyumvire (localStorage).
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoTestUnderstanding}
+                    aria-label="Auto Test Understanding (MCQ)"
+                    onClick={handleToggleAutoTestUnderstanding}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                      autoTestUnderstanding ? 'bg-[#00a884]' : 'bg-gray-300 dark:bg-[#374248]'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                        autoTestUnderstanding ? 'translate-x-4' : 'translate-x-0'
                       }`}
                     />
                   </button>

@@ -703,6 +703,7 @@ const InlineResolvedImage = memo(
     const [paintedMap, setPaintedMap] = useState<Record<string, boolean>>({});
     const failedUrlsRef = useRef<Set<string>>(new Set());
     const triedShortFallbackRef = useRef(false);
+    const fallbackAttemptsRef = useRef(0);
 
     useEffect(() => {
       if (initialState.status === 'ready' && initialState.resolvedList.length > 0) {
@@ -712,6 +713,7 @@ const InlineResolvedImage = memo(
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       failedUrlsRef.current.clear();
       triedShortFallbackRef.current = false;
+      fallbackAttemptsRef.current = 0;
 
       fetchInlineImageCandidates(query, captionRef.current, controller?.signal, topicContextRef.current)
         .then((fetched) => {
@@ -775,30 +777,34 @@ const InlineResolvedImage = memo(
     if (resolvedList.length === 0) return null;
 
     const handleSingleImgError = async (failedImg: ResolvedInlineImage) => {
+      if (failedUrlsRef.current.has(failedImg.url)) return;
       failedUrlsRef.current.add(failedImg.url);
-      console.warn('[InlineIMG] Single tile load failed:', { query, failedUrl: failedImg.url });
 
-      const currentUrls = new Set(resolvedList.map((r) => r.url));
-      const remainingCandidates = candidates.filter(
-        (c) => !currentUrls.has(c.url) && !failedUrlsRef.current.has(c.url) && isSafeInlineImageUrl(c.url)
-      );
+      if (fallbackAttemptsRef.current < 4) {
+        const currentUrls = new Set(resolvedList.map((r) => r.url));
+        const remainingCandidates = candidates.filter(
+          (c) => !currentUrls.has(c.url) && !failedUrlsRef.current.has(c.url) && isSafeInlineImageUrl(c.url)
+        );
 
-      if (remainingCandidates.length > 0) {
-        const replacement = remainingCandidates[0];
-        setResolvedList((prev) => prev.map((item) => (item.url === failedImg.url ? replacement : item)));
-        return;
-      }
+        if (remainingCandidates.length > 0) {
+          fallbackAttemptsRef.current += 1;
+          const replacement = remainingCandidates[0];
+          setResolvedList((prev) => prev.map((item) => (item.url === failedImg.url ? replacement : item)));
+          return;
+        }
 
-      if (!triedShortFallbackRef.current && resolvedList.length <= 1) {
-        triedShortFallbackRef.current = true;
-        const shortQ = shortenQueryToCoreNouns(query);
-        if (shortQ && shortQ.toLowerCase() !== query.trim().toLowerCase()) {
-          const shortHits = await fetchInlineImageCandidates(shortQ, captionRef.current, undefined, topicContextRef.current);
-          const freshShort = shortHits.filter((c) => !failedUrlsRef.current.has(c.url) && isSafeInlineImageUrl(c.url));
-          if (freshShort.length > 0) {
-            setCandidates((prev) => [...prev, ...freshShort]);
-            setResolvedList(freshShort.slice(0, 3));
-            return;
+        if (!triedShortFallbackRef.current && resolvedList.length <= 1) {
+          triedShortFallbackRef.current = true;
+          fallbackAttemptsRef.current += 1;
+          const shortQ = shortenQueryToCoreNouns(query);
+          if (shortQ && shortQ.toLowerCase() !== query.trim().toLowerCase()) {
+            const shortHits = await fetchInlineImageCandidates(shortQ, captionRef.current, undefined, topicContextRef.current);
+            const freshShort = shortHits.filter((c) => !failedUrlsRef.current.has(c.url) && isSafeInlineImageUrl(c.url));
+            if (freshShort.length > 0) {
+              setCandidates((prev) => [...prev, ...freshShort]);
+              setResolvedList(freshShort.slice(0, 3));
+              return;
+            }
           }
         }
       }
@@ -818,7 +824,8 @@ const InlineResolvedImage = memo(
       const cap = (item.caption || '').toLowerCase();
       const q = query.toLowerCase();
       if (url.includes('.svg') || title.endsWith('.svg')) return true;
-      return /\b(?:diagram|chart|schema|illustration|anatomy|layers|model|topology|circuit|structure|map)\b/i.test(`${title} ${cap} ${q}`);
+      if (/(?:metatrader5\.com|cms\.rally\.trade|tradingview\.com|babypips\.com|pepperstone\.com|oanda\.com|xm\.com)/i.test(url)) return true;
+      return /\b(?:diagram|chart|schema|illustration|anatomy|layers|model|topology|circuit|structure|map|candlestick|candle|mt5|metatrader|forex|trading|support|resistance|double\s*top|double\s*bottom|rsi|indicator|order|stop\s*loss|market\s*watch|timeframe|screenshot|pattern)\b/i.test(`${title} ${cap} ${q}`);
     };
 
     const displayCount = Math.min(resolvedList.length, 3);
@@ -869,8 +876,8 @@ const InlineResolvedImage = memo(
                   onError={() => {
                     void handleSingleImgError(img);
                   }}
-                  className={`w-full h-full object-cover block transition-transform duration-300 group-hover:scale-[1.03] ${
-                    diagram ? 'bg-white' : ''
+                  className={`w-full h-full block transition-transform duration-300 group-hover:scale-[1.03] ${
+                    diagram ? 'object-contain bg-white p-1' : 'object-cover'
                   }`}
                 />
 

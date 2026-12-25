@@ -842,7 +842,7 @@ async function extractOperationsViaBackend(
 
   // Bounded retry once for transient failure (network / 503 / 429) without delaying chat
   if (!first || first.status >= 500 || first.status === 429) {
-    await new Promise((resolve) => setTimeout(resolve, 900));
+    await new Promise((resolve) => setTimeout(resolve, 650 + Math.floor(Math.random() * 350)));
     const retry = await attemptFetch();
     if (retry && retry.ok) return retry.ops;
   }
@@ -859,6 +859,7 @@ export function scheduleSilentMemoryExtraction(params: {
   extractEndpointUrl: string;
   customApiKeys: string[];
   isApk: boolean;
+  initialDelayMs?: number;
 }): void {
   const {
     uid,
@@ -868,7 +869,7 @@ export function scheduleSilentMemoryExtraction(params: {
     existingMemories,
     extractEndpointUrl,
     customApiKeys,
-    isApk,
+    initialDelayMs = 1200,
   } = params;
 
   if (!uid || !VALID_ID_REGEX.test(uid)) return;
@@ -888,6 +889,10 @@ export function scheduleSilentMemoryExtraction(params: {
 
   const work = (async () => {
     try {
+      // Stagger background memory call strictly after main chat reply completes (~1.2s–1.4s)
+      if (initialDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, initialDelayMs));
+      }
       const operations = await extractOperationsViaBackend(
         extractEndpointUrl,
         trimmedUserMsg,

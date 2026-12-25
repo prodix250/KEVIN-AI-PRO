@@ -40,6 +40,7 @@ export function cleanTextForSpeech(rawText: string): string {
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\s*\[\[IMG:[^\]]*\]\]\s*/gi, '\n')
+    .replace(/\s*\[\[FORM:[\s\S]*?\]\]\s*/gi, '\n')
     .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1')
     .replace(/https?:\/\/\S+/gi, ' ')
